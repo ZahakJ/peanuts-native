@@ -585,6 +585,9 @@ static int swap_create(void) {
     if (ext.width == UINT32_MAX) ext = (VkExtent2D){(uint32_t)ANativeWindow_getWidth(g_win), (uint32_t)ANativeWindow_getHeight(g_win)};
     VkSurfaceTransformFlagBitsKHR pre = caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : caps.currentTransform;
     VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    // DM_VK_SWAP_SHOT=1 (restart; default 0): the images can be a transfer source, for the control file's "swapshot" (vka_ctl.c). It changes the swapchain's usage, so it
+    // stays off unless asked for
+    { const char *e = getenv("DM_VK_SWAP_SHOT"); if (e && atoi(e) && (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT; }
     // Pre-rotation: the surface's own rotation, when the swapchain can take it and the rotated copy is ready
     if (rot_rotates(caps.currentTransform) && (caps.supportedTransforms & caps.currentTransform) && (caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
         && rot_wanted() && rot_ready(pick.format)) pre = caps.currentTransform;
@@ -839,6 +842,7 @@ static int present_one(const pq_item *it) {
     if (blit >= 0) vka_img_barrier(cb, g_simg[idx], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     ovl_draw(cb, k, idx);   // the launcher's overlay over the picture (generated frames too)
     if (!it->src) vka_ctl_shot_record(cb, im, g_pfmt, cx, cy, cw, ch);   // the game's own frames only
+    { const char *e = getenv("DM_VK_SWAP_SHOT"); if (e && atoi(e)) { void vka_ctl_swapshot_record(VkCommandBuffer, VkImage, VkFormat, uint32_t, uint32_t); vka_ctl_swapshot_record(cb, g_simg[idx], g_swap_fmt, g_ext.width, g_ext.height); } }   // ctl "swapshot" (after the window texture's screenshot, which clears a pending record)
     if (rb) vka_rb_record(cb);   // PEANUTS: texture readback: a companion's queued copies ride in this command buffer (above)
     vk.vkEndCommandBuffer(cb);
     if (rs_lock) pthread_mutex_unlock(&vka_rs_mu);   // PEANUTS: (above)

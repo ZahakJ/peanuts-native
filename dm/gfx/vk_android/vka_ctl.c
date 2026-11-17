@@ -6,6 +6,7 @@
 //                     (the switch reads as unset). Switches that need a restart are named in the log line (g_restart)
 //   "capture <n>"     the next n frames, one log line each: draws, skipped draws, render passes, full barriers, clears / copies, submissions, recording ms, GPU ms
 //   "screenshot [p]"  the next presented game frame (the window texture, before the present's scaling) as a PNG, by default ctl-shot-<frame>.png beside the control file
+//   "swapshot [p]"    the swapchain image of the next present, after the present's copy and the overlay (needs DM_VK_SWAP_SHOT=1 at the start)
 //   "stats"           log lines now: the last 60 frames' averages, the frame rate, placed memory, pipelines, the switches set live, and the images by content and by why they stay
 // Every answer is a log line starting "[vk] ctl:" (android/tools/nxctl.sh waits for them)
 #if defined(__ANDROID__)
@@ -165,7 +166,7 @@ void vka_ctl_frame(uint64_t f) {   // mtl_set_frame: frame f begins
 // The present thread copies the window texture's crop into a host-visible buffer in the present's command buffer (vka_ctl_shot_record), waits for that submission and hands the
 // texels to a thread that writes the PNG (zlib, the NDK's)
 static pthread_mutex_t g_smu = PTHREAD_MUTEX_INITIALIZER;
-static char g_shot_path[1024]; static _Atomic int g_shot_want;
+static char g_shot_path[1024]; static _Atomic int g_shot_want, g_swshot_want;
 static VkBuffer g_sbuf; static VkDeviceMemory g_smem; static void *g_smap; static VkDeviceSize g_ssize;
 static struct { int on, w, h, fmt, flip; uint64_t frame; } g_rec_shot;
 static char g_ctl_dir[1024];
@@ -216,6 +217,26 @@ void vka_ctl_shot_record(VkCommandBuffer cb, vka_img *im, VkFormat fmt, int cx, 
     vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     g_rec_shot.on = 1; g_rec_shot.w = cw; g_rec_shot.h = ch; g_rec_shot.fmt = fmt; g_rec_shot.flip = vka_origin_ll(); g_rec_shot.frame = vka_frame();
 }
+// "swapshot [path]" (DM_VK_SWAP_SHOT=1 at the start, which gives the swapchain images transfer-source use): the swapchain image of the next present as it goes to the
+// compositor, after the present's copy and the launcher's overlay, in the panel's orientation (pre-rotated: turned). Against "screenshot" (the game's window texture) it
+// tells a wrong picture made by the game's frame from one made by the present, and a clean one here under a wrong screen points at the compositor's reading of the buffer
+// (Breath of the Wild on Qualcomm's driver v863.1, 2026-11-17: a white hatch over the whole screen, the overlay too, in one run of two with the same settings)
+void vka_ctl_swapshot_record(VkCommandBuffer cb, VkImage img, VkFormat fmt, uint32_t w, uint32_t h) {   // present thread, after the overlay, the image in PRESENT_SRC
+    if (!atomic_load_explicit(&g_swshot_want, memory_order_relaxed) || g_rec_shot.on) return;
+    atomic_store(&g_swshot_want, 0);
+    if (shot_bpp(fmt) != 4 || !shot_buf((VkDeviceSize)w * h * 4)) { VLOG("ctl: swapshot: format %d or no buffer", fmt); return; }
+    VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT, .oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+        .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = img, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+    VkBufferImageCopy r = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, h, 1}};
+    vk.vkCmdCopyImageToBuffer(cb, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_sbuf, 1, &r);
+    b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT; b.dstAccessMask = 0; b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+    VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
+    vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    g_rec_shot.on = 1; g_rec_shot.w = (int)w; g_rec_shot.h = (int)h; g_rec_shot.fmt = fmt; g_rec_shot.flip = 2; g_rec_shot.frame = vka_frame();
+    VLOG("ctl: swapshot: swapchain image %ux%u format %d recorded", w, h, fmt);
+}
 typedef struct { uint8_t *rgb; int w, h; char path[1100]; uint64_t frame; } shot_job;
 static void put32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
 static void chunk(FILE *f, const char *type, const uint8_t *d, uint32_t n) {
@@ -249,11 +270,11 @@ void vka_ctl_shot_done(VkFence fence) {   // present thread, after the present's
     if (!g_rec_shot.on) return;
     g_rec_shot.on = 0;
     if (vk.vkWaitForFences(V.dev, 1, &fence, VK_TRUE, 2000000000ull)) { VLOG("ctl: screenshot: the present's copy did not finish in 2 s"); return; }
-    int w = g_rec_shot.w, h = g_rec_shot.h, fmt = g_rec_shot.fmt, swap_rb = vka_swap_rb();
+    int w = g_rec_shot.w, h = g_rec_shot.h, fmt = g_rec_shot.fmt, swap_rb = g_rec_shot.flip == 2 ? 0 : vka_swap_rb();   // (flip 2: a swapchain image, as the compositor gets it)
     shot_job *j = calloc(1, sizeof *j); uint8_t *rgb = j ? malloc((size_t)w * h * 3) : NULL;
     if (!rgb) { free(j); return; }
     for (int y = 0; y < h; y++) {
-        int sy = g_rec_shot.flip ? h - 1 - y : y; uint8_t *d = rgb + (size_t)y * w * 3;
+        int sy = g_rec_shot.flip == 1 ? h - 1 - y : y; uint8_t *d = rgb + (size_t)y * w * 3;
         if (fmt == VK_FORMAT_R16G16B16A16_SFLOAT) {
             const uint16_t *s = (const uint16_t *)g_smap + (size_t)sy * w * 4;
             for (int x = 0; x < w; x++) {
@@ -294,6 +315,11 @@ int dm_gfx_ctl(const char *line) {   // the control thread (hle_hid.c ctl_main):
     if (!strncmp(line, "screenshot", 10) && (!line[10] || line[10] == ' ')) {
         const char *p = line[10] ? line + 11 : ""; while (*p == ' ') p++;
         dm_gfx_shot_at(1, p); VLOG("ctl: screenshot of the next frame queued%s%s", *p ? " → " : "", p); return 1;
+    }
+    if (!strncmp(line, "swapshot", 8) && (!line[8] || line[8] == ' ')) {
+        const char *p = line[8] ? line + 9 : ""; while (*p == ' ') p++;
+        pthread_mutex_lock(&g_smu); snprintf(g_shot_path, sizeof g_shot_path, "%s", p); pthread_mutex_unlock(&g_smu); atomic_store(&g_swshot_want, 1);
+        VLOG("ctl: swapchain screenshot of the next present queued%s%s (needs DM_VK_SWAP_SHOT=1 at the start)", *p ? " → " : "", p); return 1;
     }
     if (!strcmp(line, "stats")) { atomic_store(&g_stats, 1); return 1; }
     return 0;
