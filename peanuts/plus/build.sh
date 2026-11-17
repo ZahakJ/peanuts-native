@@ -17,6 +17,6 @@ PLUS=01006A800016E000,010099C022B96000,0100FD8022DAA000,010028600EBDA000,0100A00
 NX_SIGN_STORE=$K/peanutsplus.jks NX_SIGN_ALIAS=peanutsplus NX_SIGN_PASS=$(cat "$K/password.txt")
 export NX_SIGN_STORE NX_SIGN_ALIAS NX_SIGN_PASS
 cd "$REPO/android/app"
-./gradlew apk -PnxApp=peanuts -PnxRelease=true -PnxIdSuffix=plus -PnxLabel="Peanuts Native+" -PnxVersion=0.1.3-plus10 -PnxVersionCode=13 \
+./gradlew apk -PnxApp=peanuts -PnxRelease=true -PnxIdSuffix=plus -PnxLabel="Peanuts Native+" -PnxVersion=0.1.3-plus11 -PnxVersionCode=14 \
   -PnxGames=$REL,$PLUS -PnxPackStage="$W/stage" "$@"
-ls -l "$REPO/android/app/out/peanuts-native-plus-0.1.3-plus10.apk"
+ls -l "$REPO/android/app/out/peanuts-native-plus-0.1.3-plus11.apk"
