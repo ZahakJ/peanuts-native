@@ -754,8 +754,26 @@ static int present_one(const pq_item *it) {
     if (rb) vka_rb_poll(g_fr[k].fence, rb_fw);
     if (g_fr[k].held) { vka_tex_drop(g_fr[k].held); g_fr[k].held = NULL; }
     if (g_fsr.mid[k] && !fsr_wanted()) fsr_free(k);   // FSR switched off live: frame k's fence is signalled, so its intermediate image is no longer read
+    // DM_VK_PRESENT_ACQ_CPU=1 (live; default 0): the swapchain image's acquire is waited for here, on the present thread, through a fence, and the copy goes to the queue
+    // with no wait for it. With the semaphore (0) the copy waits on the GPU for the image's release by the compositor, and a driver that runs one queue's batches in order
+    // (Turnip on KGSL: the kernel holds a context's later commands behind a command's fence) then holds every replay part queued after the copy too: the next frame's
+    // first parts would start on the GPU only once the compositor gives the image back. The cost: a copy whose image comes back late goes to the queue behind the parts
+    // the replay queued meanwhile. Every 600 presents the acquire waits are logged ("present: acquire fence …")
+    static VkFence acqf; static uint64_t aq_n, aq_w, aq_sum, aq_max;
+    int acq_cpu = VKA_ENV("DM_VK_PRESENT_ACQ_CPU", 0) != 0;
+    if (acq_cpu && !acqf) { VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; if (vk.vkCreateFence(V.dev, &fi, NULL, &acqf)) { acqf = VK_NULL_HANDLE; VRED_ONCE("DM_VK_PRESENT_ACQ_CPU: no fence: the semaphore as before"); } }
+    acq_cpu = acq_cpu && acqf;
     uint32_t idx; uint64_t t0 = now_ns();
-    VkResult r = vk.vkAcquireNextImageKHR(V.dev, g_swap, 1000000000ull, g_fr[k].acq, VK_NULL_HANDLE, &idx);
+    VkResult r = vk.vkAcquireNextImageKHR(V.dev, g_swap, 1000000000ull, acq_cpu ? VK_NULL_HANDLE : g_fr[k].acq, acq_cpu ? acqf : VK_NULL_HANDLE, &idx);
+    if (acq_cpu && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) {
+        uint64_t w0 = now_ns(); VkResult fr;
+        while ((fr = vk.vkWaitForFences(V.dev, 1, &acqf, VK_TRUE, 100000000ull)) == VK_TIMEOUT && !vka_hung()) {}
+        uint64_t w = now_ns() - w0; aq_n++; aq_sum += w; if (w > aq_max) aq_max = w; if (w > 200000) aq_w++;
+        if (aq_n == 600) { VLOG("present: acquire fence waited for on the present thread (DM_VK_PRESENT_ACQ_CPU=1): %.2f ms on average, %.1f at most, %llu of 600 over 0.2 ms", aq_sum / 1e6 / aq_n, aq_max / 1e6, (unsigned long long)aq_w);
+                            aq_n = aq_w = aq_sum = aq_max = 0; }
+        if (fr) VRED_ONCE("DM_VK_PRESENT_ACQ_CPU: the acquire fence's wait %d: the copy goes on", fr);
+        vk.vkResetFences(V.dev, 1, &acqf);
+    }
     g_drawable_ns += now_ns() - t0;
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { g_recreate = 1; vka_tex_drop(im); return 0; }
     if (r == VK_SUBOPTIMAL_KHR) suboptimal();   // presented this once; the next present recreates when the size or the rotation changed
@@ -829,6 +847,8 @@ static int present_one(const pq_item *it) {
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &ti, .waitSemaphoreCount = it->fence ? 2 : 1, .pWaitSemaphores = ws, .pWaitDstStageMask = st,
                        .commandBufferCount = 1, .pCommandBuffers = &cb, .signalSemaphoreCount = 1, .pSignalSemaphores = &g_sdone[idx]};
     if (!it->fence) ti.waitSemaphoreValueCount = 1;
+    if (acq_cpu) {   // the image's acquire waited for above: only the frame's timeline value (ws[1], whose value the checks below may still lower)
+        si.waitSemaphoreCount = ti.waitSemaphoreValueCount = it->fence ? 1 : 0; si.pWaitSemaphores = ws + 1; si.pWaitDstStageMask = st + 1; ti.pWaitSemaphoreValues = wv + 1; }
     frame_rate(it->period); refresh_poll();
     uint64_t want = 0, period = (uint64_t)((it->hold > 0 ? it->hold : it->period) * 1e9);
     // With frame generation every image gets a time too, at least one refresh after the one before: a game frame and its generated frames are handed over back to back,

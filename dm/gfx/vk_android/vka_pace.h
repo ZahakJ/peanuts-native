@@ -14,7 +14,8 @@ typedef struct {
     uint64_t t0;                    // window start (ns, 0 = not started)
     uint32_t itv[VKP_MAXITV + 1];   // frames at each present interval (60 Hz vsyncs; [0] other)
     uint32_t gpu_us[VKP_N], span_us[VKP_N]; int ng, ns;
-    uint32_t rec_us[VKP_N], tail_us[VKP_N]; int nr, nt;   // a frame's recording window (recording start to the end of its last part's recording) and the GPU end after it
+    uint32_t rec_us[VKP_N], tail_us[VKP_N]; int nr, nt;
+    uint32_t gst_us[VKP_N], lag_us[VKP_N]; int ngs, nlag;   // on the host's clock (calibrated timestamps): the GPU's start after the recording's start, the completion seen after the GPU end   // a frame's recording window (recording start to the end of its last part's recording) and the GPU end after it
     uint64_t f0, draws0, rec0, cpu0;   // frame, draws, replay recording and its CPU time (ns) at the window's start
 } vkpace;
 
@@ -37,6 +38,13 @@ static inline void vkpace_rec(vkpace *p, double rec_ms, double span_ms) {
     if (!(rec_ms > 0)) return;
     if (p->nr < VKP_N) p->rec_us[p->nr++] = vkpace_us(rec_ms);
     if (span_ms > rec_ms && p->nt < VKP_N) p->tail_us[p->nt++] = vkpace_us(span_ms - rec_ms);
+}
+// A frame's GPU start and end on the host's clock against its recording start and its span (start to completion seen), ms: the GPU's start after the recording's start
+// and how long after the GPU's end the completion was seen. A start before the recording's (another submission of the frame, a clock off by its deviation) counts as 0
+static inline void vkpace_cal(vkpace *p, double gpu_start_ms, double gpu_end_ms, double span_ms) {
+    if (!(gpu_end_ms > 0) || !(gpu_end_ms >= gpu_start_ms)) return;
+    if (p->ngs < VKP_N) p->gst_us[p->ngs++] = vkpace_us(gpu_start_ms > 0 ? gpu_start_ms : 0);
+    if (span_ms > 0 && p->nlag < VKP_N) p->lag_us[p->nlag++] = vkpace_us(span_ms > gpu_end_ms ? span_ms - gpu_end_ms : 0);
 }
 // The pct-th percentile (0-100) of v[0..n) in ms; sorts v. -1 when n is 0
 static inline double vkpace_pct(uint32_t *v, int n, int pct) {
@@ -80,7 +88,7 @@ static inline vkpace_thr vkpace_thr_delta(const vkpace_thr *a, const vkpace_thr 
 }
 // Start the next window: the counters at its start, and nothing counted yet
 static inline void vkpace_reset(vkpace *p, uint64_t now, uint64_t f, uint64_t draws, uint64_t rec, uint64_t cpu) {
-    memset(p->itv, 0, sizeof p->itv); p->ng = p->ns = p->nr = p->nt = 0;
+    memset(p->itv, 0, sizeof p->itv); p->ng = p->ns = p->nr = p->nt = p->ngs = p->nlag = 0;
     p->t0 = now; p->f0 = f; p->draws0 = draws; p->rec0 = rec; p->cpu0 = cpu;
 }
 #endif

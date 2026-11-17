@@ -112,7 +112,7 @@ void vka_perf_thread(int nice) {
 // replay"): DM_VK_ADPF_SPAN=100 is that A/B arm, the default stays until a phone run shows it helps
 static int span_pct(void) { int vka_floor_adpf(void); int p = VKA_ENV("DM_VK_ADPF_SPAN", -1); if (p < 0) p = vka_floor_adpf() ? 100 : 0; return p <= 0 ? 0 : p > 100 ? 100 : p; }
 static int64_t span_target(double period_s, int pct) { (void)period_s; int64_t vka_floor_period_ns(void); return vka_floor_period_ns() * pct / 100; }
-uint64_t vka_floor_span_of(uint64_t f); uint64_t vka_frame_start_ns(uint64_t f); uint64_t vka_frame_rec_ns(uint64_t f); uint64_t now_ns(void);
+uint64_t vka_floor_span_of(uint64_t f); uint64_t vka_frame_start_ns(uint64_t f); uint64_t vka_frame_rec_ns(uint64_t f); int vka_gpu_frame_host(uint64_t f, uint64_t *start, uint64_t *end); uint64_t now_ns(void);
 static void pace_tick(double period_s);
 void vka_perf_frame(double period_s) {
     pace_tick(period_s);
@@ -237,7 +237,8 @@ static void pace_tick(double period_s) {
     if (!P.t0) { vkpace_reset(&P, now, f, draws, rec, cpu); vka_exec_cuts(cut0); sampled = f > 10 ? f - 10 : 0; return; }   // (sampled <= f - 10 from here on: the catch-up below cannot wrap)
     vkpace_frame(&P, period_s);
     if (f > 10 + 64 && f - 10 - sampled > 64) sampled = f - 10 - 64;   // (the rings keep 64 frames)
-    for (uint64_t g = sampled + 1; f > 10 && g <= f - 10; g++) { double sp = vka_floor_span_of(g) / 1e6; vkpace_gpu(&P, mtl_gpu_ms(g), sp); vkpace_rec(&P, vka_frame_rec_ns(g) / 1e6, sp); }   // GPU times come in a few frames late
+    for (uint64_t g = sampled + 1; f > 10 && g <= f - 10; g++) { double sp = vka_floor_span_of(g) / 1e6; vkpace_gpu(&P, mtl_gpu_ms(g), sp); vkpace_rec(&P, vka_frame_rec_ns(g) / 1e6, sp);
+        uint64_t gs, ge, st = vka_frame_start_ns(g); if (st && vka_gpu_frame_host(g, &gs, &ge)) vkpace_cal(&P, ((double)gs - (double)st) / 1e6, ((double)ge - (double)st) / 1e6, sp); }   // GPU times come in a few frames late
     if (f > 10 && f - 10 > sampled) sampled = f - 10;
     if (now - P.t0 < (uint64_t)ms * 1000000ull) return;
     double s = (now - P.t0) / 1e9, nf = f > P.f0 ? (double)(f - P.f0) : 0;
@@ -248,14 +249,16 @@ static void pace_tick(double period_s) {
     pthread_mutex_lock(&g_mu); int have = g_state > 0 && g_s; int64_t tg = g_target; pthread_mutex_unlock(&g_mu);   // (other threads join the session under g_mu)
     char adpf[64]; if (!have) snprintf(adpf, sizeof adpf, "no session"); else if (pct) snprintf(adpf, sizeof adpf, "span against %.1f ms", tg / 1e6); else snprintf(adpf, sizeof adpf, "present period against %.1f ms", tg / 1e6);
     char flb[48]; if (fl < 0) snprintf(flb, sizeof flb, "%s", fk); else snprintf(flb, sizeof flb, "%s %d %% (%d)", fk, fl, flr);
+    char cal[96]; if (P.ngs) snprintf(cal, sizeof cal, "GPU start after recording start p50/p90 %.1f/%.1f, completion seen after GPU end p50 %.1f", vkpace_pct(P.gst_us, P.ngs, 50), vkpace_pct(P.gst_us, P.ngs, 90), vkpace_pct(P.lag_us, P.nlag, 50));
+    else snprintf(cal, sizeof cal, "GPU start not on the host's clock");
     // The parts the frame's submissions went to the queue in, by why each was cut (vka_chunk.h: draws, recording time, inside a pass, a GPU wait's gate)
     uint64_t cut[VKC_N]; vka_exec_cuts(cut);
     double cpf[VKC_N]; for (int i = 0; i < VKC_N; i++) { cpf[i] = nf ? (double)(cut[i] - cut0[i]) / nf : 0; cut0[i] = cut[i]; }
-    VLOG("pace up to frame %llu (%.1f s): interval %s; %.1f fps; GPU busy p50/p90 %.1f/%.1f ms, recording start to GPU end p50/p90 %.1f/%.1f ms (recording start to its end p50 %.1f, GPU end after it p50/p90 %.1f/%.1f); "
+    VLOG("pace up to frame %llu (%.1f s): interval %s; %.1f fps; GPU busy p50/p90 %.1f/%.1f ms, recording start to GPU end p50/p90 %.1f/%.1f ms (recording start to its end p50 %.1f, GPU end after it p50/p90 %.1f/%.1f; %s); "
          "replay recording %.1f ms a frame (its CPU %.1f), %.0f draws; parts cut a frame: %.1f by draws, %.1f by recording time, %.1f inside a pass, %.1f at GPU waits; "
          "GPU clock floor %s; ADPF %s; window %d fps, panel %.2f Hz; thermal %d, headroom %.2f; CPU MHz %s",
          (unsigned long long)f, s, itv, nf / s, vkpace_pct(P.gpu_us, P.ng, 50), vkpace_pct(P.gpu_us, P.ng, 90), vkpace_pct(P.span_us, P.ns, 50), vkpace_pct(P.span_us, P.ns, 90),
-         vkpace_pct(P.rec_us, P.nr, 50), vkpace_pct(P.tail_us, P.nt, 50), vkpace_pct(P.tail_us, P.nt, 90),
+         vkpace_pct(P.rec_us, P.nr, 50), vkpace_pct(P.tail_us, P.nt, 50), vkpace_pct(P.tail_us, P.nt, 90), cal,
          nf ? (rec - P.rec0) / 1e6 / nf : 0.0, nf ? (cpu - P.cpu0) / 1e6 / nf : 0.0, nf ? (draws - P.draws0) / nf : 0.0, cpf[VKC_DRAWS], cpf[VKC_TIME], cpf[VKC_PASS], cpf[VKC_GATE],
          flb, adpf, wfps, hz, th, (double)head, cpus);
     pace_cost(f, nf, draws - P.draws0, nf ? (rec - P.rec0) / 1e6 / nf : 0.0);

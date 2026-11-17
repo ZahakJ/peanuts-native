@@ -59,6 +59,14 @@ int main(void) {
     CHECK(p.nr == VKP_N && p.nt == VKP_N, "bounded: %d %d", p.nr, p.nt);
     vkpace_reset(&p, 4, 400, 0, 0, 0);
     CHECK(p.nr == 0 && p.nt == 0, "reset: %d %d", p.nr, p.nt);
+    // the GPU on the host's clock: started 10.4 ms after the recording, ended at 22.0, completion seen at 24.3 (the span): start 10.4, completion 2.3 after the end; a start
+    // before the recording's counts 0; an end not in (0) or before the start counts nothing
+    vkpace_cal(&p, 10.4, 22.0, 24.3); vkpace_cal(&p, -0.5, 13.0, 13.2); vkpace_cal(&p, 1, 0, 5); vkpace_cal(&p, 9, 8, 10);
+    CHECK(p.ngs == 2 && p.nlag == 2, "counted %d starts, %d lags", p.ngs, p.nlag);
+    CHECK(fabs(vkpace_pct(p.gst_us, p.ngs, 100) - 10.4) < 1e-9 && vkpace_pct(p.gst_us, p.ngs, 0) == 0 && fabs(vkpace_pct(p.lag_us, p.nlag, 100) - 2.3) < 1e-9, "start %.3f lag %.3f",
+          vkpace_pct(p.gst_us, p.ngs, 100), vkpace_pct(p.lag_us, p.nlag, 100));
+    vkpace_reset(&p, 5, 500, 0, 0, 0);
+    CHECK(p.ngs == 0 && p.nlag == 0, "reset: %d %d", p.ngs, p.nlag);
 
     if (fails) { printf("t_android_pace: %d failed\n", fails); return 1; }
     printf("t_android_pace: ok\n");
