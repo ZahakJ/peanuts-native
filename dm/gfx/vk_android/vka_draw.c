@@ -1399,8 +1399,11 @@ static void class_note(const vka_shader *sh, int st, const vka_res *r, int tid, 
     int want = r->dim & DMSH_VK_DIM_SINT ? 2 : r->dim & DMSH_VK_DIM_UINT ? 1 : 0;
     uint64_t h = (sh->key ^ (uint64_t)st << 56 ^ (uint64_t)r->binding << 40 ^ (uint64_t)want << 38) | 1;
     uint32_t s = (uint32_t)(h * 0x9e3779b97f4a7c15ull >> 52);
-    for (uint32_t n = 0; n < 4096; n++, s = (s + 1) & 4095) { if (seen[s] == h) return; if (!seen[s]) break; }
-    if (nlog >= 64) return;
+    // At most 8 slots looked at: a full run (the table fills with a game's shader, stage and binding triples) took the whole probe at every draw (Breath of the Wild:
+    // ~1.4 % of the replay thread, DM_VK_PROF_SAMPLE); a triple not found in 8 is taken as seen (this only decides a log line)
+    uint32_t n = 0;
+    for (; n < 8; n++, s = (s + 1) & 4095) { if (seen[s] == h) return; if (!seen[s]) break; }
+    if (n == 8 || nlog >= 64) return;
     seen[s] = h;
     int have = vka_tex_id_class_rec(tid);
     if (have == want) return;
@@ -1670,7 +1673,19 @@ void vka_drv_memo_stats(char *b, size_t n) {
     g_pd_delta_w = g_pd_delta_all = 0;
 }
 static VkWriteDescriptorSet g_dw[512]; static uint32_t g_dwn;   // the writes that changed (push_same returns 2)
+// DM_VK_PUSH_DEDUP_AUTO (live, default 1): when no push of the last 512 was skipped as the same as the one before, the next 4,096 are pushed without the comparison
+// (its words built, compared and kept a push; Breath of the Wild skips none: every draw binds other uniform data). The last push is forgotten meanwhile, so nothing is
+// skipped on a stale comparison; the comparison comes back after them, as it does at once with DM_VK_PUSH_DELTA
+static uint32_t g_pda_n, g_pda_hit, g_pda_off;
+static int push_same_cmp(VkPipelineBindPoint bp, VkPipelineLayout layout);
 static int push_same(VkPipelineBindPoint bp, VkPipelineLayout layout) {
+    if (g_pda_off && !VKA_ENV("DM_VK_PUSH_DELTA", 0)) {
+        g_pda_off--; g_pd[0].n = g_pd[1].n = 0; g_pd_push++; g_pd_push_all++; return 0; }
+    if (VKA_ENV("DM_VK_PUSH_DEDUP_AUTO", 1)) { if (++g_pda_n >= 512) { if (!g_pda_hit) g_pda_off = 4096; g_pda_n = g_pda_hit = 0; } }
+    int r_ = push_same_cmp(bp, layout); if (r_ == 1) g_pda_hit++;
+    return r_;
+}
+static int push_same_cmp(VkPipelineBindPoint bp, VkPipelineLayout layout) {
     static uint64_t *buf; static size_t cap;
     size_t need = 2 + (size_t)g_w.n * 5, k = 0;
     if (need > cap) { cap = need * 2; buf = realloc(buf, cap * sizeof *buf); if (!buf) { cap = 0; return 0; } }
