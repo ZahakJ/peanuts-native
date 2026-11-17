@@ -1699,12 +1699,80 @@ static int push_same(VkPipelineBindPoint bp, VkPipelineLayout layout) {
     if (g_dwn) { g_pd_delta_w += g_dwn; g_pd_delta_all += g_w.n; return 2; }
     return 0;
 }
+// DM_VK_PUSH_TEMPLATE=1 (live; default 0 until phone-checked): a push of set 0 goes through a descriptor update template (vkCmdPushDescriptorSetWithTemplateKHR) made once
+// per layout and sequence of writes (binding, element, type), with the descriptors packed 24 bytes apart (the size of VkDescriptorImageInfo and VkDescriptorBufferInfo),
+// instead of an array of VkWriteDescriptorSet the driver parses at every draw. Qualcomm's driver v863.1 spent 3.8 ms a frame of the encoder thread (14.1 ms, the recording's
+// last 3.2 ms) in 3,500 pushes (Breath of the Wild handheld at 0.75 scale, 2026-11-17). Writes of more than one descriptor, or a template that cannot be made, push as before.
+// The templates live as long as the device (a few hundred for a game: one per shader combination's binding list); at most TPL_MAX, then the rest push as before
+enum { TPL_CAP = 4096, TPL_MAX = 2048, TPL_STRIDE = 24 };
+typedef struct { uint64_t h; VkPipelineLayout layout; uint32_t bp, n; uint64_t *hdr; VkDescriptorUpdateTemplate t; } tpl_ent;
+static tpl_ent g_tpl[TPL_CAP]; static uint32_t g_ntpl; static int g_tpl_ok = -1;
+static PFN_vkCreateDescriptorUpdateTemplate g_tpl_create; static PFN_vkCmdPushDescriptorSetWithTemplateKHR g_tpl_push;
+typedef struct { VkCommandBuffer cb; VkDescriptorUpdateTemplate t; VkPipelineLayout l; uint32_t bytes; } tpl_arg;   // followed by the packed descriptors
+static void tpl_cmd(const void *a) { const tpl_arg *p = a; g_tpl_push(p->cb, p->t, p->l, 0, (const uint8_t *)a + sizeof *p); }
+static uint64_t g_tpl_hit, g_tpl_made, g_tpl_miss;
+static int tpl_push(VkPipelineBindPoint bp, VkPipelineLayout layout) {
+    if (!VKA_ENV("DM_VK_PUSH_TEMPLATE", 0) || !g_w.n) return 0;
+    if (g_tpl_ok < 0) {
+        g_tpl_create = (PFN_vkCreateDescriptorUpdateTemplate)vk.vkGetDeviceProcAddr(V.dev, "vkCreateDescriptorUpdateTemplate");
+        g_tpl_push = (PFN_vkCmdPushDescriptorSetWithTemplateKHR)vk.vkGetDeviceProcAddr(V.dev, "vkCmdPushDescriptorSetWithTemplateKHR");
+        g_tpl_ok = g_tpl_create && g_tpl_push;
+        VLOG("push descriptor templates (DM_VK_PUSH_TEMPLATE): %s", g_tpl_ok ? "on" : "the driver has no vkCmdPushDescriptorSetWithTemplateKHR: pushes as before");
+    }
+    if (!g_tpl_ok) return 0;
+    uint64_t hdr[512], h = 1469598103934665603ull ^ (uint64_t)layout ^ ((uint64_t)bp << 56);
+    for (uint32_t i = 0; i < g_w.n; i++) {
+        const VkWriteDescriptorSet *w = &g_w.w[i];
+        if (w->descriptorCount != 1) { g_tpl_miss++; return 0; }
+        hdr[i] = (uint64_t)w->dstBinding | (uint64_t)w->dstArrayElement << 24 | (uint64_t)w->descriptorType << 48;
+        h = (h ^ hdr[i]) * 1099511628211ull;
+    }
+    h ^= g_w.n;
+    uint32_t i = (uint32_t)(h ^ h >> 29) & (TPL_CAP - 1); tpl_ent *e = NULL;
+    for (;; i = (i + 1) & (TPL_CAP - 1)) {
+        tpl_ent *c = &g_tpl[i];
+        if (!c->hdr) break;
+        if (c->h == h && c->layout == layout && c->bp == (uint32_t)bp && c->n == g_w.n && !memcmp(c->hdr, hdr, g_w.n * sizeof *hdr)) { e = c; break; }
+    }
+    if (!e) {
+        if (g_ntpl >= TPL_MAX) { g_tpl_miss++; return 0; }
+        VkDescriptorUpdateTemplateEntry en[512];
+        for (uint32_t k = 0; k < g_w.n; k++) en[k] = (VkDescriptorUpdateTemplateEntry){g_w.w[k].dstBinding, g_w.w[k].dstArrayElement, 1, g_w.w[k].descriptorType, (size_t)k * TPL_STRIDE, TPL_STRIDE};
+        VkDescriptorUpdateTemplateCreateInfo ci = {VK_STRUCTURE_TYPE_DESCRIPTOR_UPDATE_TEMPLATE_CREATE_INFO, .descriptorUpdateEntryCount = g_w.n, .pDescriptorUpdateEntries = en,
+                                                   .templateType = VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_PUSH_DESCRIPTORS_KHR, .pipelineBindPoint = bp, .pipelineLayout = layout, .set = 0};
+        VkDescriptorUpdateTemplate t; uint64_t *hc = malloc(g_w.n * sizeof *hdr);
+        if (!hc || g_tpl_create(V.dev, &ci, NULL, &t)) { free(hc); g_tpl_miss++; VRED_ONCE("push descriptor template not made: that draw pushes as before"); return 0; }
+        memcpy(hc, hdr, g_w.n * sizeof *hdr);
+        e = &g_tpl[i]; *e = (tpl_ent){h, layout, (uint32_t)bp, g_w.n, hc, t}; g_ntpl++; g_tpl_made++;
+    } else g_tpl_hit++;
+    // the argument block: the call's arguments and the descriptors packed at TPL_STRIDE (copied by the encoder with the call)
+    static uint8_t blk[sizeof(tpl_arg) + 512 * TPL_STRIDE];
+    tpl_arg *a = (tpl_arg *)blk; uint8_t *d = blk + sizeof *a;
+    for (uint32_t k = 0; k < g_w.n; k++) {
+        const VkWriteDescriptorSet *w = &g_w.w[k]; uint8_t *o = d + (size_t)k * TPL_STRIDE;
+        if (w->pImageInfo) memcpy(o, w->pImageInfo, sizeof(VkDescriptorImageInfo));
+        else if (w->pBufferInfo) memcpy(o, w->pBufferInfo, sizeof(VkDescriptorBufferInfo));
+        else if (w->pTexelBufferView) { memset(o, 0, TPL_STRIDE); memcpy(o, w->pTexelBufferView, sizeof(VkBufferView)); }
+        else memset(o, 0, TPL_STRIDE);
+    }
+    *a = (tpl_arg){g_cb, e->t, layout, g_w.n * TPL_STRIDE};
+    size_t sz = sizeof *a + (size_t)g_w.n * TPL_STRIDE;
+    if (!vka_enc_call(tpl_cmd, blk, sz)) tpl_cmd(blk);
+    return 1;
+}
+void vka_tpl_stats(char *b, size_t n) {   // (the replay statistics' descriptors line)
+    static uint64_t h0, m0, x0;
+    if (!g_tpl_hit && !g_tpl_made && !g_tpl_miss) { if (n) b[0] = 0; return; }
+    snprintf(b, n, "push descriptor templates (DM_VK_PUSH_TEMPLATE): %llu pushes through one, %llu made (%u in all), %llu pushed as before",
+             (unsigned long long)(g_tpl_hit - h0), (unsigned long long)(g_tpl_made - m0), g_ntpl, (unsigned long long)(g_tpl_miss - x0));
+    h0 = g_tpl_hit; m0 = g_tpl_made; x0 = g_tpl_miss;
+}
 static int g_sets_dry, g_dry_pool;   // DM_VK_INSTANCE: bind_sets only builds the writes (g_w) when g_sets_dry is set, and sets_push binds them later
 // The writes of g_w bound: pushed (only what changed since the last push) or as a set, and the texture pool set
 static int sets_push(const vka_layout *lay, VkPipelineBindPoint bp, int any_pool) {
     uint64_t t2_ = g_prof ? cntvct() : 0;
     if (lay->push) { int ps = g_w.n ? push_same(bp, lay->layout) : 1;
-                     if (ps == 0) vk.vkCmdPushDescriptorSetKHR(g_cb, bp, lay->layout, 0, g_w.n, g_w.w);
+                     if (ps == 0 && !tpl_push(bp, lay->layout)) vk.vkCmdPushDescriptorSetKHR(g_cb, bp, lay->layout, 0, g_w.n, g_w.w);
                      else if (ps == 2) vk.vkCmdPushDescriptorSetKHR(g_cb, bp, lay->layout, 0, g_dwn, g_dw); }
     else {
         g_pd[bp == VK_PIPELINE_BIND_POINT_COMPUTE].n = 0;   // set 0 bound as a set: the last push is no longer what the draws see
