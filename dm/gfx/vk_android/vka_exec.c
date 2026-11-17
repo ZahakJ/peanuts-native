@@ -11,6 +11,7 @@
 #include "vka_qsched.h"
 #include "vka_skipwarn.h"
 #include "vka_chunk.h"
+#include "vka_lanes.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +22,7 @@ enum { NQS = 8 };
 static qstate g_qs[NQS]; static int g_nqs;
 enum { NSLOT = 8 };
 enum { NCHUNK = 64 };   // (32 before 2026-11-17, when parts were cut by draws only: vka_chunk.h)
-static struct { VkCommandBuffer cb; uint64_t fence; VkCommandBuffer x[NCHUNK]; VkFence vf; int vf_on; } g_slot[NSLOT];   // vf: set when its commit had no timeline signal (vf_on)   // x: the command buffers a submission goes on in once it hands its first part to the queue (chunk)
+static struct { VkCommandBuffer cb; uint64_t fence; VkCommandBuffer x[NCHUNK]; int8_t xl[NCHUNK]; VkFence vf; int vf_on; } g_slot[NSLOT];   // xl: the encoder lane whose pool x[i] came from   // vf: set when its commit had no timeline signal (vf_on)   // x: the command buffers a submission goes on in once it hands its first part to the queue (chunk)
 static unsigned g_slot_i;
 static int g_chunk_draws = -1, g_chunk_us = -1, g_nx; static uint64_t g_chunk_d0, g_chunk_t0;   // chunk(): draws a part, recording time a part (us), parts this submission, draws and now_ns at its part's start
 static uint64_t g_n_cut[VKC_N];   // parts ended, by why (vka_chunk.h; the pace line)
@@ -32,6 +33,18 @@ static VkCommandPool g_pool;
 // of the Wild handheld at 0.75 scale, 2026-11-17), and the encoder thread was the recording's last 3.2 ms (the commit's "encoder drain"). On the phone it made that frame
 // later (its GPU start 4.2 ms after the recording's start instead of 2.6, span 19.9 ms instead of 18.7): default 0, one pool with each buffer reset (cause not known)
 static VkCommandPool g_spool[NSLOT]; static int g_spm = -1; static PFN_vkResetCommandPool g_rcp;
+// The command pool of encoder lane l (DM_VK_RECORD_THREADS, vka_enc.c): lane 0 records from g_pool, each other lane from a pool of its own (a pool's buffers may not be
+// recorded on two threads at once). Made on the replay thread before the lane first records from it
+static VkCommandPool g_lpool[8];
+static VkCommandPool lane_pool(int l) {
+    if (l <= 0) return g_pool;
+    if (l >= 8) return VK_NULL_HANDLE;
+    if (!g_lpool[l]) { VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = V.qf};
+                       if (vk.vkCreateCommandPool(V.dev, &pi, NULL, &g_lpool[l])) { g_lpool[l] = VK_NULL_HANDLE; VRED_ONCE("command pool of encoder lane %d not made: its parts are not cut", l); } }
+    return g_lpool[l];
+}
+static vkl_order g_ord;   // (part_submit, below; vka_lanes.h)
+static uint32_t g_parts_cut;   // parts of the submission being recorded handed to part_submit (their turns, g_ord)
 static VkCommandBuffer g_cb;   // the submission being recorded (NULL without a device)
 VkCommandBuffer vka_rp_cb(void) { return g_cb; }
 typedef struct { int kind; uint32_t mode, v, type; uint64_t addr, q0, q1; } pop;   // kind 1 event, 2 counter report, 3 frame span, 4 report marker (DM_VK_RC_LOG), 5 counted samples-passed report, 6 occlusion queries given back unread (q0..q1: their sequence numbers)
@@ -591,7 +604,7 @@ void vka_rp_sub_begin(void) {
     g_sub_draws0 = g_stat_draws; g_sub_ops0 = g_stat_ops; g_sub_skip0 = g_stat_skipped; g_sub_t0 = now_ns(); g_n_sub++; g_rc_rec = 1;
     if (!g_pool && g_spm < 0) {
         g_rcp = (PFN_vkResetCommandPool)vk.vkGetDeviceProcAddr(V.dev, "vkResetCommandPool");
-        g_spm = VKA_ENV("DM_VK_SLOT_POOL", 0) && g_rcp;   // (default 0 since 0.1.3-plus9)
+        g_spm = VKA_ENV("DM_VK_SLOT_POOL", 0) && VKA_ENV("DM_VK_RECORD_THREADS", 1) <= 1 && g_rcp;   // (default 0 since 0.1.3-plus9; never with encoder lanes: a slot's parts come from several lanes' pools)
         for (int i = 0; g_spm && i < NSLOT; i++) {
             VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = V.qf};
             VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
@@ -651,6 +664,7 @@ void vka_rp_sub_begin(void) {
     g_chunk_draws = VKA_ENV("DM_VK_CHUNK", 600);   // live: from the next submission
     g_chunk_us = VKA_ENV("DM_VK_CHUNK_US", 1000);   // (vka_chunk.h)
     g_nx = 0; g_chunk_d0 = g_stat_draws; g_chunk_t0 = now_ns();
+    g_parts_cut = 0; vkl_reset(&g_ord);   // (no lane has work: the last commit drained them)
     g_t_begin += now_ns() - tb0;
 }
 
@@ -658,16 +672,21 @@ void vka_rp_sub_begin(void) {
 // 600; 0 = one part) of the part in progress, the part is ended and submitted without a signal, and the submission goes on in the slot's next command buffer. The parts run
 // in order on the one queue, and the barriers recorded in a part cover what later parts do (submission order); only the last part signals the submission's fence.
 // On the Adreno 840 phone, Donkey Kong Bananza's level recorded ~45 ms a frame before its GPU work (~30 ms) began, and the game waited for that frame's fence (@sync_ms ~64)
-typedef struct { VkCommandBuffer cb; uint32_t q; uint64_t gate; int pooled; } part_arg;   // pooled: reset with its slot's pool (DM_VK_SLOT_POOL)   // q: the part's bottom (part_submit) or top (part_begin) timestamp query, UINT32_MAX = none; gate: see g_gate_next
+typedef struct { VkCommandBuffer cb; uint32_t q; uint64_t gate; int pooled; uint32_t ord; } part_arg;   // ord: the part's number in its submission (part_submit's turn)   // pooled: reset with its slot's pool (DM_VK_SLOT_POOL)   // q: the part's bottom (part_submit) or top (part_begin) timestamp query, UINT32_MAX = none; gate: see g_gate_next
 // A gate (vka_qsched.h "Waits for the CPU", vka_dev.c "Gates"): the replay's next submission to the queue waits for this value of the gate semaphore (0: none)
 static uint64_t g_gate_next;
 static uint64_t gate_take(void) { uint64_t g = g_gate_next; g_gate_next = 0; return g; }
+// The parts go to the queue in their order. With encoder lanes (DM_VK_RECORD_THREADS) consecutive parts are ended on different threads, so a part's submit waits until
+// the part before it has been submitted (g_ord, vka_lanes.h; reset at the submission's start, when no lane has work). The commit (the last part) follows vka_enc_stop,
+// which drains every lane
 static void part_submit(const void *a) {   // the part ends and goes to the queue (on the encoder thread when it is on)
     part_arg pa; memcpy(&pa, a, sizeof pa); VkCommandBuffer cb = pa.cb;
     if (pa.q != UINT32_MAX) qf.write(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_qp, pa.q);
     VkResult r = vk.vkEndCommandBuffer(cb);
     VkSemaphore gs = vka_gate_sem(); VkPipelineStageFlags gst = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    if (pa.ord) vkl_wait(&g_ord, pa.ord);
     if (!r) r = vka_submit(cb, 0, pa.gate && gs ? 1 : 0, &gs, &pa.gate, &gst, VK_NULL_HANDLE);
+    if (pa.ord) vkl_done(&g_ord, pa.ord);
     if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VRED("part of a submission: %d", r); vka_qtrace(QT_SUBMIT_ERR, 0, 0, 0, (uint32_t)r, 0, 0, 0, NULL); }
 }
 static void part_begin(const void *a) {
@@ -696,22 +715,31 @@ static void chunk(void) {
     unsigned k = (g_slot_i - 1) % NSLOT;
     parts_peek(k);
     if (g_nx >= NCHUNK) return;
+    int ln = vka_enc_lane_next(), nl = vka_enc_lanes();   // the lane that records the next part (0 without lanes)
+    if (g_slot[k].x[g_nx] && g_slot[k].xl[g_nx] != ln) {   // made from another lane's pool (the lanes changed): given back to it
+        int ol = g_slot[k].xl[g_nx]; vka_enc_sync_lane(ol);
+        PFN_vkFreeCommandBuffers fcb = (PFN_vkFreeCommandBuffers)vk.vkGetDeviceProcAddr(V.dev, "vkFreeCommandBuffers"); if (fcb) fcb(V.dev, ol == 0 && g_spm == 1 ? g_spool[k] : lane_pool(ol), 1, &g_slot[k].x[g_nx]);
+        g_slot[k].x[g_nx] = VK_NULL_HANDLE;
+    }
     if (!g_slot[k].x[g_nx]) {
-        vka_enc_sync();   // the pool: not while the encoder thread records into one of its command buffers
-        VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = g_spm == 1 ? g_spool[k] : g_pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
-        if (vk.vkAllocateCommandBuffers(V.dev, &ai, &g_slot[k].x[g_nx])) { g_slot[k].x[g_nx] = VK_NULL_HANDLE; g_nx = NCHUNK; return; }
+        if (nl > 1) vka_enc_sync_lane(ln); else vka_enc_sync();   // the pool: not while an encoder thread records into one of its command buffers
+        VkCommandPool pl = g_spm == 1 ? g_spool[k] : lane_pool(ln);
+        VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pl, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+        if (!pl || vk.vkAllocateCommandBuffers(V.dev, &ai, &g_slot[k].x[g_nx])) { g_slot[k].x[g_nx] = VK_NULL_HANDLE; g_nx = NCHUNK; return; }
+        g_slot[k].xl[g_nx] = (int8_t)ln;
     }
     VkCommandBuffer next = g_slot[k].x[g_nx++];
     // The part's bottom and the next part's top timestamps (the slot's queries were reset at the submission's start, in its first part)
     uint32_t part = g_slot_parts[k]; int ts = g_slot_ts[k] && part < NCHUNK + 1;
-    part_arg pe = {g_cb, ts ? k * QPS + 2 * (part - 1) + 1 : UINT32_MAX, gate_take()}, pb = {next, ts ? k * QPS + 2 * part : UINT32_MAX, 0, g_spm == 1};
+    part_arg pe = {g_cb, ts ? k * QPS + 2 * (part - 1) + 1 : UINT32_MAX, gate_take(), 0, ++g_parts_cut}, pb = {next, ts ? k * QPS + 2 * part : UINT32_MAX, 0, g_spm == 1, 0};
     if (ts) { g_slot_parts[k] = part + 1; g_part_cpu[k][part - 1] = now_ns(); }
     if (VKA_ENV("DM_VK_PARTLOG", 0)) { char zb[400]; vka_rp_zstats(zb, sizeof zb);
         VLOG("part %u of the submission of frame %llu ended at %.3f s: %llu draws%s", part, (unsigned long long)g_frame, now_ns() / 1e9, (unsigned long long)(g_stat_draws - g_chunk_d0), zb); }
     vka_gbar_settle(g_cb);   // a game barrier left pending (vka_gbar.c), in this part: it covers the parts after it
     vka_up_flush(); vka_up_throttle();   // the upload batch goes first: the part may use what it made (vka_dev.c "Upload batches")
     // With the encoder the part's end, its submit and the next part's reset and begin are made on its thread, in order with the calls before: the replay thread goes on
-    if (vka_enc_call(part_submit, &pe, sizeof pe)) { vka_enc_call(part_begin, &pb, sizeof pb); vka_enc_switch(next); }
+    // With encoder lanes the next part is recorded by the next lane: its begin goes into that lane's ring, ahead of its commands
+    if (vka_enc_call(part_submit, &pe, sizeof pe)) { if (nl > 1) { vka_enc_switch_lane(next); vka_enc_call(part_begin, &pb, sizeof pb); } else { vka_enc_call(part_begin, &pb, sizeof pb); vka_enc_switch(next); } }
     else { part_submit(&pe); part_begin(&pb); }
     vka_qtrace(QT_PART, S.serial, g_cur_fence, 0, part, 0, 0, 0, NULL);
     g_cb = next; vka_gbar_cb(g_cb);

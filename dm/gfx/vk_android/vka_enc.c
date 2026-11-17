@@ -38,15 +38,26 @@ enum { E_WRAP = 0, E_CALL, ENC_FNS(ENC_ID) E_N };
 static struct { ENC_FNS(ENC_REAL) } R;   // the driver's entry points
 
 enum { RING = 8 << 20 };   // bytes; a frame's ~8,000 draws make ~2 MB of calls
-static uint8_t *g_ring;
-static _Atomic uint64_t g_head, g_tail;   // bytes made / taken (positions mod RING)
-static uint64_t g_ph;                      // the producer's head (published at each call's end)
-static _Atomic int g_csleep, g_pwait;      // the consumer sleeps on g_cseq; the producer waits on g_pseq
-static _Atomic uint32_t g_cseq, g_pseq;
-static _Atomic uint64_t g_pwant;          // the tail the producer waits for
-static _Atomic(VkCommandBuffer) g_ecb;
-static _Atomic int g_running = -1;        // the record the encoder thread is in (-1: none), for the stall line    // the command buffer whose calls are deferred (NULL: none)
-static int g_up;                           // 1 thread running, -1 failed
+// A lane: one encoder thread with its ring. DM_VK_RECORD_THREADS=n (restart; default 1, at most ENC_LANES) runs n lanes: the parts of a submission (vka_exec.c chunk) go
+// to them in turn, part p to lane p mod n, each part a command buffer of its own from that lane's command pool, so the driver's recording of consecutive parts runs on
+// n threads at once; the parts still go to the queue in their order (vka_exec.c part_submit waits for the part before it). The replay thread fills one lane at a time
+// (P: the lane of the part it records)
+enum { ENC_LANES = 4 };
+typedef struct lane {
+    uint8_t *ring;
+    _Atomic uint64_t head, tail;   // bytes made / taken (positions mod RING)
+    uint64_t ph;                   // the producer's head (published at each call's end)
+    uint64_t pub;                  // the head published last
+    _Atomic int csleep, pwait;     // the consumer sleeps on cseq; the producer waits on pseq
+    _Atomic uint32_t cseq, pseq;
+    _Atomic uint64_t pwant;        // the tail the producer waits for
+    _Atomic int running;           // the record the lane's thread is in (-1: none), for the stall line
+    int up;                        // 1 thread running, -1 failed
+    int idx;
+    uint64_t kn[E_N], kt[E_N], ktn[E_N];   // its calls by kind: counted, timed, timed count (written by its thread only; vka_enc_pace sums the lanes)
+} lane;
+static lane g_l[ENC_LANES]; static lane *P = &g_l[0]; static int g_nl = 1, g_nl_read;
+static _Atomic(VkCommandBuffer) g_ecb;    // the command buffer whose calls are deferred (NULL: none)
 static uint64_t g_n_calls, g_n_direct, g_n_waits, g_wait_ns; static _Atomic uint64_t g_busy_ns;   // statistics (vka_enc_stats)
 static _Atomic uint64_t g_wait_all;   // cumulative: the replay thread's waits for the encoder (vka_enc_waits, the [longframe] line)
 uint64_t vka_enc_waits(void) { return atomic_load(&g_wait_all); }
@@ -74,53 +85,52 @@ static inline void flush_pub(void);
 static void wait_tail(uint64_t want) {
     flush_pub();   // what it waits for must be handed over
     for (uint64_t t0_ = mono_ns();;) {   // the encoder is usually close behind: wait on its tail for a short while
-        uint64_t t = atomic_load_explicit(&g_tail, memory_order_acquire); if (t >= want) return;
+        uint64_t t = atomic_load_explicit(&P->tail, memory_order_acquire); if (t >= want) return;
         if (spin_over(t0_)) break;
-        wait_change(&g_tail, t);
+        wait_change(&P->tail, t);
     }
     g_n_waits++; uint64_t t0 = mono_ns();
     // An event count: the sequence is read before the flag is set, so an encoder that sees the flag (and a tail at or past want) bumps it after that read and the futex
     // wait returns. Only this thread clears its flag (a clear by the encoder could hit the flag of the next wait)
-    atomic_store(&g_pwant, want);
+    atomic_store(&P->pwant, want);
     for (;;) {
-        uint32_t s = atomic_load(&g_pseq);
-        atomic_store(&g_pwait, 1);
+        uint32_t s = atomic_load(&P->pseq);
+        atomic_store(&P->pwait, 1);
         atomic_thread_fence(memory_order_seq_cst);   // the flag before the tail is read again (the encoder stores the tail, then reads the flag)
-        if (atomic_load(&g_tail) >= want) break;
-        fwait(&g_pseq, s);
+        if (atomic_load(&P->tail) >= want) break;
+        fwait(&P->pseq, s);
         uint64_t el = mono_ns() - t0;
         if (el > 500000000ull) { static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8) VRED("command encoder: the replay thread has waited %.1f s for the encoder (tail %llu, want %llu, head %llu, encoder %s, in record %d)", el / 1e9,
-            (unsigned long long)atomic_load(&g_tail), (unsigned long long)want, (unsigned long long)atomic_load(&g_head), atomic_load(&g_csleep) ? "asleep" : "awake", atomic_load(&g_running)); }
+            (unsigned long long)atomic_load(&P->tail), (unsigned long long)want, (unsigned long long)atomic_load(&P->head), atomic_load(&P->csleep) ? "asleep" : "awake", atomic_load(&P->running)); }
     }
-    atomic_store(&g_pwait, 0);
+    atomic_store(&P->pwait, 0);
     { uint64_t w = mono_ns() - t0; g_wait_ns += w; atomic_fetch_add_explicit(&g_wait_all, w, memory_order_relaxed); }
 }
 static inline void publish(void) {
-    atomic_store(&g_head, g_ph);
+    atomic_store(&P->head, P->ph);
     atomic_thread_fence(memory_order_seq_cst);   // the head before the encoder's sleep flag is read
-    if (atomic_load(&g_csleep) && atomic_exchange(&g_csleep, 0)) { atomic_fetch_add(&g_cseq, 1); fwake(&g_cseq); }   // one wake a sleep (clearing a flag of the encoder's next sleep is safe: it read the sequence before setting it, and the bump follows)
+    if (atomic_load(&P->csleep) && atomic_exchange(&P->csleep, 0)) { atomic_fetch_add(&P->cseq, 1); fwake(&P->cseq); }   // one wake a sleep (clearing a flag of the encoder's next sleep is safe: it read the sequence before setting it, and the bump follows)
 }
 // Room for a record of n bytes (8-byte multiple), contiguous in the ring
 static void *rec_alloc(uint32_t id, size_t n) {
-    uint64_t pos = g_ph % RING;
+    uint64_t pos = P->ph % RING;
     if (pos + n > RING) {   // a wrap record fills the rest of the ring
         uint64_t rest = RING - pos;
-        if (g_ph + rest - atomic_load_explicit(&g_tail, memory_order_acquire) > RING) wait_tail(g_ph + rest - RING);
-        ((hdr *)(g_ring + pos))->id = E_WRAP; ((hdr *)(g_ring + pos))->size = (uint32_t)rest;
-        g_ph += rest; pos = 0;
+        if (P->ph + rest - atomic_load_explicit(&P->tail, memory_order_acquire) > RING) wait_tail(P->ph + rest - RING);
+        ((hdr *)(P->ring + pos))->id = E_WRAP; ((hdr *)(P->ring + pos))->size = (uint32_t)rest;
+        P->ph += rest; pos = 0;
     }
-    if (g_ph + n - atomic_load_explicit(&g_tail, memory_order_acquire) > RING) wait_tail(g_ph + n - RING);
-    hdr *h = (hdr *)(g_ring + pos); h->id = id; h->size = (uint32_t)n;
+    if (P->ph + n - atomic_load_explicit(&P->tail, memory_order_acquire) > RING) wait_tail(P->ph + n - RING);
+    hdr *h = (hdr *)(P->ring + pos); h->id = id; h->size = (uint32_t)n;
     return h;
 }
 // Calls are handed over in batches of DM_VK_ENC_BATCH bytes (default 4096; 0 = each call), and at once at every wait, sync, part switch and stop: each store to the
 // head wakes the encoder from WFE, and a frame makes ~45,000 calls. One wake a call kept the encoder thread busy on a prime core between calls (profile p2: 70 % of its
 // cycles in its own loop: power and heat). Nothing reaches the GPU before a part's submit, which flushes, so the batch only delays when the encoder starts on a call
-static uint64_t g_pub;        // the head published last
 static uint32_t g_batch = 4096;
 static uint64_t g_n_total;   // every call recorded, never reset (vka_enc_total: the instanced runs' "nothing recorded in between")
-static inline void rec_done(size_t n) { g_ph += n; g_n_calls++; g_n_total++; if (g_ph - g_pub >= g_batch) { g_pub = g_ph; publish(); } }
-static inline void flush_pub(void) { if (g_pub != g_ph) { g_pub = g_ph; publish(); } }
+static inline void rec_done(size_t n) { P->ph += n; g_n_calls++; g_n_total++; if (P->ph - P->pub >= g_batch) { P->pub = P->ph; publish(); } }
+static inline void flush_pub(void) { if (P->pub != P->ph) { P->pub = P->ph; publish(); } }
 
 // ---------- The records: each holds the call's arguments, pointers aimed at copies inside the record ----------
 #define CB_FIELD hdr h; VkCommandBuffer cb;
@@ -420,51 +430,50 @@ void vka_perf_thread(int nice);
 // needs the tail only for room in the 8 MB ring and at its syncs
 static _Atomic uint32_t g_tail_every = 16384;
 // Where the encoder's time goes (the pace line, vka_enc_pace): one call in 16 timed by its kind (the virtual counter), and every call counted. Written by the encoder thread only
-static uint64_t g_kn[E_N], g_kt[E_N], g_ktn[E_N];
 static _Atomic int g_enc_tid;
 int vka_enc_tid(void) { return atomic_load_explicit(&g_enc_tid, memory_order_relaxed); }
 static inline uint64_t enc_cnt(void) { uint64_t v; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v)); return v; }
 #define KADD(a, i, v) __atomic_store_n(&(a)[i], (a)[i] + (v), __ATOMIC_RELAXED)
 static void *enc_main(void *arg) {
-    (void)arg; pthread_setname_np(pthread_self(), "vk-enc"); vka_fp_host("vk-enc");
+    lane *L = arg; { char nm[16]; snprintf(nm, sizeof nm, L->idx ? "vk-enc%d" : "vk-enc", L->idx); pthread_setname_np(pthread_self(), nm); } vka_fp_host("vk-enc");
     vka_perf_thread(-8);   // the ADPF session and the replay thread's priority
-    atomic_store(&g_enc_tid, gettid());
+    if (!L->idx) atomic_store(&g_enc_tid, gettid());
     uint64_t t = 0, tpub = 0; unsigned samp = 0;
     for (;;) {
-        uint64_t h = atomic_load_explicit(&g_head, memory_order_acquire);
+        uint64_t h = atomic_load_explicit(&L->head, memory_order_acquire);
         if (t == h) {
             // Empty: spin while the replay thread is recording (its next call comes within microseconds), then sleep until a call comes
             for (uint64_t t0 = mono_ns();;) {
-                h = atomic_load_explicit(&g_head, memory_order_acquire); if (h != t) break;
+                h = atomic_load_explicit(&L->head, memory_order_acquire); if (h != t) break;
                 if (spin_over(t0)) break;
-                wait_change(&g_head, t);
+                wait_change(&L->head, t);
             }
             if (h == t) {
-                uint32_t s = atomic_load(&g_cseq);   // (an event count, as wait_tail's)
-                atomic_store(&g_csleep, 1);
+                uint32_t s = atomic_load(&L->cseq);   // (an event count, as wait_tail's)
+                atomic_store(&L->csleep, 1);
                 atomic_thread_fence(memory_order_seq_cst);
-                if (atomic_load(&g_head) == t && fwait(&g_cseq, s) && errno == ETIMEDOUT && atomic_load(&g_head) != t) {
-                    static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8) VRED("command encoder: woke by its timeout with calls waiting (head %llu, tail %llu, sleep flag %d)", (unsigned long long)atomic_load(&g_head), (unsigned long long)t, atomic_load(&g_csleep)); }
-                atomic_store(&g_csleep, 0);
+                if (atomic_load(&L->head) == t && fwait(&L->cseq, s) && errno == ETIMEDOUT && atomic_load(&L->head) != t) {
+                    static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8) VRED("command encoder: woke by its timeout with calls waiting (head %llu, tail %llu, sleep flag %d)", (unsigned long long)atomic_load(&L->head), (unsigned long long)t, atomic_load(&L->csleep)); }
+                atomic_store(&L->csleep, 0);
                 continue;
             }
         }
         uint64_t b0 = mono_ns(); uint32_t every = atomic_load_explicit(&g_tail_every, memory_order_relaxed);
         while (t != h) {
-            const hdr *r = (const hdr *)(g_ring + t % RING);
+            const hdr *r = (const hdr *)(L->ring + t % RING);
             if (r->id != E_WRAP) {
-                uint32_t id = r->id < E_N ? r->id : 0; KADD(g_kn, id, 1);
-                atomic_store_explicit(&g_running, (int)r->id, memory_order_relaxed);
-                if (++samp >= 16) { samp = 0; uint64_t c0 = enc_cnt(); run(r); KADD(g_kt, id, enc_cnt() - c0); KADD(g_ktn, id, 1); } else run(r);
-                atomic_store_explicit(&g_running, -1, memory_order_relaxed);
+                uint32_t id = r->id < E_N ? r->id : 0; KADD(L->kn, id, 1);
+                atomic_store_explicit(&L->running, (int)r->id, memory_order_relaxed);
+                if (++samp >= 16) { samp = 0; uint64_t c0 = enc_cnt(); run(r); KADD(L->kt, id, enc_cnt() - c0); KADD(L->ktn, id, 1); } else run(r);
+                atomic_store_explicit(&L->running, -1, memory_order_relaxed);
             }
             t += r->size;
-            if (t == h || t - tpub >= every || atomic_load_explicit(&g_pwait, memory_order_relaxed)) {
+            if (t == h || t - tpub >= every || atomic_load_explicit(&L->pwait, memory_order_relaxed)) {
                 tpub = t;
-                atomic_store(&g_tail, t);
+                atomic_store(&L->tail, t);
                 atomic_thread_fence(memory_order_seq_cst);   // the tail before the replay thread's wait flag is read
-                if (atomic_load(&g_pwait) && t >= atomic_load(&g_pwant)) { atomic_fetch_add(&g_pseq, 1); fwake(&g_pseq); }
-                if (t == h) h = atomic_load_explicit(&g_head, memory_order_acquire);   // more came meanwhile
+                if (atomic_load(&L->pwait) && t >= atomic_load(&L->pwant)) { atomic_fetch_add(&L->pseq, 1); fwake(&L->pseq); }
+                if (t == h) h = atomic_load_explicit(&L->head, memory_order_acquire);   // more came meanwhile
             }
         }
         atomic_fetch_add_explicit(&g_busy_ns, mono_ns() - b0, memory_order_relaxed);
@@ -478,35 +487,53 @@ void vka_enc_install(void) {   // vka_dev.c, once the device's entry points are 
     static int done; if (done) return; done = 1;
     ENC_FNS(ENC_HOOK)
 }
-static int up(void) {
-    if (g_up) return g_up > 0;
-    g_ring = malloc(RING);
+static int up(lane *l) {
+    if (l->up) return l->up > 0;
+    l->ring = malloc(RING); atomic_store(&l->running, -1);
     pthread_t th;
-    if (!g_ring || pthread_create(&th, NULL, enc_main, NULL)) { VRED("cannot start the command encoder thread: the replay thread records directly"); g_up = -1; return 0; }
-    pthread_detach(th); g_up = 1;
-    VLOG("command encoder: the replay thread's Vulkan commands are recorded on a thread of their own (DM_VK_ENC=0: on the replay thread)");
+    if (!l->ring || pthread_create(&th, NULL, enc_main, l)) { VRED("cannot start command encoder thread %d: %s", l->idx, l->idx ? "one lane fewer" : "the replay thread records directly"); l->up = -1; return 0; }
+    pthread_detach(th); l->up = 1;
+    if (!l->idx) VLOG("command encoder: the replay thread's Vulkan commands are recorded on a thread of their own (DM_VK_ENC=0: on the replay thread)");
     return 1;
 }
-void vka_enc_sync(void) {
+void vka_enc_sync(void) {   // the lane the replay thread fills: every call made (the command buffer it records is complete up to here)
     flush_pub();
-    if (g_ph != atomic_load_explicit(&g_tail, memory_order_acquire)) wait_tail(g_ph);
+    if (P->ph != atomic_load_explicit(&P->tail, memory_order_acquire)) wait_tail(P->ph);
 }
+static void sync_lane(lane *l) { lane *s = P; P = l; vka_enc_sync(); P = s; }
+static void sync_all(void) { for (int i = 0; i < g_nl; i++) if (g_l[i].up > 0) sync_lane(&g_l[i]); }
 // The replay thread starts recording cb (after vkBeginCommandBuffer): its calls go through the ring when DM_VK_ENC is on
 void vka_enc_start(VkCommandBuffer cb) {
-    vka_enc_sync();
+    sync_all();
+    if (!g_nl_read) {   // DM_VK_RECORD_THREADS (restart): the lanes
+        g_nl_read = 1; int n = VKA_ENV("DM_VK_RECORD_THREADS", 1); g_nl = n < 1 ? 1 : n > ENC_LANES ? ENC_LANES : n;
+        for (int i = 0; i < ENC_LANES; i++) g_l[i].idx = i;
+    }
+    P = &g_l[0];
     extern int vka_gp_active;
-    if (!VKA_ENV("DM_VK_ENC", 1) || vka_gp_active || vka_nan_on() || vka_texstats_on() || !up()) { atomic_store(&g_ecb, VK_NULL_HANDLE); return; }
+    if (!VKA_ENV("DM_VK_ENC", 1) || vka_gp_active || vka_nan_on() || vka_texstats_on() || !up(&g_l[0])) { atomic_store(&g_ecb, VK_NULL_HANDLE); return; }
+    if (g_nl > 1) {
+        int n = 1; while (n < g_nl && up(&g_l[n])) n++;
+        if (n < g_nl) { VRED("command encoder: %d lanes of %d (DM_VK_RECORD_THREADS)", n, g_nl); g_nl = n; }
+        static int told; if (!told++) VLOG("command encoder: %d lanes, a submission's parts recorded by them in turn (DM_VK_RECORD_THREADS)", g_nl);
+    }
     { int bt = VKA_ENV("DM_VK_ENC_BATCH", 4096); g_batch = bt < 0 ? 0 : bt > (1 << 20) ? (1 << 20) : (uint32_t)bt; }   // live: from this submission
     { int us = VKA_ENV("DM_VK_ENC_SPIN", 200); atomic_store_explicit(&g_spin_ns, (uint64_t)(us < 0 ? 0 : us > 100000 ? 100000 : us) * 1000, memory_order_relaxed); }   // live: from this submission
     { int tb = VKA_ENV("DM_VK_ENC_TAIL", 16384); atomic_store_explicit(&g_tail_every, tb <= 0 ? 0 : tb > (1 << 20) ? (1u << 20) : (uint32_t)tb, memory_order_relaxed); }   // live: from this submission
     atomic_store(&g_ecb, cb);
 }
-// Before vkEndCommandBuffer, a submit, or any other use of the command buffer or its pool: every call made
+// Before vkEndCommandBuffer, a submit, or any other use of the command buffer or its pool: every call made, on every lane (so every part before the last is submitted)
 void vka_enc_stop(void) {
     if (!atomic_load_explicit(&g_ecb, memory_order_relaxed)) return;
-    vka_enc_sync();
+    sync_all(); P = &g_l[0];
     atomic_store(&g_ecb, VK_NULL_HANDLE);
 }
+// The lanes this run (1: one encoder thread, or none), the lane the replay thread fills, and the lane the next part goes to (vka_exec.c chunk: its command buffer
+// comes from that lane's pool); sync one lane (before its pool is used by another thread)
+int vka_enc_lanes(void) { return atomic_load_explicit(&g_ecb, memory_order_relaxed) ? g_nl : 1; }
+int vka_enc_lane(void) { return P->idx; }
+int vka_enc_lane_next(void) { return g_nl > 1 && atomic_load_explicit(&g_ecb, memory_order_relaxed) ? (P->idx + 1) % g_nl : P->idx; }
+void vka_enc_sync_lane(int i) { if (i >= 0 && i < ENC_LANES && g_l[i].up > 0) sync_lane(&g_l[i]); }
 uint64_t vka_enc_total(void) { return g_n_total; }
 int vka_enc_on(void) { return atomic_load_explicit(&g_ecb, memory_order_relaxed) != VK_NULL_HANDLE; }
 // fn(arg copy) on the encoder thread, in order with the deferred calls (1); 0 = the encoder is off: the caller makes the call itself
@@ -517,6 +544,8 @@ int vka_enc_call(void (*fn)(const void *), const void *arg, size_t n) {
 }
 // The replay thread goes on in another command buffer (a part of the submission, vka_exec.c chunk) whose reset and begin it queued with vka_enc_call
 void vka_enc_switch(VkCommandBuffer cb) { atomic_store(&g_ecb, cb); flush_pub(); }   // (the part's submit handed over at once)
+// With lanes: the replay thread goes on in the lane of the next part (vka_enc_lane_next), recording cb; what it queued before this went to the part's own lane, handed over now
+void vka_enc_switch_lane(VkCommandBuffer cb) { flush_pub(); P = &g_l[vka_enc_lane_next()]; atomic_store(&g_ecb, cb); }
 // The pace line's view of the encoder: per frame, the time of each kind of call (from the timed sample) and their counts, since the last reading
 void vka_enc_pace(char *b, size_t n, double frames) {
     static uint64_t ln[E_N], lt[E_N], ltn[E_N];
@@ -525,7 +554,8 @@ void vka_enc_pace(char *b, size_t n, double frames) {
     double ms[G_N] = {0}, cnt[G_N] = {0};
     uint64_t f; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
     for (int i = 0; i < E_N; i++) {
-        uint64_t kn = __atomic_load_n(&g_kn[i], __ATOMIC_RELAXED), kt = __atomic_load_n(&g_kt[i], __ATOMIC_RELAXED), ktn = __atomic_load_n(&g_ktn[i], __ATOMIC_RELAXED);
+        uint64_t kn = 0, kt = 0, ktn = 0;
+        for (int l = 0; l < ENC_LANES; l++) { kn += __atomic_load_n(&g_l[l].kn[i], __ATOMIC_RELAXED); kt += __atomic_load_n(&g_l[l].kt[i], __ATOMIC_RELAXED); ktn += __atomic_load_n(&g_l[l].ktn[i], __ATOMIC_RELAXED); }
         uint64_t dn = kn - ln[i], dt = kt - lt[i], dtn = ktn - ltn[i]; ln[i] = kn; lt[i] = kt; ltn[i] = ktn;
         int g = i == E_vkCmdPushDescriptorSetKHR ? G_PUSH : i == E_vkCmdDraw || i == E_vkCmdDrawIndexed || i == E_vkCmdDrawIndirect || i == E_vkCmdDrawIndexedIndirect || i == E_vkCmdDrawIndirectCount || i == E_vkCmdDrawIndexedIndirectCount || i == E_vkCmdDrawMeshTasksEXT ? G_DRAW
               : i == E_vkCmdBindPipeline ? G_PIPE : i == E_vkCmdBindVertexBuffers2 || i == E_vkCmdBindIndexBuffer || i == E_vkCmdSetVertexInputEXT ? G_VTX
