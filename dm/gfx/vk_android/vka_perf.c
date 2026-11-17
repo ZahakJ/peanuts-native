@@ -207,6 +207,80 @@ static int pace_thr(int tid, vkpace_thr *o) {
     if (ok && (f = fopen(p, "re"))) { size_t k = fread(b, 1, sizeof b - 1, f); b[k] = 0; fclose(f); if (!vkpace_status(b, o)) o->vol = o->invol = 0; }
     return ok;
 }
+// ---------- A sampling profile of the recording thread ----------
+// DM_VK_PROF_SAMPLE=<hz> (live, default 0 = off, at most 20000): the thread that records submissions is interrupted every 1/hz s of its own CPU time (a timer on its
+// CPU clock, SIGPROF to that thread only) and the interrupted instruction's address noted; every pace line then logs where its time went: by module, and the hottest
+// addresses as module+offset (offsets into libnxhost.so name functions with llvm-symbolizer and the unstripped library of the same build). The per-phase draw
+// counters (DM_VK_PACE_PROF) say which phase; this says which code
+#include <signal.h>
+#include <ucontext.h>
+enum { PSN = 1 << 16 };
+static uint64_t g_psmp[PSN]; static _Atomic uint32_t g_psn;
+static void prof_sig(int sig, siginfo_t *si, void *uc_) {
+    (void)sig; (void)si; const ucontext_t *uc = uc_;
+    uint32_t i = atomic_fetch_add_explicit(&g_psn, 1, memory_order_relaxed);
+    if (i < PSN) g_psmp[i] = (uint64_t)uc->uc_mcontext.pc;
+}
+void vka_prof_arm(void) {   // on the recording thread, at each submission's start (vka_exec.c)
+    static __thread int armed; static __thread timer_t tm; static __thread int made;
+    int hz = VKA_ENV("DM_VK_PROF_SAMPLE", 0); if (hz < 0) hz = 0; if (hz > 20000) hz = 20000;
+    if (hz == armed) return;
+    static int installed;
+    if (hz && !installed) { struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = prof_sig; sa.sa_flags = SA_SIGINFO | SA_RESTART; sigemptyset(&sa.sa_mask);
+                            if (sigaction(SIGPROF, &sa, NULL)) { VRED_ONCE("DM_VK_PROF_SAMPLE: no SIGPROF handler"); return; } installed = 1; }
+    if (hz && !made) {
+        struct sigevent sev; memset(&sev, 0, sizeof sev); sev.sigev_notify = SIGEV_THREAD_ID; sev.sigev_signo = SIGPROF; sev.sigev_notify_thread_id = gettid();
+        if (timer_create(CLOCK_THREAD_CPUTIME_ID, &sev, &tm)) { VRED_ONCE("DM_VK_PROF_SAMPLE: no timer on the recording thread's CPU clock"); armed = hz; return; }
+        made = 1;
+    }
+    if (made) { long ns = hz ? 1000000000l / hz : 0; struct itimerspec it = {{0, ns}, {0, ns}}; timer_settime(tm, 0, &it, NULL); }
+    armed = hz;
+    VLOG("sampling profile of the recording thread (thread %d): %s", (int)gettid(), hz ? "on" : "off");
+    if (hz) atomic_store(&g_psn, 0);
+}
+static int cmp_u64p(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
+typedef struct { uint64_t pc; uint32_t n; } prof_ent;
+static int cmp_ent(const void *a, const void *b) { const prof_ent *x = a, *y = b; return x->n < y->n ? 1 : x->n > y->n ? -1 : 0; }
+static void prof_report(void) {
+    if (!VKA_ENV("DM_VK_PROF_SAMPLE", 0)) return;
+    uint32_t n = atomic_exchange(&g_psn, 0); if (n > PSN) n = PSN; if (!n) return;
+    static uint64_t s[PSN]; memcpy(s, g_psmp, n * sizeof *s); qsort(s, n, sizeof *s, cmp_u64p);
+    static prof_ent e[PSN]; uint32_t ne = 0;
+    for (uint32_t i = 0; i < n; i++) { if (ne && e[ne - 1].pc == s[i]) e[ne - 1].n++; else e[ne++] = (prof_ent){s[i], 1}; }
+    // by module (dladdr per distinct address)
+    struct { const void *base; const char *name; uint32_t n; } mod[16]; int nm = 0;
+    static const void *ebase[PSN]; static const char *ename[PSN];
+    for (uint32_t i = 0; i < ne; i++) {
+        Dl_info di; ebase[i] = NULL; ename[i] = "?";
+        if (dladdr((void *)(uintptr_t)e[i].pc, &di) && di.dli_fbase) { ebase[i] = di.dli_fbase; const char *b = di.dli_fname ? strrchr(di.dli_fname, '/') : NULL; ename[i] = b ? b + 1 : di.dli_fname ? di.dli_fname : "?"; }
+        int m = 0; while (m < nm && mod[m].base != ebase[i]) m++;
+        if (m == nm && nm < 16) { mod[nm].base = ebase[i]; mod[nm].name = ename[i]; mod[nm].n = 0; nm++; }
+        if (m < nm) mod[m].n += e[i].n;
+    }
+    char b[1600]; size_t o = (size_t)snprintf(b, sizeof b, "prof: %u samples of the recording thread; by module:", n);
+    for (int m = 0; m < nm && o < sizeof b; m++) o += (size_t)snprintf(b + o, sizeof b - o, " %s %.1f%%", mod[m].name, 100.0 * mod[m].n / n);
+    VLOG("%s", b);
+    // the hottest addresses (module+offset), 40 in two lines
+    qsort(e, ne, sizeof *e, cmp_ent);
+    for (int line = 0; line < 2; line++) {
+        o = (size_t)snprintf(b, sizeof b, "prof top %d-%d:", line * 20 + 1, line * 20 + 20);
+        for (uint32_t i = (uint32_t)line * 20; i < ne && i < (uint32_t)line * 20 + 20 && o < sizeof b; i++) {
+            Dl_info di; const char *nmx = "?"; uint64_t off = e[i].pc;
+            if (dladdr((void *)(uintptr_t)e[i].pc, &di) && di.dli_fbase) { const char *bb = di.dli_fname ? strrchr(di.dli_fname, '/') : NULL; nmx = bb ? bb + 1 : "?"; off = e[i].pc - (uint64_t)(uintptr_t)di.dli_fbase; }
+            o += (size_t)snprintf(b + o, sizeof b - o, " %s+%#llx %.2f%%", nmx, (unsigned long long)off, 100.0 * e[i].n / n);
+        }
+        VLOG("%s", b);
+    }
+}
+// The CPU the recording thread ran on last (/proc/self/task/<tid>/stat field 39), -1 when not readable
+static int rec_cpu(void) {
+    int tid = vka_rec_tid(); if (tid <= 0) return -1;
+    char p[64], b[1024]; snprintf(p, sizeof p, "/proc/self/task/%d/stat", tid);
+    FILE *f = fopen(p, "re"); if (!f) return -1; size_t k = fread(b, 1, sizeof b - 1, f); fclose(f); b[k] = 0;
+    const char *q = strrchr(b, ')'); if (!q) return -1;
+    int field = 2, cpu = -1; for (const char *c = q + 1; *c; c++) if (*c == ' ' && ++field == 39) { cpu = atoi(c + 1); break; }
+    return cpu;
+}
 static void pace_cost(uint64_t f, double nf, uint64_t draws, double rec_ms) {
     static int rtid, etid; static vkpace_thr r0, e0; static uint64_t b0, p0, c0, ce0, cu0, cs0, ql0, qc0, qn0, qh0[4], sl0, jn0, ji0;
     uint64_t bg, pr, cm, ce, cu, cs, ql, qc, qn, qh[4], sl, jn, ji; vka_qhold_stats(qh); vka_exec_phases(&bg, &pr, &cm); vka_exec_commit_parts(&ce, &cu, &cs); vka_submit_stats(&ql, &qc, &qn);
@@ -219,7 +293,7 @@ static void pace_cost(uint64_t f, double nf, uint64_t draws, double rec_ms) {
     double dms = nf ? dus * (double)draws / nf / 1e3 : 0, pms = nf ? (pr - p0) / 1e6 / nf : 0, bms = nf ? (bg - b0) / 1e6 / nf - pms : 0, cms = nf ? (cm - c0) / 1e6 / nf : 0;
     double sms = nf ? (sl - sl0) / 1e6 / nf : 0, jms = nf ? (jn - jn0) / 1e6 / nf : 0, ims = nf ? (ji - ji0) / 1e6 / nf : 0;
     char rs[160], es[160];
-    if (rok && !rfirst && nf) snprintf(rs, sizeof rs, "on a core %.1f ms, waited for a core %.1f ms, %.0f blocked / %.0f preempted switches", rd.run_ns / 1e6 / nf, rd.wait_ns / 1e6 / nf, rd.vol / nf, rd.invol / nf);
+    if (rok && !rfirst && nf) snprintf(rs, sizeof rs, "on a core %.1f ms, waited for a core %.1f ms, %.0f blocked / %.0f preempted switches, last on cpu %d", rd.run_ns / 1e6 / nf, rd.wait_ns / 1e6 / nf, rd.vol / nf, rd.invol / nf, rec_cpu());
     else snprintf(rs, sizeof rs, "%s", rok ? "from the next line" : "not readable");
     if (eok && !efirst && nf) snprintf(es, sizeof es, "on a core %.1f ms, waited for a core %.1f ms, %.0f blocked / %.0f preempted switches", ed.run_ns / 1e6 / nf, ed.wait_ns / 1e6 / nf, ed.vol / nf, ed.invol / nf);
     else snprintf(es, sizeof es, "%s", eok ? "from the next line" : et ? "not readable" : "off");
@@ -266,6 +340,7 @@ static void pace_tick(double period_s) {
          nf ? (rec - P.rec0) / 1e6 / nf : 0.0, nf ? (cpu - P.cpu0) / 1e6 / nf : 0.0, nf ? (draws - P.draws0) / nf : 0.0, cpf[VKC_DRAWS], cpf[VKC_TIME], cpf[VKC_PASS], cpf[VKC_GATE],
          flb, adpf, wfps, hz, th, (double)head, cpus);
     pace_cost(f, nf, draws - P.draws0, nf ? (rec - P.rec0) / 1e6 / nf : 0.0);
+    prof_report();   // DM_VK_PROF_SAMPLE
     vkpace_reset(&P, now, f, draws, rec, cpu);
 }
 // hle_nvn.c's time-constraint request for its acquire / present thread (Apple's THREAD_TIME_CONSTRAINT_POLICY): that thread joins the session, at display priority
