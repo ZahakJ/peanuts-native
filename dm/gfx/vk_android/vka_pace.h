@@ -1,6 +1,6 @@
 // The pace line (vka_perf.c, DM_VK_PACE_LOG): one log line every few seconds with what decides a dynamic present interval's frame rate, so a log tells which limit
-// holds it: the game's intervals in that window, its frame rate, the GPU's busy time and the span (recording start to GPU end) a frame, the replay's recording and its
-// CPU time a frame, draws a frame, the GPU clock floor, the ADPF session, the window's rate and the panel's refresh, the thermal status and the CPU clocks. The parts
+// holds it: the game's intervals in that window, its frame rate, the GPU's busy time and the span (recording start to GPU end) a frame with its recording window and the
+// GPU's tail after it, the replay's recording and its CPU time a frame, draws a frame, the GPU clock floor, the ADPF session, the window's rate and the panel's refresh, the thermal status and the CPU clocks. The parts
 // here are free of Android and Vulkan so the Mac's unit test (dm/host/tests/t_android_pace.c) can check them
 #ifndef VKA_PACE_H
 #define VKA_PACE_H
@@ -14,6 +14,7 @@ typedef struct {
     uint64_t t0;                    // window start (ns, 0 = not started)
     uint32_t itv[VKP_MAXITV + 1];   // frames at each present interval (60 Hz vsyncs; [0] other)
     uint32_t gpu_us[VKP_N], span_us[VKP_N]; int ng, ns;
+    uint32_t rec_us[VKP_N], tail_us[VKP_N]; int nr, nt;   // a frame's recording window (recording start to the end of its last part's recording) and the GPU end after it
     uint64_t f0, draws0, rec0, cpu0;   // frame, draws, replay recording and its CPU time (ns) at the window's start
 } vkpace;
 
@@ -29,6 +30,13 @@ static inline uint32_t vkpace_us(double ms) { return ms >= 1e6 ? 1000000000u : (
 static inline void vkpace_gpu(vkpace *p, double gpu_ms, double span_ms) {   // a time <= 0 or NaN is not in yet: not counted
     if (gpu_ms > 0 && p->ng < VKP_N) p->gpu_us[p->ng++] = vkpace_us(gpu_ms);
     if (span_ms > 0 && p->ns < VKP_N) p->span_us[p->ns++] = vkpace_us(span_ms);
+}
+// The recording window and the tail of a frame whose span is in: the tail is span - window, the GPU work that was left once everything was recorded. Overlap of the GPU
+// with the recording (vka_chunk.h) shows as a tail far below the GPU busy time; a window far above the replay's recording time a frame is time between the game's submissions
+static inline void vkpace_rec(vkpace *p, double rec_ms, double span_ms) {
+    if (!(rec_ms > 0)) return;
+    if (p->nr < VKP_N) p->rec_us[p->nr++] = vkpace_us(rec_ms);
+    if (span_ms > rec_ms && p->nt < VKP_N) p->tail_us[p->nt++] = vkpace_us(span_ms - rec_ms);
 }
 // The pct-th percentile (0-100) of v[0..n) in ms; sorts v. -1 when n is 0
 static inline double vkpace_pct(uint32_t *v, int n, int pct) {
@@ -72,7 +80,7 @@ static inline vkpace_thr vkpace_thr_delta(const vkpace_thr *a, const vkpace_thr 
 }
 // Start the next window: the counters at its start, and nothing counted yet
 static inline void vkpace_reset(vkpace *p, uint64_t now, uint64_t f, uint64_t draws, uint64_t rec, uint64_t cpu) {
-    memset(p->itv, 0, sizeof p->itv); p->ng = p->ns = 0;
+    memset(p->itv, 0, sizeof p->itv); p->ng = p->ns = p->nr = p->nt = 0;
     p->t0 = now; p->f0 = f; p->draws0 = draws; p->rec0 = rec; p->cpu0 = cpu;
 }
 #endif

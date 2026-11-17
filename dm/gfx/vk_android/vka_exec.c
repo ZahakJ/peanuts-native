@@ -10,6 +10,7 @@
 #include "vka_present_rot.h"
 #include "vka_qsched.h"
 #include "vka_skipwarn.h"
+#include "vka_chunk.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,10 +20,11 @@ static qstate S;
 enum { NQS = 8 };
 static qstate g_qs[NQS]; static int g_nqs;
 enum { NSLOT = 8 };
-enum { NCHUNK = 32 };
+enum { NCHUNK = 64 };   // (32 before 2026-11-17, when parts were cut by draws only: vka_chunk.h)
 static struct { VkCommandBuffer cb; uint64_t fence; VkCommandBuffer x[NCHUNK]; VkFence vf; int vf_on; } g_slot[NSLOT];   // vf: set when its commit had no timeline signal (vf_on)   // x: the command buffers a submission goes on in once it hands its first part to the queue (chunk)
 static unsigned g_slot_i;
-static int g_chunk_draws = -1, g_nx; static uint64_t g_chunk_d0;   // chunk(): draws a part, parts this submission, draws at its part's start
+static int g_chunk_draws = -1, g_chunk_us = -1, g_nx; static uint64_t g_chunk_d0, g_chunk_t0;   // chunk(): draws a part, recording time a part (us), parts this submission, draws and now_ns at its part's start
+static uint64_t g_n_cut[VKC_N];   // parts ended, by why (vka_chunk.h; the pace line)
 static VkCommandPool g_pool;
 static VkCommandBuffer g_cb;   // the submission being recorded (NULL without a device)
 VkCommandBuffer vka_rp_cb(void) { return g_cb; }
@@ -91,6 +93,15 @@ static _Atomic uint64_t g_fstart[64], g_fstart_f[64];   // when the replay began
 static uint64_t g_job_frame; static int g_job_frame_set;   // the frame of the submission the worker replays (vka_exec_sub_frame)
 void vka_exec_sub_frame(uint64_t f) { g_job_frame = f; g_job_frame_set = 1; }
 uint64_t vka_frame_start_ns(uint64_t f) { unsigned k = f % 64; return atomic_load(&g_fstart_f[k]) == f ? atomic_load(&g_fstart[k]) : 0; }   // now_ns; 0 = not known (vka_perf.c)
+// When the replay handed the last part of each frame's latest submission with draws to the queue, ns after the frame's start (sub_commit): the pace line's recording window
+// (recording start to its end, game submissions apart included) and the GPU's tail after it (the frame's span less this). 0 = not known
+static _Atomic uint64_t g_frec[64], g_frec_f[64];
+uint64_t vka_frame_rec_ns(uint64_t f) { unsigned k = f % 64; return atomic_load(&g_frec_f[k]) == f ? atomic_load(&g_frec[k]) : 0; }
+static void frec_note(uint64_t f) {
+    unsigned k = f % 64; uint64_t t0 = vka_frame_start_ns(f), t = now_ns(); if (!t0 || t < t0) return;
+    if (atomic_load(&g_frec_f[k]) != f) { atomic_store(&g_frec[k], 0); atomic_store(&g_frec_f[k], f); }
+    if (t - t0 > atomic_load(&g_frec[k])) atomic_store(&g_frec[k], t - t0);
+}
 // The skipped-work warning (vka_skipwarn.h, DM_VK_SKIP_WARN): once per run, when the replay skipped over the threshold's share of the draws and dispatches in two windows of
 // VKS_WINDOW frames in a row for causes of the device (refused pipelines and shaders, a missing feature), the [RED] line below and nxhost_skip_status (the launcher's notice)
 static vkskip g_skipw; static _Atomic int g_skipw_pct;
@@ -562,7 +573,8 @@ void vka_rp_sub_begin(void) {
     vka_draw_sub_begin(g_cb, k);
     { void vka_pso_pause(int on); vka_pso_pause(0); }   // the game submits: resumed (mtl_drain paused the pipeline threads)
     g_chunk_draws = VKA_ENV("DM_VK_CHUNK", 600);   // live: from the next submission
-    g_nx = 0; g_chunk_d0 = g_stat_draws;
+    g_chunk_us = VKA_ENV("DM_VK_CHUNK_US", 1000);   // (vka_chunk.h)
+    g_nx = 0; g_chunk_d0 = g_stat_draws; g_chunk_t0 = now_ns();
     g_t_begin += now_ns() - tb0;
 }
 
@@ -628,12 +640,16 @@ static void chunk(void) {
     vka_qtrace(QT_PART, S.serial, g_cur_fence, 0, part, 0, 0, 0, NULL);
     g_cb = next; vka_gbar_cb(g_cb);
     vka_draw_cb_switch(g_cb); vka_gp_part(g_cb);
-    g_chunk_d0 = g_stat_draws; g_n_chunks++;
+    g_chunk_d0 = g_stat_draws; g_chunk_t0 = now_ns(); g_n_chunks++;
 }
 // DM_VK_CHUNK_PASS=n (live; default 600, 0 = off): a pass that has had n draws in the part in progress is also ended there and the part submitted; the next draw opens it again over the
 // same targets (loadOp LOAD, after the pass end's barrier), so its contents and the draws' order are kept. A pass of 1,700 draws whose GPU work (14-18 ms) only began after
 // all of it was recorded then starts on the GPU while the rest is recorded. Donkey Kong Bananza's level (Adreno 840, DM_VK_GPUPROF): the extra splits cost no measurable GPU
 // time (20.2-20.5 ms a frame with them, 20.8-21.0 without); with the GPU clock floor the GPU finished 6-10 ms after recording instead of 10-33
+// DM_VK_CHUNK_US=us (live: the next submission; default 1000, 0 = off): a part is also ended at a pass boundary once it has been recorded that long (vka_chunk.h: the frame's
+// tail of few-draw, GPU-heavy passes reaches the GPU while the rest is recorded, not at the commit)
+static uint64_t part_ns(void) { return now_ns() - g_chunk_t0; }
+void vka_exec_cuts(uint64_t c[VKC_N]) { for (int i = 0; i < VKC_N; i++) c[i] = g_n_cut[i]; }   // parts ended so far, by why (the pace line; replay thread)
 static inline void chunk_check(void) {
     int gs = vka_gp_split();   // DM_VK_GPUPROF_SPLIT (vka_gprof.c): in the profiled frame a pass ends after every gs draws and opens again at the next one, with no new part
     if (gs > 0 && g_cb) {   // nd: draws in the open pass; ob: the draw about to come opens a pass (none open over its targets, or this split ended it)
@@ -643,16 +659,18 @@ static inline void chunk_check(void) {
             if (nd >= (uint32_t)gs) { vka_rp_end(); ob = 1; } else { nd++; ob = 0; }
         } else ob = 1;
     }
-    if (!g_cb || g_nx >= NCHUNK) return;   // no part left: chunk() would do nothing and leave the draw count, so every later draw would end its pass
+    // No part left for the rules (vka_chunk.h VKC_GATE_KEEP): the rest of the submission stays in its last part and its passes stay open (rendering.md "A render pass for
+    // every draw past 32 parts")
+    if (!g_cb || g_nx >= NCHUNK - VKC_GATE_KEEP) return;
+    vkc_cfg c = {g_chunk_draws, g_chunk_us, VKA_ENV("DM_VK_CHUNK_PASS", 600), NCHUNK - g_nx};
     uint64_t in = g_stat_draws - g_chunk_d0;
-    if (g_chunk_draws > 0 && in >= (uint64_t)g_chunk_draws && vka_rp_split_ok(&S.rt, S.has_rt)) { vka_rp_end(); chunk(); return; }
-    int cp = VKA_ENV("DM_VK_CHUNK_PASS", 600);
-    if (cp > 0 && in >= (uint64_t)cp && vka_rp_open_for(&S.rt, S.has_rt)) {
-        uint32_t w = 0, h = 0; int dep = vka_rp_depth(&w, &h);
-        if ((uint64_t)w * h >= (16ull << 20)) return;   // a 6400x6400 ink map costs ~400 MB to store and load on a tiler: never split it mid-pass for chunking
-        if (VKA_ENV("DM_VK_PARTLOG", 0)) VLOG("part split inside a pass of %ux%u%s", w, h, dep ? " with depth" : "");
-        vka_rp_end(); chunk();
-    }
+    int boundary = vka_rp_split_ok(&S.rt, S.has_rt), inp = 0; uint64_t area = 0;
+    if (!boundary && c.pass > 0 && in >= (uint64_t)c.pass && (inp = vka_rp_open_for(&S.rt, S.has_rt))) { uint32_t w = 0, h = 0; vka_rp_depth(&w, &h); area = (uint64_t)w * h; }
+    int why = vkc_due(&c, in, boundary, inp, area, part_ns);
+    if (why == VKC_NONE) return;
+    if (why == VKC_PASS && VKA_ENV("DM_VK_PARTLOG", 0)) { uint32_t w = 0, h = 0; int dep = vka_rp_depth(&w, &h); VLOG("part split inside a pass of %ux%u%s", w, h, dep ? " with depth" : ""); }
+    g_n_cut[why]++;
+    vka_rp_end(); chunk();
 }
 static uint64_t g_cur_fence;   // the fence of the submission being replayed, reserved before it (vka_worker.c); 0 = reserved at its commit
 // Commits without a signal (vka_qsched.h qs_commit: a part cut at a wait, or a submission replayed while a lower fence is parked): their completion effects wait here, in
@@ -724,6 +742,7 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     if (!r && !signal && g_slot[ks].vf) g_slot[ks].vf_on = 1;   // (no fence made: the slot waits for the timeline, as a signalled one)
     g_t_cm_sub += now_ns() - tc1;
     g_hrec[fence % NHREC].sub_ns = now_ns();
+    if (g_stat_draws > g_sub_draws0) frec_note(g_job_frame_set ? g_job_frame : g_frame);
     g_slot[(g_slot_i - 1) % NSLOT].fence = fence;
     if (vka_nan_on() || vka_texstats_on()) vka_nan_commit(fence);
     vka_scratch_retire(fence);
@@ -1598,7 +1617,7 @@ static void gate_ev_wait(const void *a) {   // (on the encoder thread when it is
     vk.vkCmdWaitEvents(ga.cb, 1, &ga.ev, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 1, &mb, 0, NULL, 0, NULL);
 }
 void vka_rp_gate(uint64_t g, VkEvent ev) {
-    if (g_cb && g_nx < NCHUNK && g_stat_ops > g_sub_ops0) { vka_disp_settle(g_cb); vka_rp_end(); chunk(); }
+    if (g_cb && g_nx < NCHUNK && g_stat_ops > g_sub_ops0) { vka_disp_settle(g_cb); vka_rp_end(); chunk(); g_n_cut[VKC_GATE]++; }
     if (g > g_gate_next) g_gate_next = g;   // (two gates before a submission: the later one, as gates open in order)
     if (g_cb && ev) {   // (outside a pass: a wait with the host stage may not be in one)
         vka_rp_end();

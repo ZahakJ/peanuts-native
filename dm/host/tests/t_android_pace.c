@@ -49,6 +49,16 @@ int main(void) {
     // the ring of times is bounded: more frames than VKP_N in one window keep the first VKP_N
     for (int i = 0; i < VKP_N + 50; i++) vkpace_gpu(&p, 10, 10);
     CHECK(p.ng == VKP_N && p.ns == VKP_N, "bounded: %d %d", p.ng, p.ns);
+    // the recording window and the GPU's tail after it: a frame recorded over 10.6 ms whose GPU ended 21.5 ms after its start has a tail of 10.9; a window not known (0) counts
+    // nothing, a span not in yet (or not past the window) counts the window only; reset empties both
+    vkpace_reset(&p, 3, 300, 0, 0, 0);
+    vkpace_rec(&p, 10.6, 21.5); vkpace_rec(&p, 0, 21.5); vkpace_rec(&p, 11.0, 0); vkpace_rec(&p, NAN, 5);
+    CHECK(p.nr == 2 && p.nt == 1, "counted %d windows, %d tails", p.nr, p.nt);
+    CHECK(fabs(vkpace_pct(p.tail_us, p.nt, 50) - 10.9) < 1e-9 && fabs(vkpace_pct(p.rec_us, p.nr, 100) - 11.0) < 1e-9, "tail %.3f window %.3f", vkpace_pct(p.tail_us, p.nt, 50), vkpace_pct(p.rec_us, p.nr, 100));
+    for (int i = 0; i < VKP_N + 50; i++) vkpace_rec(&p, 10, 12);
+    CHECK(p.nr == VKP_N && p.nt == VKP_N, "bounded: %d %d", p.nr, p.nt);
+    vkpace_reset(&p, 4, 400, 0, 0, 0);
+    CHECK(p.nr == 0 && p.nt == 0, "reset: %d %d", p.nr, p.nt);
 
     if (fails) { printf("t_android_pace: %d failed\n", fails); return 1; }
     printf("t_android_pace: ok\n");
