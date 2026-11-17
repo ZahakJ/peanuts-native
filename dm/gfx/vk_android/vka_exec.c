@@ -26,6 +26,11 @@ static unsigned g_slot_i;
 static int g_chunk_draws = -1, g_chunk_us = -1, g_nx; static uint64_t g_chunk_d0, g_chunk_t0;   // chunk(): draws a part, recording time a part (us), parts this submission, draws and now_ns at its part's start
 static uint64_t g_n_cut[VKC_N];   // parts ended, by why (vka_chunk.h; the pace line)
 static VkCommandPool g_pool;
+// DM_VK_SLOT_POOL (restart; default 1): each command buffer slot has a pool of its own for its first command buffer and its parts', reset as a whole once the slot's last
+// submission is done (vkResetCommandPool at the submission's start) instead of each command buffer reset on its own (vkResetCommandBuffer at the start and at every part's
+// begin, on the encoder thread). Qualcomm's driver v863.1 spent 3.0 ms a frame of the encoder thread's 14.1 on the parts' end, reset and begin (22 calls a frame, Breath
+// of the Wild handheld at 0.75 scale, 2026-11-17), and the encoder thread was the recording's last 3.2 ms (the commit's "encoder drain"). 0: one pool, each buffer reset
+static VkCommandPool g_spool[NSLOT]; static int g_spm = -1; static PFN_vkResetCommandPool g_rcp;
 static VkCommandBuffer g_cb;   // the submission being recorded (NULL without a device)
 VkCommandBuffer vka_rp_cb(void) { return g_cb; }
 typedef struct { int kind; uint32_t mode, v, type; uint64_t addr, q0, q1; } pop;   // kind 1 event, 2 counter report, 3 frame span, 4 report marker (DM_VK_RC_LOG), 5 counted samples-passed report, 6 occlusion queries given back unread (q0..q1: their sequence numbers)
@@ -582,6 +587,18 @@ void vka_rp_sub_begin(void) {
     if (vka_hung()) { VRED_ONCE("GPU hang: submissions from now on run their effects without the GPU"); return; }   // no command buffer: mtl_sub_commit takes the CPU path
     { uint64_t tj0 = now_ns(); vka_mem_join_due(); g_t_join += now_ns() - tj0; }   // parts of a pool placed by parts that a range given to the GPU lies across, joined into one (vka_mem.c "Joining parts"): before anything is recorded
     g_sub_draws0 = g_stat_draws; g_sub_ops0 = g_stat_ops; g_sub_skip0 = g_stat_skipped; g_sub_t0 = now_ns(); g_n_sub++; g_rc_rec = 1;
+    if (!g_pool && g_spm < 0) {
+        g_rcp = (PFN_vkResetCommandPool)vk.vkGetDeviceProcAddr(V.dev, "vkResetCommandPool");
+        g_spm = VKA_ENV("DM_VK_SLOT_POOL", 1) && g_rcp;
+        for (int i = 0; g_spm && i < NSLOT; i++) {
+            VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = V.qf};
+            VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+            if (vk.vkCreateCommandPool(V.dev, &pi, NULL, &g_spool[i]) || ((ai.commandPool = g_spool[i]), vk.vkAllocateCommandBuffers(V.dev, &ai, &g_slot[i].cb))) {
+                VRED("command buffer slot pools not made: one pool"); g_spm = 0; g_slot[i].cb = VK_NULL_HANDLE; }   // (the pools made stay unused)
+        }
+        if (g_spm) g_pool = g_spool[0];   // (made)
+        VLOG("command buffers: %s", g_spm ? "a pool per slot, reset as a whole (DM_VK_SLOT_POOL=0: one pool, each buffer reset)" : "one pool, each buffer reset");
+    }
     if (!g_pool) {
         VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = V.qf};
         VkCommandBuffer cbs[NSLOT];
@@ -604,7 +621,8 @@ void vka_rp_sub_begin(void) {
     uint64_t done = vka_done();
     for (unsigned i = 0; i < NSLOT; i++) if (g_slot_ts[i] && g_slot[i].fence <= done) gpu_slot_done(i);
     g_cb = g_slot[k].cb;
-    vk.vkResetCommandBuffer(g_cb, 0);
+    if (g_spm) g_rcp(V.dev, g_spool[k], 0);   // the slot's buffers, its parts' too: its last submission is done (above)
+    else vk.vkResetCommandBuffer(g_cb, 0);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vk.vkBeginCommandBuffer(g_cb, &bi);
     vka_gbar_cb(g_cb);   // the game's barriers between dispatches (vka_gbar.c) follow this command buffer
@@ -638,7 +656,7 @@ void vka_rp_sub_begin(void) {
 // 600; 0 = one part) of the part in progress, the part is ended and submitted without a signal, and the submission goes on in the slot's next command buffer. The parts run
 // in order on the one queue, and the barriers recorded in a part cover what later parts do (submission order); only the last part signals the submission's fence.
 // On the Adreno 840 phone, Donkey Kong Bananza's level recorded ~45 ms a frame before its GPU work (~30 ms) began, and the game waited for that frame's fence (@sync_ms ~64)
-typedef struct { VkCommandBuffer cb; uint32_t q; uint64_t gate; } part_arg;   // q: the part's bottom (part_submit) or top (part_begin) timestamp query, UINT32_MAX = none; gate: see g_gate_next
+typedef struct { VkCommandBuffer cb; uint32_t q; uint64_t gate; int pooled; } part_arg;   // pooled: reset with its slot's pool (DM_VK_SLOT_POOL)   // q: the part's bottom (part_submit) or top (part_begin) timestamp query, UINT32_MAX = none; gate: see g_gate_next
 // A gate (vka_qsched.h "Waits for the CPU", vka_dev.c "Gates"): the replay's next submission to the queue waits for this value of the gate semaphore (0: none)
 static uint64_t g_gate_next;
 static uint64_t gate_take(void) { uint64_t g = g_gate_next; g_gate_next = 0; return g; }
@@ -652,7 +670,7 @@ static void part_submit(const void *a) {   // the part ends and goes to the queu
 }
 static void part_begin(const void *a) {
     part_arg pa; memcpy(&pa, a, sizeof pa); VkCommandBuffer cb = pa.cb;
-    vk.vkResetCommandBuffer(cb, 0);
+    if (!pa.pooled) vk.vkResetCommandBuffer(cb, 0);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vk.vkBeginCommandBuffer(cb, &bi);
     if (pa.q != UINT32_MAX) qf.write(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_qp, pa.q);
@@ -678,13 +696,13 @@ static void chunk(void) {
     if (g_nx >= NCHUNK) return;
     if (!g_slot[k].x[g_nx]) {
         vka_enc_sync();   // the pool: not while the encoder thread records into one of its command buffers
-        VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = g_pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+        VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = g_spm == 1 ? g_spool[k] : g_pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
         if (vk.vkAllocateCommandBuffers(V.dev, &ai, &g_slot[k].x[g_nx])) { g_slot[k].x[g_nx] = VK_NULL_HANDLE; g_nx = NCHUNK; return; }
     }
     VkCommandBuffer next = g_slot[k].x[g_nx++];
     // The part's bottom and the next part's top timestamps (the slot's queries were reset at the submission's start, in its first part)
     uint32_t part = g_slot_parts[k]; int ts = g_slot_ts[k] && part < NCHUNK + 1;
-    part_arg pe = {g_cb, ts ? k * QPS + 2 * (part - 1) + 1 : UINT32_MAX, gate_take()}, pb = {next, ts ? k * QPS + 2 * part : UINT32_MAX, 0};
+    part_arg pe = {g_cb, ts ? k * QPS + 2 * (part - 1) + 1 : UINT32_MAX, gate_take()}, pb = {next, ts ? k * QPS + 2 * part : UINT32_MAX, 0, g_spm == 1};
     if (ts) { g_slot_parts[k] = part + 1; g_part_cpu[k][part - 1] = now_ns(); }
     if (VKA_ENV("DM_VK_PARTLOG", 0)) { char zb[400]; vka_rp_zstats(zb, sizeof zb);
         VLOG("part %u of the submission of frame %llu ended at %.3f s: %llu draws%s", part, (unsigned long long)g_frame, now_ns() / 1e9, (unsigned long long)(g_stat_draws - g_chunk_d0), zb); }
