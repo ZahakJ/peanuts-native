@@ -314,11 +314,15 @@ static int rt_same(const p_set_rt *a, int ha, const p_set_rt *b, int hb) {
 // CPU in a vkCmdBeginRendering + vkCmdEndRendering pair at the least and ~40 us in Donkey Kong Bananza's level (a quarter of the encoder thread, with ~110 passes a frame);
 // a render pass with an imageless framebuffer takes ~1.5 us (a Vulkan micro-benchmark on the same device). Render passes and framebuffers are made once per shape and kept (by targets' formats,
 // loads and clears; by each attachment's image flags, usage, size and view formats); every attachment stays in GENERAL as before. Pipelines are made against a render
-// pass of the same formats (vka_rp_compat: Vulkan's compatibility ignores loads and clears); graphics pipeline libraries take the same render pass (vka_pso.c gpl_link). Restart only
+// pass of the same formats (vka_rp_compat: Vulkan's compatibility ignores loads and clears); graphics pipeline libraries take the same render pass (vka_pso.c gpl_link). Restart only.
+// Unset, it is on with Qualcomm's driver (driverID QUALCOMM_PROPRIETARY) since 0.1.3-plus9: Breath of the Wild handheld at 0.75 scale on the AYN Thor (v863.1, 2026-11-17)
+// recorded a frame in 13.3 ms with it against 16.0 without (the encoder's passes 3.6 ms a frame, 381 of them); DM_VK_CLASSIC_RP=0 is dynamic rendering there. Off
+// elsewhere (a GPU loss on the Adreno 830 with Turnip, open; Prefs.classicPasses)
 int vka_classic_rp(void) {   // decided once, after the device is made (V.imageless): pipelines and passes must agree for the whole run
     static int on = -1;
-    if (on < 0 && V.dev) { const char *e = getenv("DM_VK_CLASSIC_RP"); int want = e && atoi(e) != 0; on = want && V.imageless;
-        if (on) VLOG("classic render passes (DM_VK_CLASSIC_RP)"); else if (want) VRED("classic render passes (DM_VK_CLASSIC_RP) need imagelessFramebuffer, which this device lacks: dynamic rendering"); }
+    if (on < 0 && V.dev) { const char *e = getenv("DM_VK_CLASSIC_RP"); int want = e && *e ? atoi(e) != 0 : V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY; on = want && V.imageless;
+        if (on) VLOG("classic render passes (DM_VK_CLASSIC_RP%s)", e && *e ? "" : ": unset, on with Qualcomm's driver; =0 for dynamic rendering");
+        else if (want) VRED("classic render passes (DM_VK_CLASSIC_RP) need imagelessFramebuffer, which this device lacks: dynamic rendering"); }
     return on > 0;
 }
 typedef struct { VkFormat cf[8]; uint32_t n; VkFormat ds; uint32_t d, s, samples, clear; } rpkey;   // clear: bit i colour i, bit 8 depth, bit 9 stencil
