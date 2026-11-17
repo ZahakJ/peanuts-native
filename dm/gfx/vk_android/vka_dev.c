@@ -226,6 +226,7 @@ static int init_once(void) {
     if (!f12.timelineSemaphore || !f13.dynamicRendering) { VRED("the device lacks timeline semaphores (%d) or dynamic rendering (%d)", f12.timelineSemaphore, f13.dynamicRendering); return 0; }
     fxfb.geometryStreams = VK_FALSE; V.xfb = x_xfb && fxfb.transformFeedback;   // PEANUTS: transform feedback (vka_tf.c): captures of stream 0 only
     V.imageless = f12.imagelessFramebuffer;   // (enabled with the rest of f12)
+    V.host_qreset = f12.hostQueryReset;
     V.draw_count = f12.drawIndirectCount;
     V.bda = f12.bufferDeviceAddress; V.uab = f12.descriptorBindingSampledImageUpdateAfterBind && f12.descriptorBindingPartiallyBound && f12.runtimeDescriptorArray;
     V.placed = placed && fmp.memoryMapPlaced; V.placed_range = placed && fmp.memoryMapRangePlaced; V.unmap_reserve = placed && fmp.memoryUnmapReserve;
@@ -768,6 +769,7 @@ VkResult vka_tl_wait(VkSemaphore s, uint64_t v, uint64_t timeout_ns) {
         struct timespec ts = {0, 250000}; nanosleep(&ts, NULL);
     }
 }
+int vka_exec_early_on(void); uint64_t vka_exec_seen(uint64_t want, uint64_t sub);   // vka_exec.c "End markers"
 static void *completion_main(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk-complete"); vka_fp_host("vk-complete"); void vka_perf_thread(int nice); vka_perf_thread(-8);   // vka_perf.c
     uint64_t stall_t0 = 0, stall_at = 0; int stall_logged = 0;
@@ -778,13 +780,26 @@ static void *completion_main(void *arg) {
         // held every earlier fence back until all work queued at that moment had run: Donkey Kong Bananza waits for its previous frame's last fence after queueing two
         // submissions of the next frame, so its wait ended only when those were done too. DM_VK_DONE_LAST=1 (live) waits for the last one, as before, for A/B runs
         uint64_t sub = g_submitted, done = g_done, want = VKA_ENV("DM_VK_DONE_LAST", 0) ? sub : done + 1; pthread_mutex_unlock(&g_fmu);
-        uint64_t v = 0;
+        uint64_t v = 0, early = 0;
         if (!vka_hung()) {
             // The counter is read only for DM_VK_DONE_LAST: a wait that returned has reached want, and on a driver whose zero-timeout queries wait for the GPU ("Host-signalled
             // timelines") the read waited for every submission handed to the queue, holding the timeline's lock, so the replay's next submission waited for them too
-            VkResult r = vka_tl_wait(V.tl, want, 500000000ull);
+            // The GPU's end marker of a submission (vka_exec.c "End markers") ends the wait as soon as the GPU has written it, ahead of the timeline: the timeline's value
+            // comes through the driver's fence (on Turnip on KGSL 8 ms after the GPU's end, through the signal thread when the host signals the timelines), and the game's
+            // fence waits sit behind this thread. The timeline is waited for in steps of 0.25 ms between looks at the markers
+            VkResult r;
+            if (vka_exec_early_on()) {
+                uint64_t end = now_ns() + 500000000ull;
+                for (;;) {
+                    if ((early = vka_exec_seen(want, sub))) { r = VK_SUCCESS; break; }
+                    r = vka_tl_wait(V.tl, want, 250000ull);
+                    if (r != VK_TIMEOUT || now_ns() >= end) break;
+                }
+            } else r = vka_tl_wait(V.tl, want, 500000000ull);
             if (want == sub && VKA_ENV("DM_VK_DONE_LAST", 0)) vk.vkGetSemaphoreCounterValue(V.dev, V.tl, &v);
-            else v = r ? done : want;
+            else v = r ? done : early > want ? early : want;
+            { static uint64_t n, ne; n++; ne += early != 0;
+              if (n == 600) { if (vka_exec_early_on()) VLOG("completion: %llu of the last 600 seen from the GPU's end marker, the rest from the timeline (DM_VK_DONE_EARLY)", (unsigned long long)ne); n = ne = 0; } }
             uint64_t t = now_ns();
             if (r == VK_TIMEOUT && v <= done) {   // no progress in this wait
                 if (!stall_t0 || stall_at != done) { stall_t0 = t - 500000000ull; stall_at = done; stall_logged = 0; }

@@ -727,6 +727,45 @@ static inline void chunk_check(void) {
     vka_rp_end(); chunk();
 }
 static uint64_t g_cur_fence;   // the fence of the submission being replayed, reserved before it (vka_worker.c); 0 = reserved at its commit
+// ---------- End markers ----------
+// The completion thread (vka_dev.c completion_main) learnt of a submission's end only through its timeline value, which the driver's fence brings: on Turnip on KGSL (T30,
+// with the host signalling the timelines) the completion was seen 8.1 ms (p50) after the GPU's end, measured on the parts' hand-over clock (pace line "completion seen after
+// GPU end"; Breath of the Wild on the AYN Thor, 2026-11-17: GPU done 15.4 ms after the recording began, completion seen at 24.2), and the game's fence waits, the frame
+// step and the frame's span waited for that. Each commit that signals a value now ends with a bottom-of-pipe timestamp into a query of its own (g_eqp, one per value mod
+// EMN, reset on the host before the commit), recorded after the commit's barrier to the host (every write of the submission made available) and after its last command;
+// the completion thread looks at those queries between short waits for the timeline and takes a written one as the end of that value and of every lower one (the queue
+// runs them in order). The timeline and the slots' fences stay as they were for everything else (the present, the GPU's waits). DM_VK_DONE_EARLY=0 (live): the timeline
+// only, as before. Needs hostQueryReset; without it, or when the marker's query may still be in use (its value EMN back not done), the commit has no marker
+enum { EMN = 64 };
+static VkQueryPool g_eqp; static int g_eqp_ok = -1; static PFN_vkResetQueryPool g_qreset;
+static struct { _Atomic uint64_t fence; } g_em[EMN];
+int vka_exec_early_on(void) { return g_eqp_ok == 1 && VKA_ENV("DM_VK_DONE_EARLY", 1) != 0; }
+static void em_record(VkCommandBuffer cb, uint64_t v) {
+    if (g_eqp_ok < 0) {
+        g_eqp_ok = 0;
+        g_qreset = V.host_qreset ? (PFN_vkResetQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkResetQueryPool") : NULL;
+        VkQueryPoolCreateInfo ci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = EMN};
+        if (g_qreset && ts_init() && !qf.create(V.dev, &ci, NULL, &g_eqp)) { g_qreset(V.dev, g_eqp, 0, EMN); g_eqp_ok = 1; }
+        VLOG("completion: %s", g_eqp_ok ? "each submission's end marker is watched besides its timeline value (DM_VK_DONE_EARLY=0: the timeline only)" : "the timeline only (no host query reset or no query pool)");
+    }
+    if (g_eqp_ok != 1 || !VKA_ENV("DM_VK_DONE_EARLY", 1)) return;
+    unsigned i = (unsigned)(v % EMN); uint64_t old = atomic_load(&g_em[i].fence);
+    if (old && vka_done() < old) return;   // (its query may still be pending)
+    atomic_store(&g_em[i].fence, 0);
+    g_qreset(V.dev, g_eqp, i, 1);
+    qf.write(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_eqp, i);
+    atomic_store_explicit(&g_em[i].fence, v, memory_order_release);
+}
+// The highest value from want to sub whose end marker the GPU has written (0: none yet): every value up to it is done
+uint64_t vka_exec_seen(uint64_t want, uint64_t sub) {
+    if (g_eqp_ok != 1) return 0;
+    uint64_t best = 0;
+    for (uint64_t f = want; f <= sub && f < want + EMN; f++) {
+        unsigned i = (unsigned)(f % EMN); if (atomic_load_explicit(&g_em[i].fence, memory_order_acquire) != f) continue;
+        uint64_t t = 0; if (!qf.get(V.dev, g_eqp, i, 1, 8, &t, 8, VK_QUERY_RESULT_64_BIT) && atomic_load(&g_em[i].fence) == f) best = f;
+    }
+    return best;
+}
 // Commits without a signal (vka_qsched.h qs_commit: a part cut at a wait, or a submission replayed while a lower fence is parked): their completion effects wait here, in
 // the order they were recorded, and go with the first signal that covers their fence, so they land only after their GPU work
 typedef struct { uint64_t fence; pop *ops; int n; } carry_t;
@@ -782,6 +821,7 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     unsigned k = (g_slot_i - 1) % NSLOT;
     if (g_slot_ts[k]) qf.write(g_cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_qp, k * QPS + 2 * (g_slot_parts[k] - 1) + 1);
     vka_gp_commit(g_cb, fence);
+    if (signal) em_record(g_cb, signal);   // the GPU's end marker: the completion thread's early sight of this submission's end
     VkResult r = vk.vkEndCommandBuffer(g_cb);
     g_rec_ns += now_ns() - g_sub_t0;
     g_hrec[fence % NHREC] = (typeof(g_hrec[0])){fence, g_frame, S.serial, g_stat_draws - g_sub_draws0, g_stat_ops - g_sub_ops0, g_stat_skipped - g_sub_skip0, now_ns() - g_sub_t0, 0};
