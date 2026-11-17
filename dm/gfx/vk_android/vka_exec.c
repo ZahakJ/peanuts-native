@@ -26,10 +26,11 @@ static unsigned g_slot_i;
 static int g_chunk_draws = -1, g_chunk_us = -1, g_nx; static uint64_t g_chunk_d0, g_chunk_t0;   // chunk(): draws a part, recording time a part (us), parts this submission, draws and now_ns at its part's start
 static uint64_t g_n_cut[VKC_N];   // parts ended, by why (vka_chunk.h; the pace line)
 static VkCommandPool g_pool;
-// DM_VK_SLOT_POOL (restart; default 1): each command buffer slot has a pool of its own for its first command buffer and its parts', reset as a whole once the slot's last
+// DM_VK_SLOT_POOL=1 (restart; default 0): each command buffer slot has a pool of its own for its first command buffer and its parts', reset as a whole once the slot's last
 // submission is done (vkResetCommandPool at the submission's start) instead of each command buffer reset on its own (vkResetCommandBuffer at the start and at every part's
 // begin, on the encoder thread). Qualcomm's driver v863.1 spent 3.0 ms a frame of the encoder thread's 14.1 on the parts' end, reset and begin (22 calls a frame, Breath
-// of the Wild handheld at 0.75 scale, 2026-11-17), and the encoder thread was the recording's last 3.2 ms (the commit's "encoder drain"). 0: one pool, each buffer reset
+// of the Wild handheld at 0.75 scale, 2026-11-17), and the encoder thread was the recording's last 3.2 ms (the commit's "encoder drain"). On the phone it made that frame
+// later (its GPU start 4.2 ms after the recording's start instead of 2.6, span 19.9 ms instead of 18.7): default 0, one pool with each buffer reset (cause not known)
 static VkCommandPool g_spool[NSLOT]; static int g_spm = -1; static PFN_vkResetCommandPool g_rcp;
 static VkCommandBuffer g_cb;   // the submission being recorded (NULL without a device)
 VkCommandBuffer vka_rp_cb(void) { return g_cb; }
@@ -590,7 +591,7 @@ void vka_rp_sub_begin(void) {
     g_sub_draws0 = g_stat_draws; g_sub_ops0 = g_stat_ops; g_sub_skip0 = g_stat_skipped; g_sub_t0 = now_ns(); g_n_sub++; g_rc_rec = 1;
     if (!g_pool && g_spm < 0) {
         g_rcp = (PFN_vkResetCommandPool)vk.vkGetDeviceProcAddr(V.dev, "vkResetCommandPool");
-        g_spm = VKA_ENV("DM_VK_SLOT_POOL", 1) && g_rcp;
+        g_spm = VKA_ENV("DM_VK_SLOT_POOL", 0) && g_rcp;   // (default 0 since 0.1.3-plus9)
         for (int i = 0; g_spm && i < NSLOT; i++) {
             VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = V.qf};
             VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
