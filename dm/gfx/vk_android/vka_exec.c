@@ -734,13 +734,18 @@ static uint64_t g_cur_fence;   // the fence of the submission being replayed, re
 // step and the frame's span waited for that. Each commit that signals a value now ends with a bottom-of-pipe timestamp into a query of its own (g_eqp, one per value mod
 // EMN, reset on the host before the commit), recorded after the commit's barrier to the host (every write of the submission made available) and after its last command;
 // the completion thread looks at those queries between short waits for the timeline and takes a written one as the end of that value and of every lower one (the queue
-// runs them in order). The timeline and the slots' fences stay as they were for everything else (the present, the GPU's waits). DM_VK_DONE_EARLY=0 (live): the timeline
-// only, as before. Needs hostQueryReset; without it, or when the marker's query may still be in use (its value EMN back not done), the commit has no marker
+// runs them in order). The timeline and the slots' fences stay as they were for everything else (the present, the GPU's waits). Needs hostQueryReset; without it, or when
+// the marker's query may still be in use (its value EMN back not done), the commit has no marker.
+// DM_VK_DONE_EARLY=1 (live; default 0 since 0.1.3-plus6): on. It did not shorten the span on the Thor with Turnip T30 (403 of 600 completions seen from the marker,
+// "completion seen after GPU end" still 7.8-8.1 ms: the GPU really was still working, see rendering.md), and with Qualcomm's driver v863.1 the device was lost at the
+// first submission that carried a marker (a 1-draw submission: "fence 1 not reached", vkWaitSemaphores -3); the cause there is not known. Nothing is made or recorded
+// for it while it is off
 enum { EMN = 64 };
 static VkQueryPool g_eqp; static int g_eqp_ok = -1; static PFN_vkResetQueryPool g_qreset;
 static struct { _Atomic uint64_t fence; } g_em[EMN];
-int vka_exec_early_on(void) { return g_eqp_ok == 1 && VKA_ENV("DM_VK_DONE_EARLY", 1) != 0; }
+int vka_exec_early_on(void) { return g_eqp_ok == 1 && VKA_ENV("DM_VK_DONE_EARLY", 0) != 0; }
 static void em_record(VkCommandBuffer cb, uint64_t v) {
+    if (!VKA_ENV("DM_VK_DONE_EARLY", 0)) return;
     if (g_eqp_ok < 0) {
         g_eqp_ok = 0;
         g_qreset = V.host_qreset ? (PFN_vkResetQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkResetQueryPool") : NULL;
@@ -748,7 +753,7 @@ static void em_record(VkCommandBuffer cb, uint64_t v) {
         if (g_qreset && ts_init() && !qf.create(V.dev, &ci, NULL, &g_eqp)) { g_qreset(V.dev, g_eqp, 0, EMN); g_eqp_ok = 1; }
         VLOG("completion: %s", g_eqp_ok ? "each submission's end marker is watched besides its timeline value (DM_VK_DONE_EARLY=0: the timeline only)" : "the timeline only (no host query reset or no query pool)");
     }
-    if (g_eqp_ok != 1 || !VKA_ENV("DM_VK_DONE_EARLY", 1)) return;
+    if (g_eqp_ok != 1) return;
     unsigned i = (unsigned)(v % EMN); uint64_t old = atomic_load(&g_em[i].fence);
     if (old && vka_done() < old) return;   // (its query may still be pending)
     atomic_store(&g_em[i].fence, 0);

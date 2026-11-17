@@ -784,9 +784,9 @@ static void *completion_main(void *arg) {
         if (!vka_hung()) {
             // The counter is read only for DM_VK_DONE_LAST: a wait that returned has reached want, and on a driver whose zero-timeout queries wait for the GPU ("Host-signalled
             // timelines") the read waited for every submission handed to the queue, holding the timeline's lock, so the replay's next submission waited for them too
-            // The GPU's end marker of a submission (vka_exec.c "End markers") ends the wait as soon as the GPU has written it, ahead of the timeline: the timeline's value
-            // comes through the driver's fence (on Turnip on KGSL 8 ms after the GPU's end, through the signal thread when the host signals the timelines), and the game's
-            // fence waits sit behind this thread. The timeline is waited for in steps of 0.25 ms between looks at the markers
+            // DM_VK_DONE_EARLY=1 (default 0): the GPU's end marker of a submission (vka_exec.c "End markers") ends the wait as soon as the GPU has written it, ahead of the
+            // timeline's value, which comes through the driver's fence (and the signal thread when the host signals the timelines); the game's fence waits sit behind this
+            // thread. The timeline is then waited for in steps of 0.25 ms between looks at the markers
             VkResult r;
             if (vka_exec_early_on()) {
                 uint64_t end = now_ns() + 500000000ull;
