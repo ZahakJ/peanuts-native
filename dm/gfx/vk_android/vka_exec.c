@@ -400,6 +400,7 @@ static struct { _Atomic uint64_t frame, ns, t0, t1, span; _Atomic int pending; }
 // to it whenever a part found the GPU idle. Times from that bound are early by at most the bound's error: a GPU start at least that late, a completion lag at most that long
 static uint64_t g_slot_jframe[8]; static _Atomic uint64_t g_gj_f[64], g_gj_t0[64], g_gj_t1[64];
 static _Atomic int64_t g_cal_off; static _Atomic int g_cal_ok = -1;   // (cal_update, below)
+static void probe_begin(VkCommandBuffer cb, unsigned k, uint64_t frame); static void probe_end(VkCommandBuffer cb);   // (Start probe, below)
 static uint64_t g_part_cpu[NSLOT][NCHUNK + 1];   // [slot][part]: now_ns when the replay handed the part to the queue (chunk, sub_commit)
 static void gj_note(uint64_t f, uint64_t t0, uint64_t t1) {
     unsigned k = f % 64;
@@ -610,6 +611,7 @@ void vka_rp_sub_begin(void) {
     if (ts_init()) {
         cal_update();
         qf.reset(g_cb, g_qp, k * QPS, QPS); qf.write(g_cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_qp, k * QPS);
+        probe_begin(g_cb, k, g_job_frame_set ? g_job_frame : g_frame);   // DM_VK_START_PROBE
         g_slot_frame[k] = g_frame; g_slot_jframe[k] = g_job_frame_set ? g_job_frame : g_frame; memset(g_part_cpu[k], 0, sizeof g_part_cpu[k]); g_slot_ts[k] = 1; g_slot_parts[k] = 1; g_part_seen = 0; gpu_tag_begin(g_frame);
         g_sq_n = 0; g_sq_base = (int)k * SEGQ; g_slot_nq[k] = 0; atomic_fetch_add(&g_slot_use[k], 1);
         if (seg_ts() && !g_sqp) {
@@ -771,6 +773,85 @@ uint64_t vka_exec_seen(uint64_t want, uint64_t sub) {
     }
     return best;
 }
+// ---------- Start probe ----------
+// DM_VK_START_PROBE=1 (live; default 0; needs hostQueryReset): when does the GPU really start and end a submission, on the host's clock, on a driver with no calibrated
+// timestamps? The parts' hand-over clock (g_gj) assumes some part finds the GPU idle; on Turnip T30 it put the completion 8 ms after the GPU's end on every setting
+// (concurrent binning off, sysmem, a smaller scene), while Qualcomm's driver showed 0.8 ms. Each probed submission gets two timestamps of its own, in a pool reset on
+// the host (so a result from an earlier use cannot be read as this one's): at the top of its first part and after its last command. A thread watches for each to be
+// written (every 50 us) and notes when; with their values it tells apart: the GPU starting the submission late after its hand-over (start seen late, the two seen
+// apart about as far as their values say), the end's write seen late (seen apart much further than the values say), and the completion coming late after the end
+// was seen. One line every 120 submissions ("start probe: …")
+uint64_t vka_floor_span_of(uint64_t f);   // vka_dev.c
+enum { PRN = 16 };
+static VkQueryPool g_pp; static int g_pp_ok = -1;
+static struct { _Atomic uint64_t seq; uint64_t frame; unsigned slot; _Atomic int ended; } g_pr[PRN];   // seq 0: free; ended: the end timestamp is recorded
+static _Atomic uint64_t g_pr_seq; static uint64_t g_pr_cur;   // the probe of the submission being recorded (0: none)
+static pthread_mutex_t g_prmu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_prcv = PTHREAD_COND_INITIALIZER;
+static int cmp_d(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return x < y ? -1 : x > y; }
+static void *probe_main(void *arg) {
+    (void)arg; pthread_setname_np(pthread_self(), "vk-probe"); vka_fp_host("vk-probe");
+    enum { N = 120 }; static double a[N], b[N], c[N], d[N]; int n = 0; uint64_t next = 1;
+    for (;;) {
+        pthread_mutex_lock(&g_prmu); while (atomic_load(&g_pr_seq) < next) pthread_cond_wait(&g_prcv, &g_prmu); pthread_mutex_unlock(&g_prmu);
+        uint64_t last = atomic_load(&g_pr_seq); if (last >= next + PRN) next = last - PRN + 1;   // (fell behind: the newest ones)
+        unsigned i = (unsigned)(next % PRN); uint64_t me = next++;
+        if (atomic_load(&g_pr[i].seq) != me) continue;
+        unsigned slot = g_pr[i].slot; uint64_t f = g_pr[i].frame, t[2] = {0, 0}, seen[2] = {0, 0}, t0 = now_ns();
+        for (int q = 0; q < 2; q++) {
+            while (now_ns() - t0 < 200000000ull) {
+                if (atomic_load(&g_pr[i].seq) != me) goto skip;
+                if ((q == 0 || atomic_load(&g_pr[i].ended)) && !qf.get(V.dev, g_pp, i * 2 + (unsigned)q, 1, 8, &t[q], 8, VK_QUERY_RESULT_64_BIT)) { seen[q] = now_ns(); break; }
+                struct timespec ts = {0, 50000}; nanosleep(&ts, NULL);
+            }
+            if (!seen[q]) goto skip;
+        }
+        uint64_t h = g_part_cpu[slot][0];   // part 1's hand-over (written before the GPU could start it)
+        double comp = -1;
+        for (uint64_t w0 = now_ns(); now_ns() - w0 < 100000000ull;) {   // the frame's completion as the replay saw it (vka_floor_span)
+            uint64_t sp = vka_floor_span_of(f), st = vka_frame_start_ns(f);
+            if (sp && st && st + sp >= seen[1] - 2000000ull) { comp = ((double)(st + sp) - (double)seen[1]) / 1e6; break; }
+            struct timespec ts = {0, 200000}; nanosleep(&ts, NULL);
+        }
+        a[n] = h && seen[0] > h ? (seen[0] - h) / 1e6 : 0; b[n] = (seen[1] - seen[0]) / 1e6; c[n] = t[1] > t[0] ? (t[1] - t[0]) * g_ts_ns / 1e6 : 0; d[n] = comp; n++;
+        if (n == N) {
+            qsort(a, N, sizeof *a, cmp_d); qsort(b, N, sizeof *b, cmp_d); qsort(c, N, sizeof *c, cmp_d); qsort(d, N, sizeof *d, cmp_d);
+            VLOG("start probe (DM_VK_START_PROBE, %d submissions, p10/p50/p90 ms): part 1 seen running after its hand-over %.1f/%.1f/%.1f; first to last timestamp by their values %.1f/%.1f/%.1f, seen apart %.1f/%.1f/%.1f; "
+                 "completion after the end was seen %.1f/%.1f/%.1f", N, a[N / 10], a[N / 2], a[N * 9 / 10], c[N / 10], c[N / 2], c[N * 9 / 10], b[N / 10], b[N / 2], b[N * 9 / 10], d[N / 10], d[N / 2], d[N * 9 / 10]);
+            n = 0;
+        }
+        continue;
+    skip:;
+    }
+    return NULL;
+}
+static int probe_on(void) {
+    if (!VKA_ENV("DM_VK_START_PROBE", 0)) return 0;
+    if (g_pp_ok < 0) {
+        g_pp_ok = 0;
+        if (!g_qreset && V.host_qreset) g_qreset = (PFN_vkResetQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkResetQueryPool");
+        VkQueryPoolCreateInfo ci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2 * PRN};
+        pthread_t th;
+        if (g_qreset && ts_init() && !qf.create(V.dev, &ci, NULL, &g_pp) && !pthread_create(&th, NULL, probe_main, NULL)) { pthread_detach(th); g_pp_ok = 1; }
+        VLOG("start probe: %s", g_pp_ok ? "on" : "not available (no host query reset or no query pool)");
+    }
+    return g_pp_ok == 1;
+}
+// At a submission's start, after part 1's top timestamp (slot k, the frame it is for): its probe's start timestamp
+static void probe_begin(VkCommandBuffer cb, unsigned k, uint64_t frame) {
+    g_pr_cur = 0;
+    if (!probe_on()) return;
+    uint64_t s = atomic_load(&g_pr_seq) + 1; unsigned i = (unsigned)(s % PRN);
+    atomic_store(&g_pr[i].seq, 0); g_qreset(V.dev, g_pp, i * 2, 2);   // (an entry PRN back is long done: a slot's reuse waits for its submission, NSLOT < PRN)
+    g_pr[i].frame = frame; g_pr[i].slot = k; atomic_store(&g_pr[i].ended, 0);
+    qf.write(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_pp, i * 2);
+    atomic_store(&g_pr[i].seq, s); g_pr_cur = s;
+    pthread_mutex_lock(&g_prmu); atomic_store(&g_pr_seq, s); pthread_cond_signal(&g_prcv); pthread_mutex_unlock(&g_prmu);
+}
+static void probe_end(VkCommandBuffer cb) {
+    uint64_t s = g_pr_cur; g_pr_cur = 0; if (!s || g_pp_ok != 1) return;
+    unsigned i = (unsigned)(s % PRN); if (atomic_load(&g_pr[i].seq) != s) return;
+    qf.write(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_pp, i * 2 + 1); atomic_store(&g_pr[i].ended, 1);
+}
 // Commits without a signal (vka_qsched.h qs_commit: a part cut at a wait, or a submission replayed while a lower fence is parked): their completion effects wait here, in
 // the order they were recorded, and go with the first signal that covers their fence, so they land only after their GPU work
 typedef struct { uint64_t fence; pop *ops; int n; } carry_t;
@@ -826,7 +907,8 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     unsigned k = (g_slot_i - 1) % NSLOT;
     if (g_slot_ts[k]) qf.write(g_cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_qp, k * QPS + 2 * (g_slot_parts[k] - 1) + 1);
     vka_gp_commit(g_cb, fence);
-    if (signal) em_record(g_cb, signal);   // the GPU's end marker: the completion thread's early sight of this submission's end
+    if (signal) em_record(g_cb, signal);
+    probe_end(g_cb);   // DM_VK_START_PROBE   // the GPU's end marker: the completion thread's early sight of this submission's end
     VkResult r = vk.vkEndCommandBuffer(g_cb);
     g_rec_ns += now_ns() - g_sub_t0;
     g_hrec[fence % NHREC] = (typeof(g_hrec[0])){fence, g_frame, S.serial, g_stat_draws - g_sub_draws0, g_stat_ops - g_sub_ops0, g_stat_skipped - g_sub_skip0, now_ns() - g_sub_t0, 0};
