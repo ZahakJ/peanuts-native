@@ -508,6 +508,7 @@ DM_VK_GPU_FLOOR_KGSL	switch	`0` (Android, restart, default 1) no GPU clock floor
 DM_VK_GPU_FLOOR_LO	switch	`=<ms>` (Android, live, default 5) `DM_VK_GPU_FLOOR_AUTO=1` lowers the floor a step when the span's p90 is more than that many ms below the period (at most every 60 frames)
 DM_VK_GPU_FLOOR_LOG	diagnostic	`1` / `2` (Android, live, off) `1` logs each change of the automatic GPU clock floor (frame, span p90, period); `2` also every floor the queue is given
 DM_VK_GPU_FLOOR_PERIOD	switch	`=<ms>` (Android, live, default 0 = the game's shortest period: the shortest present period it asked for, at most 16.7 ms) the period every GPU clock floor aims at (`DM_VK_GPU_FLOOR_AUTO=1`, the ADPF floor); `33.3` the cap before 2026-11-05
+DM_VK_GPU_TIME_JOB	switch	`0` (Android, live, default 1) a submission's GPU time counts for the frame the game is at when the replay records it, as before; by default for the frame the game submitted it in (the replay worker runs a frame behind: two submissions were counted for one frame, which read twice its GPU time in the frame step)
 DM_VK_GSR2_BOXMOTW	diagnostic	`=<w>` (Android, live) overrides the GSR2 tune's motion -> history box shrink (dev A/B on top of the row)
 DM_VK_GSR2_BSMOV	diagnostic	`=<0..1>` (Android, live) overrides the GSR2 tune's history box shrink along the motion ramp
 DM_VK_GSR2_CLARITY	player	`=<0..4>` (Android, live, default 2) the GSR2 stand-in's Motion clarity step: `0` Steadiest .. `2` Balanced (tune m2) .. `4` Clearest (less ghosting, more flicker); the launcher's slider for `dlss_standin` games

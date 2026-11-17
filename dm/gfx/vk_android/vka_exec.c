@@ -646,7 +646,12 @@ void vka_rp_sub_begin(void) {
         cal_update();
         qf.reset(g_cb, g_qp, k * QPS, QPS); qf.write(g_cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_qp, k * QPS);
         probe_begin(g_cb, k, g_job_frame_set ? g_job_frame : g_frame);   // DM_VK_START_PROBE
-        g_slot_frame[k] = g_frame; g_slot_jframe[k] = g_job_frame_set ? g_job_frame : g_frame; memset(g_part_cpu[k], 0, sizeof g_part_cpu[k]); g_slot_ts[k] = 1; g_slot_parts[k] = 1; g_part_seen = 0; gpu_tag_begin(g_frame);
+        // The frame the GPU time goes to (mtl_gpu_ms: the frame step's GPU cost, the [longframe] lines): the frame the game submitted this in (g_job_frame), not the frame
+        // the game is at when the replay worker gets to it. The worker runs a frame behind, so two submissions recorded while the game was at one frame were both counted
+        // there and the frame before got none: Breath of the Wild on the AYN Thor read 29 ms of GPU time for one frame (two frames' 15) and the frame step's probes back to
+        // 60 fps failed on that cost ("GPU 1.74" vsyncs, 2026-11-17). DM_VK_GPU_TIME_JOB=0 (live): the frame at recording, as before
+        uint64_t gf = g_job_frame_set && VKA_ENV("DM_VK_GPU_TIME_JOB", 1) ? g_job_frame : g_frame;
+        g_slot_frame[k] = gf; g_slot_jframe[k] = g_job_frame_set ? g_job_frame : g_frame; memset(g_part_cpu[k], 0, sizeof g_part_cpu[k]); g_slot_ts[k] = 1; g_slot_parts[k] = 1; g_part_seen = 0; gpu_tag_begin(gf);
         g_sq_n = 0; g_sq_base = (int)k * SEGQ; g_slot_nq[k] = 0; atomic_fetch_add(&g_slot_use[k], 1);
         if (seg_ts() && !g_sqp) {
             VkQueryPoolCreateInfo ci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = NSLOT * SEGQ};
