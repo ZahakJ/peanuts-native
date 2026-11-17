@@ -215,11 +215,11 @@ static int pace_thr(int tid, vkpace_thr *o) {
 #include <signal.h>
 #include <ucontext.h>
 enum { PSN = 1 << 16 };
-static uint64_t g_psmp[PSN]; static _Atomic uint32_t g_psn;
+static uint64_t g_psmp[PSN], g_plr[PSN]; static _Atomic uint32_t g_psn;   // the interrupted address and the link register (the caller, for a leaf function such as memcpy)
 static void prof_sig(int sig, siginfo_t *si, void *uc_) {
     (void)sig; (void)si; const ucontext_t *uc = uc_;
     uint32_t i = atomic_fetch_add_explicit(&g_psn, 1, memory_order_relaxed);
-    if (i < PSN) g_psmp[i] = (uint64_t)uc->uc_mcontext.pc;
+    if (i < PSN) { g_psmp[i] = (uint64_t)uc->uc_mcontext.pc; g_plr[i] = (uint64_t)uc->uc_mcontext.regs[30]; }
 }
 void vka_prof_arm(void) {   // on the recording thread, at each submission's start (vka_exec.c)
     static __thread int armed; static __thread timer_t tm; static __thread int made;
@@ -244,7 +244,21 @@ static int cmp_ent(const void *a, const void *b) { const prof_ent *x = a, *y = b
 static void prof_report(void) {
     if (!VKA_ENV("DM_VK_PROF_SAMPLE", 0)) return;
     uint32_t n = atomic_exchange(&g_psn, 0); if (n > PSN) n = PSN; if (!n) return;
-    static uint64_t s[PSN]; memcpy(s, g_psmp, n * sizeof *s); qsort(s, n, sizeof *s, cmp_u64p);
+    static uint64_t s[PSN], lr[PSN]; memcpy(s, g_psmp, n * sizeof *s); memcpy(lr, g_plr, n * sizeof *lr);
+    // The callers (link register) of the samples outside libnxhost.so (libc's memcpy, memcmp, locks; the driver), as libnxhost.so offsets: who spends the time there
+    { Dl_info self; uint64_t lo = 0; if (dladdr((void *)(uintptr_t)prof_report, &self) && self.dli_fbase) lo = (uint64_t)(uintptr_t)self.dli_fbase;
+      static uint64_t c[PSN]; uint32_t nc = 0;
+      for (uint32_t i = 0; i < n; i++) { Dl_info di; if (lo && dladdr((void *)(uintptr_t)s[i], &di) && (uint64_t)(uintptr_t)di.dli_fbase != lo && lr[i] > lo && lr[i] - lo < (1ull << 28)) c[nc++] = lr[i] - lo; }
+      if (nc) {
+          qsort(c, nc, sizeof *c, cmp_u64p);
+          static prof_ent ce[PSN]; uint32_t nce = 0;
+          for (uint32_t i = 0; i < nc; i++) { if (nce && ce[nce - 1].pc == c[i]) ce[nce - 1].n++; else ce[nce++] = (prof_ent){c[i], 1}; }
+          qsort(ce, nce, sizeof *ce, cmp_ent);
+          char b2[1400]; size_t o2 = (size_t)snprintf(b2, sizeof b2, "prof callers outside libnxhost.so (%u samples), as libnxhost.so+offset:", nc);
+          for (uint32_t i = 0; i < nce && i < 25 && o2 < sizeof b2; i++) o2 += (size_t)snprintf(b2 + o2, sizeof b2 - o2, " %#llx %.2f%%", (unsigned long long)ce[i].pc, 100.0 * ce[i].n / n);
+          VLOG("%s", b2);
+      } }
+    qsort(s, n, sizeof *s, cmp_u64p);
     static prof_ent e[PSN]; uint32_t ne = 0;
     for (uint32_t i = 0; i < n; i++) { if (ne && e[ne - 1].pc == s[i]) e[ne - 1].n++; else e[ne++] = (prof_ent){s[i], 1}; }
     // by module (dladdr per distinct address)
