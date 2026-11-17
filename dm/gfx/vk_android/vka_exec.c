@@ -393,9 +393,14 @@ static struct { PFN_vkCreateQueryPool create; PFN_vkCmdResetQueryPool reset; PFN
 static VkQueryPool g_qp; static int g_ts_ok = -1; static double g_ts_ns;   // nanoseconds per tick
 enum { GRING = 64 };
 static struct { _Atomic uint64_t frame, ns, t0, t1, span; _Atomic int pending; } g_gpu[GRING];
-// Each submission's first GPU start and last GPU end (device ns) by the frame the worker replays it for (g_job_frame, as the frame's recording start g_fstart), for the
-// pace line's GPU start on the host's clock (vka_gpu_frame_host); g_gpu is keyed by g_frame at the recording, which the [longframe] lines and the frame step read
+// Each submission's first GPU start and last GPU end on the host's clock (CLOCK_MONOTONIC ns) by the frame the worker replays it for (g_job_frame, as the frame's
+// recording start g_fstart), for the pace line (vka_gpu_frame_host); g_gpu is keyed by g_frame at the recording, which the [longframe] lines and the frame step read.
+// The device's clock goes onto the host's through calibrated timestamps (cal_update) when the driver has them; otherwise through the parts' hand-over times: a part's
+// top cannot come before the replay handed it to the queue (g_part_cpu), so the largest (hand-over - top) over a submission's parts is a lower bound of the offset, close
+// to it whenever a part found the GPU idle. Times from that bound are early by at most the bound's error: a GPU start at least that late, a completion lag at most that long
 static uint64_t g_slot_jframe[8]; static _Atomic uint64_t g_gj_f[64], g_gj_t0[64], g_gj_t1[64];
+static _Atomic int64_t g_cal_off; static _Atomic int g_cal_ok = -1;   // (cal_update, below)
+static uint64_t g_part_cpu[NSLOT][NCHUNK + 1];   // [slot][part]: now_ns when the replay handed the part to the queue (chunk, sub_commit)
 static void gj_note(uint64_t f, uint64_t t0, uint64_t t1) {
     unsigned k = f % 64;
     if (atomic_load(&g_gj_f[k]) != f) { atomic_store(&g_gj_f[k], 0); atomic_store(&g_gj_t0[k], t0); atomic_store(&g_gj_t1[k], t1); atomic_store(&g_gj_f[k], f); return; }
@@ -429,7 +434,25 @@ static void gpu_slot_done(unsigned slot) {   // the slot's fence is done: its tw
     uint32_t np = g_slot_parts[slot] ? g_slot_parts[slot] : 1; if (np > NCHUNK + 1) np = NCHUNK + 1;
     uint64_t f = g_slot_frame[slot], t[QPS]; unsigned k = f % GRING;
     int ok = !qf.get(V.dev, g_qp, slot * QPS, 2 * np, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT);
-    if (ok && t[2 * np - 1] > t[0]) gj_note(g_slot_jframe[slot], (uint64_t)(t[0] * g_ts_ns), (uint64_t)(t[2 * np - 1] * g_ts_ns));
+    if (ok && t[2 * np - 1] > t[0]) {
+        int64_t off = INT64_MIN; int cal = atomic_load(&g_cal_ok) == 1;
+        if (cal) off = atomic_load(&g_cal_off);
+        else for (uint32_t i = 0; i < np; i++) if (g_part_cpu[slot][i]) { int64_t o = (int64_t)g_part_cpu[slot][i] - (int64_t)(t[2 * i] * g_ts_ns); if (o > off) off = o; }
+        if (off != INT64_MIN) {
+            gj_note(g_slot_jframe[slot], (uint64_t)((int64_t)(t[0] * g_ts_ns) + off), (uint64_t)((int64_t)(t[2 * np - 1] * g_ts_ns) + off));
+            // DM_VK_PARTLOG: every part of the submission on the host's clock, ms after the first part's hand-over: handed over, GPU top..bottom (where the frame's GPU time goes,
+            // and whether the GPU waited for a part or a part waited for the GPU)
+            if (VKA_ENV("DM_VK_PARTLOG", 0)) {
+                char b[2600]; size_t o = 0; double c0 = (double)g_part_cpu[slot][0];
+                o += (size_t)snprintf(b, sizeof b, "GPU parts of a submission of frame %llu (ms after part 1 was handed over; GPU clock %s): ", (unsigned long long)g_slot_jframe[slot], cal ? "calibrated" : "from the hand-overs");
+                for (uint32_t i = 0; i < np && o < sizeof b; i++) {
+                    double a = ((double)((int64_t)(t[2 * i] * g_ts_ns) + off) - c0) / 1e6, z = ((double)((int64_t)(t[2 * i + 1] * g_ts_ns) + off) - c0) / 1e6;
+                    o += (size_t)snprintf(b + o, sizeof b - o, "%s%u: in %.1f, GPU %.1f-%.1f (%.1f)", i ? "; " : "", i + 1, g_part_cpu[slot][i] ? ((double)g_part_cpu[slot][i] - c0) / 1e6 : -1.0, a, z, z - a);
+                }
+                VLOG("%s", b);
+            }
+        }
+    }
     if (atomic_load(&g_gpu[k].frame) != f) return;
     if (ok && t[2 * np - 1] > t[0]) {
         // Busy: each part from its top (or the previous part's bottom, when the part's top was written while the previous part still ran) to its bottom
@@ -461,7 +484,6 @@ int mtl_gpu_span(uint64_t f, uint64_t *t0, uint64_t *t1) { (void)f; if (t0) *t0 
 // at a submission's start). The pace line then tells when a frame's GPU work began against when its recording began, and when its completion was seen against its GPU end:
 // whether the GPU starts on a frame's first parts while the rest is recorded (vka_chunk.h), and how late the completion path sees the end. 0 = none (no extension, or the
 // driver refused the clock pair)
-static _Atomic int64_t g_cal_off; static _Atomic int g_cal_ok = -1;
 static void cal_update(void) {
     static unsigned n; if (!V.calib || !g_ts_ok || (n++ % 256 && atomic_load(&g_cal_ok) >= 0) || atomic_load(&g_cal_ok) == 0) return;
     VkCalibratedTimestampInfoKHR ci[2] = {{VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR, .timeDomain = VK_TIME_DOMAIN_DEVICE_KHR}, {VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR, .timeDomain = VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR}};
@@ -470,13 +492,13 @@ static void cal_update(void) {
     atomic_store(&g_cal_off, (int64_t)t[1] - (int64_t)((double)t[0] * g_ts_ns));
     if (atomic_exchange(&g_cal_ok, 1) < 0) VLOG("GPU time on the host's clock: calibrated timestamps (deviation %.1f us)", dev / 1e3);
 }
-// Frame f's first GPU start and last GPU end on CLOCK_MONOTONIC (ns); 0 = not known
+// Frame f's first GPU start and last GPU end on CLOCK_MONOTONIC (ns); 0 = not known, 1 = calibrated, 2 = from the parts' hand-overs (see g_gj)
 int vka_gpu_frame_host(uint64_t f, uint64_t *start, uint64_t *end) {
     unsigned k = f % 64; *start = *end = 0;
-    if (atomic_load(&g_cal_ok) != 1 || atomic_load(&g_gj_f[k]) != f) return 0;
-    uint64_t t0 = atomic_load(&g_gj_t0[k]), t1 = atomic_load(&g_gj_t1[k]); int64_t off = atomic_load(&g_cal_off);
+    if (atomic_load(&g_gj_f[k]) != f) return 0;
+    uint64_t t0 = atomic_load(&g_gj_t0[k]), t1 = atomic_load(&g_gj_t1[k]);
     if (atomic_load(&g_gj_f[k]) != f || !t1) return 0;
-    *start = (uint64_t)((int64_t)t0 + off); *end = (uint64_t)((int64_t)t1 + off); return 1;
+    *start = t0; *end = t1; return atomic_load(&g_cal_ok) == 1 ? 1 : 2;
 }
 
 void vka_perf_thread(int nice);   // vka_perf.c
@@ -588,7 +610,7 @@ void vka_rp_sub_begin(void) {
     if (ts_init()) {
         cal_update();
         qf.reset(g_cb, g_qp, k * QPS, QPS); qf.write(g_cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_qp, k * QPS);
-        g_slot_frame[k] = g_frame; g_slot_jframe[k] = g_job_frame_set ? g_job_frame : g_frame; g_slot_ts[k] = 1; g_slot_parts[k] = 1; g_part_seen = 0; gpu_tag_begin(g_frame);
+        g_slot_frame[k] = g_frame; g_slot_jframe[k] = g_job_frame_set ? g_job_frame : g_frame; memset(g_part_cpu[k], 0, sizeof g_part_cpu[k]); g_slot_ts[k] = 1; g_slot_parts[k] = 1; g_part_seen = 0; gpu_tag_begin(g_frame);
         g_sq_n = 0; g_sq_base = (int)k * SEGQ; g_slot_nq[k] = 0; atomic_fetch_add(&g_slot_use[k], 1);
         if (seg_ts() && !g_sqp) {
             VkQueryPoolCreateInfo ci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = NSLOT * SEGQ};
@@ -661,7 +683,7 @@ static void chunk(void) {
     // The part's bottom and the next part's top timestamps (the slot's queries were reset at the submission's start, in its first part)
     uint32_t part = g_slot_parts[k]; int ts = g_slot_ts[k] && part < NCHUNK + 1;
     part_arg pe = {g_cb, ts ? k * QPS + 2 * (part - 1) + 1 : UINT32_MAX, gate_take()}, pb = {next, ts ? k * QPS + 2 * part : UINT32_MAX, 0};
-    if (ts) g_slot_parts[k] = part + 1;
+    if (ts) { g_slot_parts[k] = part + 1; g_part_cpu[k][part - 1] = now_ns(); }
     if (VKA_ENV("DM_VK_PARTLOG", 0)) { char zb[400]; vka_rp_zstats(zb, sizeof zb);
         VLOG("part %u of the submission of frame %llu ended at %.3f s: %llu draws%s", part, (unsigned long long)g_frame, now_ns() / 1e9, (unsigned long long)(g_stat_draws - g_chunk_d0), zb); }
     vka_gbar_settle(g_cb);   // a game barrier left pending (vka_gbar.c), in this part: it covers the parts after it
@@ -770,6 +792,7 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     uint64_t tc1 = now_ns(); g_t_cm_up += tc1 - tc0;
     unsigned ks = (g_slot_i - 1) % NSLOT;
     if (!signal && !g_slot[ks].vf) { VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; if (vk.vkCreateFence(V.dev, &fi, NULL, &g_slot[ks].vf)) g_slot[ks].vf = VK_NULL_HANDLE; }
+    if (g_slot_ts[ks] && g_slot_parts[ks] >= 1 && g_slot_parts[ks] <= NCHUNK + 1) g_part_cpu[ks][g_slot_parts[ks] - 1] = now_ns();
     if (!r) r = vka_submit_fence(g_cb, signal, !signal ? g_slot[ks].vf : VK_NULL_HANDLE, gate_take());
     if (!r && !signal && g_slot[ks].vf) g_slot[ks].vf_on = 1;   // (no fence made: the slot waits for the timeline, as a signalled one)
     g_t_cm_sub += now_ns() - tc1;

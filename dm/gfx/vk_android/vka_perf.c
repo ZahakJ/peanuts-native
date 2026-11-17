@@ -229,6 +229,7 @@ static void pace_cost(uint64_t f, double nf, uint64_t draws, double rec_ms) {
                  (qh[0] - qh0[0] + qh[1] - qh0[1]) / 1e6 / nf, (qh[0] - qh0[0]) / 1e6 / nf, (qh[1] - qh0[1]) / 1e6 / nf, (qh[2] - qh0[2]) / 1e6 / nf, rs, es, ep[0] ? ep : "none", dp[0] ? dp : "no draws timed");
     rtid = rt; etid = et; if (rok) r0 = r1; if (eok) e0 = e1; b0 = bg; p0 = pr; c0 = cm; sl0 = sl; jn0 = jn; ji0 = ji; ce0 = ce; cu0 = cu; cs0 = cs; ql0 = ql; qc0 = qc; qn0 = qn; for (int i = 0; i < 4; i++) qh0[i] = qh[i];
 }
+static int g_pace_cal;   // the last frame's GPU clock on the host's: 1 calibrated, 2 from the parts' hand-overs
 static void pace_tick(double period_s) {
     static vkpace P; static uint64_t sampled;
     int ms = VKA_ENV("DM_VK_PACE_LOG", 5000); if (ms <= 0) return;
@@ -238,7 +239,7 @@ static void pace_tick(double period_s) {
     vkpace_frame(&P, period_s);
     if (f > 10 + 64 && f - 10 - sampled > 64) sampled = f - 10 - 64;   // (the rings keep 64 frames)
     for (uint64_t g = sampled + 1; f > 10 && g <= f - 10; g++) { double sp = vka_floor_span_of(g) / 1e6; vkpace_gpu(&P, mtl_gpu_ms(g), sp); vkpace_rec(&P, vka_frame_rec_ns(g) / 1e6, sp);
-        uint64_t gs, ge, st = vka_frame_start_ns(g); if (st && vka_gpu_frame_host(g, &gs, &ge)) vkpace_cal(&P, ((double)gs - (double)st) / 1e6, ((double)ge - (double)st) / 1e6, sp); }   // GPU times come in a few frames late
+        uint64_t gs, ge, st = vka_frame_start_ns(g); int hc = st ? vka_gpu_frame_host(g, &gs, &ge) : 0; if (hc) g_pace_cal = hc; if (hc) vkpace_cal(&P, ((double)gs - (double)st) / 1e6, ((double)ge - (double)st) / 1e6, sp); }   // GPU times come in a few frames late
     if (f > 10 && f - 10 > sampled) sampled = f - 10;
     if (now - P.t0 < (uint64_t)ms * 1000000ull) return;
     double s = (now - P.t0) / 1e9, nf = f > P.f0 ? (double)(f - P.f0) : 0;
@@ -249,7 +250,10 @@ static void pace_tick(double period_s) {
     pthread_mutex_lock(&g_mu); int have = g_state > 0 && g_s; int64_t tg = g_target; pthread_mutex_unlock(&g_mu);   // (other threads join the session under g_mu)
     char adpf[64]; if (!have) snprintf(adpf, sizeof adpf, "no session"); else if (pct) snprintf(adpf, sizeof adpf, "span against %.1f ms", tg / 1e6); else snprintf(adpf, sizeof adpf, "present period against %.1f ms", tg / 1e6);
     char flb[48]; if (fl < 0) snprintf(flb, sizeof flb, "%s", fk); else snprintf(flb, sizeof flb, "%s %d %% (%d)", fk, fl, flr);
-    char cal[96]; if (P.ngs) snprintf(cal, sizeof cal, "GPU start after recording start p50/p90 %.1f/%.1f, completion seen after GPU end p50 %.1f", vkpace_pct(P.gst_us, P.ngs, 50), vkpace_pct(P.gst_us, P.ngs, 90), vkpace_pct(P.lag_us, P.nlag, 50));
+    // The GPU's start and end on the host's clock (vka_exec.c g_gj): calibrated, or bounded by the parts' hand-overs, which reads the start early and the completion lag long
+    // by the bound's error (none when a part found the GPU idle)
+    char cal[200]; if (P.ngs) snprintf(cal, sizeof cal, "GPU start after recording start p50/p90 %.1f/%.1f, completion seen after GPU end p50/p90 %.1f/%.1f%s", vkpace_pct(P.gst_us, P.ngs, 50), vkpace_pct(P.gst_us, P.ngs, 90),
+                                       vkpace_pct(P.lag_us, P.nlag, 50), vkpace_pct(P.lag_us, P.nlag, 90), g_pace_cal == 2 ? " (GPU clock from the parts' hand-overs: start at least, lag at most)" : "");
     else snprintf(cal, sizeof cal, "GPU start not on the host's clock");
     // The parts the frame's submissions went to the queue in, by why each was cut (vka_chunk.h: draws, recording time, inside a pass, a GPU wait's gate)
     uint64_t cut[VKC_N]; vka_exec_cuts(cut);
