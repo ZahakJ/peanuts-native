@@ -24,7 +24,7 @@ enum { NSLOT = 8 };
 enum { NCHUNK = 64 };   // (32 before 2026-11-17, when parts were cut by draws only: vka_chunk.h)
 static struct { VkCommandBuffer cb; uint64_t fence; VkCommandBuffer x[NCHUNK]; int8_t xl[NCHUNK]; VkFence vf; int vf_on; } g_slot[NSLOT];   // xl: the encoder lane whose pool x[i] came from   // vf: set when its commit had no timeline signal (vf_on)   // x: the command buffers a submission goes on in once it hands its first part to the queue (chunk)
 static unsigned g_slot_i;
-static int g_chunk_draws = -1, g_chunk_us = -1, g_nx; static uint64_t g_chunk_d0, g_chunk_t0;   // chunk(): draws a part, recording time a part (us), parts this submission, draws and now_ns at its part's start
+static int g_chunk_draws = -1, g_chunk_us = -1, g_chunk_us_first = -1, g_nx; static uint64_t g_chunk_d0, g_chunk_t0;   // chunk(): draws a part, recording time a part (us), parts this submission, draws and now_ns at its part's start
 static uint64_t g_n_cut[VKC_N];   // parts ended, by why (vka_chunk.h; the pace line)
 static VkCommandPool g_pool;
 // DM_VK_SLOT_POOL=1 (restart; default 0): each command buffer slot has a pool of its own for its first command buffer and its parts', reset as a whole once the slot's last
@@ -669,6 +669,7 @@ void vka_rp_sub_begin(void) {
     { void vka_pso_pause(int on); vka_pso_pause(0); }   // the game submits: resumed (mtl_drain paused the pipeline threads)
     g_chunk_draws = VKA_ENV("DM_VK_CHUNK", 600);   // live: from the next submission
     g_chunk_us = VKA_ENV("DM_VK_CHUNK_US", 1000);   // (vka_chunk.h)
+    g_chunk_us_first = VKA_ENV("DM_VK_CHUNK_US_FIRST", 300);
     g_nx = 0; g_chunk_d0 = g_stat_draws; g_chunk_t0 = now_ns();
     g_parts_cut = 0; vkl_reset(&g_ord);   // (no lane has work: the last commit drained them)
     g_t_begin += now_ns() - tb0;
@@ -772,7 +773,11 @@ static inline void chunk_check(void) {
     // No part left for the rules (vka_chunk.h VKC_GATE_KEEP): the rest of the submission stays in its last part and its passes stay open (rendering.md "A render pass for
     // every draw past 32 parts")
     if (!g_cb || g_nx >= NCHUNK - VKC_GATE_KEEP) return;
-    vkc_cfg c = {g_chunk_draws, g_chunk_us, VKA_ENV("DM_VK_CHUNK_PASS", 600), NCHUNK - g_nx};
+    // DM_VK_CHUNK_US_FIRST=us (live: the next submission; default 300, 0 = DM_VK_CHUNK_US's): the first part of a submission is cut sooner, so the GPU starts the frame
+    // sooner: a frame whose GPU work is longer than its recording ends its start time plus its GPU time later (Breath of the Wild handheld on Qualcomm's driver: GPU start
+    // 2.3 ms after the recording's, GPU busy 14.9, span 17.8; the game waits for each frame's fence before the next, so the span is the frame)
+    int us = g_nx == 0 && g_chunk_us_first > 0 && g_chunk_us > 0 && g_chunk_us_first < g_chunk_us ? g_chunk_us_first : g_chunk_us;
+    vkc_cfg c = {g_chunk_draws, us, VKA_ENV("DM_VK_CHUNK_PASS", 600), NCHUNK - g_nx};
     uint64_t in = g_stat_draws - g_chunk_d0;
     int boundary = vka_rp_split_ok(&S.rt, S.has_rt), inp = 0; uint64_t area = 0;
     if (!boundary && c.pass > 0 && in >= (uint64_t)c.pass && (inp = vka_rp_open_for(&S.rt, S.has_rt))) { uint32_t w = 0, h = 0; vka_rp_depth(&w, &h); area = (uint64_t)w * h; }
