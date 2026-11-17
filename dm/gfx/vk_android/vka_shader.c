@@ -109,6 +109,10 @@ VkShaderModule vka_shader_cs_module(vka_shader *s) {
 
 const char *vka_shader_lib_path(void) { return g_lib_path; }
 unsigned vka_shader_lib_differs(void) { return g_lib_state > 0 ? g_lib.differs : 0; }
+// The library's task and mesh shaders (counted when it loads; -1 before): with none, no draw of this game can be a mesh draw, so vka_exec.c skips the look-ahead of mesh
+// draws through compute (memu_before_draw)
+static _Atomic int g_lib_mesh = -1;
+int vka_shader_lib_mesh(void) { return atomic_load_explicit(&g_lib_mesh, memory_order_relaxed); }
 
 static int lib_load(void) {
     if (g_lib_state) return g_lib_state > 0;
@@ -164,6 +168,8 @@ static int lib_load(void) {
     VLOG("shader library %s: %u shaders, %u modules, %.1f MB (chain %s, Vulkan chain %s, inputs %s; %u-lane subgroups, storage buffers at %u)", path, g_lib.h->entry_count, g_lib.h->mod_count,
          g_lib.size / 1e6, DMSH_CHAIN, DMSH_VK_CHAIN, inputs, sg, sa ? sa : 1);
     g_lib_state = 1;
+    { uint32_t nm = 0; for (uint32_t i = 0; i < g_lib.h->entry_count; i++) if (g_lib.ent[i].stage == DMSH_VK_STAGE_MS || g_lib.ent[i].stage == DMSH_VK_STAGE_TS) nm++;
+      atomic_store(&g_lib_mesh, (int)nm); }
     const char *ck = getenv("DM_VK_SHLIB_CHECK");
     if (ck && atoi(ck)) vka_shlib_check_all(&g_lib);
     return 1;

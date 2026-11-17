@@ -1729,8 +1729,11 @@ static void memu_scan(const uint8_t *p) {
     memu_walk(p, MEMU_MESH);
     vka_memu_batch(MEMU_END, NULL, NULL, NULL, 0);
 }
+// DM_VK_MEMU_GATE (live, default 1): no look-ahead in a game whose shader library has no task or mesh shader (vka_shader_lib_mesh 0): none of its draws can be a mesh
+// draw. Breath of the Wild (an NVN1 game) spent ~2 % of its replay thread in memu_walk on Qualcomm's driver, which has no mesh shaders (DM_VK_PROF_SAMPLE, 2026-11-17)
 static void memu_before_draw(const uint8_t *p, const p_draw *d) {
     if (!vka_memu_on()) return;
+    { int vka_shader_lib_mesh(void); if (!vka_shader_lib_mesh() && VKA_ENV("DM_VK_MEMU_GATE", 1)) return; }
     if (g_memu_sub != g_n_sub) { g_memu_sub = g_n_sub; g_memu_cover = 0; }
     int mesh = d && d->prim == NVN_PRIM_MESH;
     if (!vka_rp_on()) { if (!g_memu_cover || (mesh && !vka_memu_has(p))) memu_scan(p); }
