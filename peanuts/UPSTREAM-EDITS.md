@@ -349,6 +349,7 @@ host's frame step (`hle_nvn.c` `fstep_tick`, a weak `vka_panel_vsync`) counts it
 (the driver says 120.00) stays exactly four refreshes a frame and runs 1.9 % slower than real time instead of putting one frame in seven or eight on three refreshes;
 before the first estimate a present-time reading may be 3 % of a refresh off the driver's figure per refresh (four-refresh frames were never measured).
 `DM_VK_GRID_LEAD` (default 14 ms, 2026-11-17): a frame's desired present time must be at least that far ahead when it is handed over (`vkgrid_next`'s lead), else the chain starts again later, once: with half a refresh, 3-25 % of the Thor's 30 fps frames still showed three refreshes after one of five.
+`DM_VK_PRESENT_LOCK` (default on, 2026-11-17): the Thor's system showed 90 % of the frames about 57 ms before their desired present time (it does not keep a frame back), so a game frame of a whole number of refreshes is handed to `vkQueuePresentKHR` at a release time on the measured grid instead (`vkql_release` / `vkql_seen`: snapped to the newest actual present time each frame, the offset into the refresh moved half a refresh when a window of frames straddles the system's deadline), the present thread sleeping until then without the queue lock, with no desired time.
 
 | File | Hunks | Change | Marker |
 |---|---|---|---|

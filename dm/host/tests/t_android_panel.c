@@ -154,6 +154,25 @@ int main(void) {
                                       if (prev && i > 1 && tg - prev != 4ull * R) bad++; if (tg < now + lead) short_++; prev = tg; }
       CHECK(restarts == 1 && bad == 0 && short_ == 0, "lead: %d restarts, %d not four refreshes apart after it, %d under the lead", restarts, bad, short_); }
 
+    // ---- releases on the grid (DM_VK_PRESENT_LOCK): a system that shows a frame at the first refresh whose deadline (dl before it) its release is in time for, a present
+    // thread that wakes up to 0.15 ms late, a period estimate 3 us off, the anchor the newest display time seen three frames back, frames ready well before their release.
+    // With the deadline exactly where the first releases fall, the spread shows, the offset moves, and from then on every frame is shown four refreshes after the last
+    { const uint64_t R = 8484600, r = R + 3000, P0 = 1000000000ull; const int N = 600;
+      for (int scen = 0; scen < 2; scen++) {
+          uint64_t dl = scen ? 2 * R - R / 2 - 76500 : 11000000;   // scenario 1: the deadline at the releases' first phase; 0: well away from it
+          vkqlock q = {0}; uint64_t shown[N], rel[N], ready = P0 + 50000000, anchor = P0; int bad = 0, from = -1;
+          for (int n = 0; n < N; n++) {
+              if (n >= 3) { anchor = shown[n - 3]; vkql_seen(&q, rel[n - 3], shown[n - 3], r); }
+              uint64_t t = vkql_release(&q, anchor, r, 4, ready), go = t + (uint64_t)(rnd() % 150000);
+              uint64_t k = (go + dl - P0 + R - 1) / R; shown[n] = P0 + k * R; rel[n] = t;
+              ready = t + 20000000 + (uint64_t)(rnd() % 3000000);   // the next frame ready 20-23 ms after this one's release (four refreshes are 33.9 ms)
+          }
+          for (int n = 1; n < N; n++) { if (shown[n] - shown[n - 1] != 4 * R) { bad++; from = n; } }
+          int late_bad = 0; for (int n = 200; n < N; n++) if (shown[n] - shown[n - 1] != 4 * R) late_bad++;
+          CHECK(late_bad == 0 && q.shifts <= (scen ? 2u : 0u) && (!scen || (q.shifts >= 1 && bad > 0)), "release lock, deadline %s: %d intervals not four refreshes after frame 200 (%d in all, last at %d), %llu shifts, %llu resyncs",
+                scen ? "at the first phase" : "away", late_bad, bad, from, (unsigned long long)q.shifts, (unsigned long long)q.resyncs);
+      } }
+
     printf(fails ? "t_android_panel: %d FAILED\n" : "t_android_panel: all passed\n", fails);
     return fails != 0;
 }

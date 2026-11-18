@@ -112,4 +112,40 @@ static inline uint64_t vkgrid_next(vkgrid *g, uint64_t anchor, uint64_t r, uint6
     g->last = t;
     return t;
 }
+// Releasing each present on the panel's grid (DM_VK_PRESENT_LOCK, vka_present.c): on an AYN Thor (Turnip, Android 13) the system showed 90 % of the frames about 57 ms
+// before the desired present time handed over (the panel line's "shown against the target"): it does not keep a frame back for its time, so what decides the refresh a
+// frame is shown at is when vkQueuePresentKHR hands it over. The present thread then sleeps until the frame's release time: one hold after the last, snapped to the grid
+// of the measured actual present times (the anchor; the period's small error does not add up from frame to frame), plus an offset into the refresh. The system takes a
+// buffer for a refresh up to some deadline before it, unknown here; a release that sits at that deadline is shown at one refresh or the next as the thread's wake-up
+// jitters (3 and 5 refreshes). That shows as a spread of over half a refresh in the time from release to display over a window of frames; the offset then moves half a
+// refresh and the window starts again. A frame that comes later than half a refresh after its release time is released at once and the chain starts again from it
+enum { VKQL_WIN = 16 };
+typedef struct {
+    uint64_t due, off;          // the last release time; its offset after the grid point (0 = not set yet: half a refresh)
+    uint32_t hold;              // refreshes between releases
+    uint64_t since;             // releases before this time are left out of the window (the offset moved after them)
+    int64_t lmin, lmax; int nl; // the window: shortest and longest release-to-display time, frames in it
+    uint64_t shifts, resyncs;   // statistics
+} vkqlock;
+static inline uint64_t vkql_release(vkqlock *q, uint64_t anchor, uint64_t r, uint32_t hold, uint64_t now) {
+    if (!r || !hold || !anchor) { q->due = 0; return now; }
+    if (!q->off) q->off = r / 2;
+    uint64_t step = (uint64_t)hold * r, t;
+    if (q->due && q->hold == hold) {
+        t = vkpanel_near(anchor, r, q->due - q->off + step) + q->off;
+        if (now > t + r / 2 || t > now + 2 * step) { t = vkpanel_up(anchor, r, now) + q->off; if (t > now + r) t -= r; q->resyncs++; }
+    } else { t = vkpanel_up(anchor, r, now) + q->off; if (t > now + r) t -= r; }
+    q->due = t; q->hold = hold;
+    return t > now ? t : now;
+}
+// A frame released at `released` was shown at `actual`
+static inline void vkql_seen(vkqlock *q, uint64_t released, uint64_t actual, uint64_t r) {
+    if (!r || !released || actual <= released || released < q->since) return;
+    int64_t l = (int64_t)(actual - released);
+    if (!q->nl || l < q->lmin) q->lmin = l;
+    if (!q->nl || l > q->lmax) q->lmax = l;
+    if (++q->nl < VKQL_WIN) return;
+    if (q->lmax - q->lmin > (int64_t)r / 2) { q->off = (q->off + r / 2) % r; if (!q->off) q->off = 1; q->shifts++; q->since = q->due + 1; }
+    q->nl = 0;
+}
 #endif

@@ -660,6 +660,8 @@ static _Atomic uint64_t g_panel_ns, g_panel_seed;
 static _Atomic uint32_t g_grid_timed, g_grid_late, g_grid_presents;
 // The frames shown against the target they were given (timing_poll: actual present time less the desired time, plus the aim, in refreshes): a refresh or more early, on the
 // target, one refresh late, two or more late; and the system's present margin (how long before its latch the buffer was ready) summed, for the panel line
+static vkqlock g_ql; static struct { uint64_t n, t; } g_qrel[PRING];   // DM_VK_PRESENT_LOCK (vka_panel.h vkql_*): each released present's time by its ticket
+static _Atomic uint32_t g_ql_on;   // the present lock released the last present (the panel line)
 static _Atomic uint32_t g_vs_t[4], g_vs_n; static _Atomic int64_t g_vs_margin; static int g_grid_aim = 50;
 static void pres_note(uint64_t n, double t) { if (!n) return; g_pres[n % PRING].n = n; g_pres[n % PRING].t = t; }
 static void timing_poll(void) {
@@ -667,6 +669,7 @@ static void timing_poll(void) {
     VkPastPresentationTimingGOOGLE pt[16]; uint32_t n = 16;
     if (vk.vkGetPastPresentationTimingGOOGLE(V.dev, g_swap, &n, pt) < 0) return;
     for (uint32_t i = 0; i < n; i++) pres_note(pt[i].presentID, pt[i].actualPresentTime / 1e9);
+    for (uint32_t i = 0; i < n; i++) { uint64_t id = pt[i].presentID; if (id && g_qrel[id % PRING].n == id) vkql_seen(&g_ql, g_qrel[id % PRING].t, pt[i].actualPresentTime, g_panel.period); }
     if (g_panel.period) for (uint32_t i = 0; i < n; i++) if (pt[i].desiredPresentTime && pt[i].actualPresentTime) {
         int64_t r = (int64_t)g_panel.period, d = (int64_t)pt[i].actualPresentTime - (int64_t)pt[i].desiredPresentTime - r * g_grid_aim / 100;   // actual less the target
         int b = d < -r / 2 ? 0 : d < r / 2 ? 1 : d < 3 * r / 2 ? 2 : 3;
@@ -929,6 +932,19 @@ static int present_one(const pq_item *it) {
           VRED("DM_VK_TEST_HANG=%d: present ticket %llu waits for fence %llu (%llu handed to the queue)", mode, (unsigned long long)it->ticket, (unsigned long long)wv[1], (unsigned long long)V.tl_queued); } }
     void vka_qhold_add(int k, uint64_t ns); uint64_t th0 = now_ns();
     r = vka_hung() ? VK_ERROR_DEVICE_LOST : vk.vkQueueSubmit(V.q, 1, &si, g_fr[k].fence);
+    // DM_VK_PRESENT_LOCK (live, default 1): a game frame whose period is a whole number of the panel's measured refreshes is handed to vkQueuePresentKHR at its release time
+    // on the grid (vka_panel.h vkql_release): the present thread sleeps until then without the queue lock, and the frame goes with no desired present time (the system
+    // showed 90 % of the frames about 57 ms before the desired time on an AYN Thor, so the time of the hand-over is what places a frame). Not with frame generation
+    if (!r && it->ticket && !g_fg_on && g_panel.period && g_panel.last && VKA_ENV("DM_VK_PRESENT_LOCK", 1)) {
+        uint32_t hold = vkpanel_hold(period, g_panel.period);
+        if (hold) {
+            uint64_t t = vkql_release(&g_ql, g_panel.last, g_panel.period, hold, now_ns());
+            if (t > now_ns()) { pthread_mutex_unlock(&V.qmu);
+                                struct timespec ts = {(time_t)(t / 1000000000ull), (long)(t % 1000000000ull)}; while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {}
+                                pthread_mutex_lock(&V.qmu); }
+            pt.desiredPresentTime = 0; g_qrel[it->ticket % PRING].n = it->ticket; g_qrel[it->ticket % PRING].t = now_ns(); atomic_store_explicit(&g_ql_on, 1, memory_order_relaxed);
+        } else { g_ql.due = 0; atomic_store_explicit(&g_ql_on, 0, memory_order_relaxed); }
+    } else if (it->ticket) atomic_store_explicit(&g_ql_on, 0, memory_order_relaxed);
     uint64_t th1 = now_ns();
     VkResult pr = r ? r : vk.vkQueuePresentKHR(V.q, &pi);
     vka_qhold_add(0, th1 - th0); vka_qhold_add(1, now_ns() - th1);
@@ -1069,10 +1085,12 @@ void vka_panel_line(unsigned long long frame, const double *iv_ms, unsigned n, u
     if (rs == 1) snprintf(comp, sizeof comp, "loaded, its page asked for %u times", &peanuts_frame_polls ? peanuts_frame_polls() : 0);
     else snprintf(comp, sizeof comp, "%s", rs < 0 ? "not in this build" : rs == 0 ? "pending" : rs == 2 ? "none" : "refused");
     VLOG("panel up to frame %llu: refresh %.3f ms (%.2f Hz, %s); acquire pacer %.3f ms a frame (%s); on-screen for 1 / 2 / 3 / 4+ refreshes: %u / %u / %u / %u frames, no timing %u, discarded %u; "
-         "desired present times on the grid: %u of %u presents, %u started over late%s; shown against the target (aim %d %%): %u a refresh or more early, %u on it, %u one late, %u later, mean present margin %.2f ms; companion %s",
+         "desired present times on the grid: %u of %u presents, %u started over late%s; shown against the target (aim %d %%): %u a refresh or more early, %u on it, %u one late, %u later, mean present margin %.2f ms; present lock %s (offset %.2f ms, %llu moves, %llu restarts); companion %s",
          frame, ref, 1000.0 / ref, p ? "measured" : seed ? "the driver's figure, not measured yet" : "not known, 60 Hz assumed", tick_ns / 1e6, src, h[1], h[2], h[3], h[4], none, gone,
          atomic_exchange_explicit(&g_grid_timed, 0, memory_order_relaxed), atomic_exchange_explicit(&g_grid_presents, 0, memory_order_relaxed), atomic_exchange_explicit(&g_grid_late, 0, memory_order_relaxed),
-         VKA_ENV("DM_VK_PRESENT_GRID", 1) ? "" : " (DM_VK_PRESENT_GRID=0)", g_grid_aim, vs[0], vs[1], vs[2], vs[3], vsn ? (double)vsm / vsn / 1e6 : 0.0, comp);
+         VKA_ENV("DM_VK_PRESENT_GRID", 1) ? "" : " (DM_VK_PRESENT_GRID=0)", g_grid_aim, vs[0], vs[1], vs[2], vs[3], vsn ? (double)vsm / vsn / 1e6 : 0.0,
+         atomic_load_explicit(&g_ql_on, memory_order_relaxed) ? "on" : VKA_ENV("DM_VK_PRESENT_LOCK", 1) ? "waiting (no whole hold or no measured refresh)" : "off (DM_VK_PRESENT_LOCK=0)", g_ql.off / 1e6,
+         (unsigned long long)g_ql.shifts, (unsigned long long)g_ql.resyncs, comp);
 }
 // PEANUTS end
 int mtl_snap_on(void) { return 0; }
