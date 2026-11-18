@@ -658,12 +658,21 @@ static uint64_t g_pq_in, g_pq_read, g_pq_done, g_pq_fill;   // tickets: reserved
 static vkpanel g_panel; static vkgrid g_grid;
 static _Atomic uint64_t g_panel_ns, g_panel_seed;
 static _Atomic uint32_t g_grid_timed, g_grid_late, g_grid_presents;
+// The frames shown against the target they were given (timing_poll: actual present time less the desired time, plus the aim, in refreshes): a refresh or more early, on the
+// target, one refresh late, two or more late; and the system's present margin (how long before its latch the buffer was ready) summed, for the panel line
+static _Atomic uint32_t g_vs_t[4], g_vs_n; static _Atomic int64_t g_vs_margin; static int g_grid_aim = 50;
 static void pres_note(uint64_t n, double t) { if (!n) return; g_pres[n % PRING].n = n; g_pres[n % PRING].t = t; }
 static void timing_poll(void) {
     if (!V.display_timing || !g_swap || !vk.vkGetPastPresentationTimingGOOGLE) return;
     VkPastPresentationTimingGOOGLE pt[16]; uint32_t n = 16;
     if (vk.vkGetPastPresentationTimingGOOGLE(V.dev, g_swap, &n, pt) < 0) return;
     for (uint32_t i = 0; i < n; i++) pres_note(pt[i].presentID, pt[i].actualPresentTime / 1e9);
+    if (g_panel.period) for (uint32_t i = 0; i < n; i++) if (pt[i].desiredPresentTime && pt[i].actualPresentTime) {
+        int64_t r = (int64_t)g_panel.period, d = (int64_t)pt[i].actualPresentTime - (int64_t)pt[i].desiredPresentTime - r * g_grid_aim / 100;   // actual less the target
+        int b = d < -r / 2 ? 0 : d < r / 2 ? 1 : d < 3 * r / 2 ? 2 : 3;
+        atomic_fetch_add_explicit(&g_vs_t[b], 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_vs_n, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&g_vs_margin, (int64_t)pt[i].presentMargin, memory_order_relaxed);
+    }
     // PEANUTS: every actual present time (generated frames too) also feeds the estimate of the panel's refresh period and phase (vka_panel.h). When the estimate is
     // dropped (readings off the grid: the panel changed its mode on its own) the driver's refresh period is read again, as after a window frame rate change
     vkpanel_seed(&g_panel, g_refresh_ns);
@@ -870,7 +879,11 @@ static int present_one(const pq_item *it) {
         if (lim > 0 && per < 1000000000ull / (uint64_t)lim) per = 1000000000ull / (uint64_t)lim;
         // DM_VK_GRID_LEAD=<us> (live, default 14000; 0 = half a refresh, as before): how far ahead a frame's target must be when it is handed over (vka_panel.h vkgrid_next)
         grid = vkgrid_next(&g_grid, g_panel.last, g_panel.period, per, now_ns(), (uint64_t)VKA_ENV("DM_VK_GRID_LEAD", 14000) * 1000ull, &late);
-        if (grid) { want = grid - g_panel.period / 2; g_last_desired = 0; atomic_fetch_add_explicit(&g_grid_timed, 1, memory_order_relaxed); if (late) atomic_fetch_add_explicit(&g_grid_late, 1, memory_order_relaxed); }
+        // DM_VK_GRID_AIM=<percent> (live, default 50): the desired present time handed over is the target less that share of a refresh. The system shows a buffer at the
+        // first refresh it expects at or after that time; if its expected times sit off the measured actual ones, half a refresh can tip a frame to the refresh before or
+        // after (the panel line's "shown against the target" says which way)
+        if (grid) { int aim = VKA_ENV("DM_VK_GRID_AIM", 50); if (aim < 0) aim = 0; if (aim > 95) aim = 95;
+                    want = grid - g_panel.period * (uint64_t)aim / 100; g_grid_aim = aim; g_last_desired = 0; atomic_fetch_add_explicit(&g_grid_timed, 1, memory_order_relaxed); if (late) atomic_fetch_add_explicit(&g_grid_late, 1, memory_order_relaxed); }
     } else g_grid.last = 0;
     if (it->ticket) atomic_fetch_add_explicit(&g_grid_presents, 1, memory_order_relaxed);
     if (grid) { }   // PEANUTS: timed above
@@ -1051,13 +1064,15 @@ void vka_panel_line(unsigned long long frame, const double *iv_ms, unsigned n, u
     const char *src = !nominal_ns ? "no pacing" : !VKA_ENV("DM_VK_PACE_PANEL", 1) ? "fallback: DM_VK_PACE_PANEL=0" : !p ? "fallback: no measured refresh"
                     : panel_fit(nominal_ns, p) == nominal_ns && tick_ns == nominal_ns && nominal_ns % p ? "fallback: no whole number of refreshes" : "panel";
     int rs = &nxhost_peanuts_rt_state ? nxhost_peanuts_rt_state() : -1; char comp[64];
+    uint32_t vs[4]; for (int i = 0; i < 4; i++) vs[i] = atomic_exchange_explicit(&g_vs_t[i], 0, memory_order_relaxed);
+    uint32_t vsn = atomic_exchange_explicit(&g_vs_n, 0, memory_order_relaxed); int64_t vsm = atomic_exchange_explicit(&g_vs_margin, 0, memory_order_relaxed);
     if (rs == 1) snprintf(comp, sizeof comp, "loaded, its page asked for %u times", &peanuts_frame_polls ? peanuts_frame_polls() : 0);
     else snprintf(comp, sizeof comp, "%s", rs < 0 ? "not in this build" : rs == 0 ? "pending" : rs == 2 ? "none" : "refused");
     VLOG("panel up to frame %llu: refresh %.3f ms (%.2f Hz, %s); acquire pacer %.3f ms a frame (%s); on-screen for 1 / 2 / 3 / 4+ refreshes: %u / %u / %u / %u frames, no timing %u, discarded %u; "
-         "desired present times on the grid: %u of %u presents, %u started over late%s; companion %s",
+         "desired present times on the grid: %u of %u presents, %u started over late%s; shown against the target (aim %d %%): %u a refresh or more early, %u on it, %u one late, %u later, mean present margin %.2f ms; companion %s",
          frame, ref, 1000.0 / ref, p ? "measured" : seed ? "the driver's figure, not measured yet" : "not known, 60 Hz assumed", tick_ns / 1e6, src, h[1], h[2], h[3], h[4], none, gone,
          atomic_exchange_explicit(&g_grid_timed, 0, memory_order_relaxed), atomic_exchange_explicit(&g_grid_presents, 0, memory_order_relaxed), atomic_exchange_explicit(&g_grid_late, 0, memory_order_relaxed),
-         VKA_ENV("DM_VK_PRESENT_GRID", 1) ? "" : " (DM_VK_PRESENT_GRID=0)", comp);
+         VKA_ENV("DM_VK_PRESENT_GRID", 1) ? "" : " (DM_VK_PRESENT_GRID=0)", g_grid_aim, vs[0], vs[1], vs[2], vs[3], vsn ? (double)vsm / vsn / 1e6 : 0.0, comp);
 }
 // PEANUTS end
 int mtl_snap_on(void) { return 0; }
