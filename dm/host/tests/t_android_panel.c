@@ -105,7 +105,7 @@ int main(void) {
     { vkgrid g = {0}; uint64_t a = 7000000000ull, now = a + 3000000, prev = 0; int late, nlate = 0, bad = 0, early = 0;
       for (int i = 0; i < 2000; i++) {
           uint64_t anchor = a + (uint64_t)(i / 4) * 8 * THOR, seen = (uint64_t)((int64_t)anchor + jitter(30000));   // the newest reading, a few frames old
-          uint64_t tg = vkgrid_next(&g, seen, THOR, 33333333, now, &late);
+          uint64_t tg = vkgrid_next(&g, seen, THOR, 33333333, now, 0, &late);
           nlate += late; early += tg < now + THOR / 2;
           if (prev && vkpn_absdiff(tg - prev, 2 * THOR) > 70000) bad++;
           prev = tg; now += 2 * THOR;
@@ -115,7 +115,7 @@ int main(void) {
     { vkgrid g = {0}; uint64_t a = 9000000000ull, now = a + 2000000, prev = 0; int late, nlate = 0, bad = 0;
       for (int i = 0; i < 600; i++) {
           if (i == 300) now += THOR * 12 / 10;
-          uint64_t tg = vkgrid_next(&g, a, THOR, SIXTY, now, &late);
+          uint64_t tg = vkgrid_next(&g, a, THOR, SIXTY, now, 0, &late);
           nlate += late;
           if (i == 300) CHECK(late && tg == vkpanel_up(a, THOR, now + THOR / 2) && tg - prev >= 2 * THOR, "the late frame: %llu after the last", (unsigned long long)(tg - prev));
           else if (prev && tg - prev != THOR) bad++;
@@ -126,7 +126,7 @@ int main(void) {
     // a game slower than the panel (16.83 ms a frame on 16.714 ms): one frame in about 144 is held a refresh longer, the others one refresh
     { vkgrid g = {0}; uint64_t a = 1000000000ull, now = a + 1000000, prev = 0; int late, nlate = 0, one = 0, two = 0, other = 0;
       for (int i = 0; i < 3000; i++) {
-          uint64_t tg = vkgrid_next(&g, a, THOR, SIXTY, now, &late);
+          uint64_t tg = vkgrid_next(&g, a, THOR, SIXTY, now, 0, &late);
           nlate += late;
           if (prev) { uint64_t d = (tg - prev) / THOR; if (d == 1) one++; else if (d == 2) two++; else other++; }
           prev = tg; now += 16830000;
@@ -134,16 +134,25 @@ int main(void) {
       CHECK(!other && two >= 19 && two <= 22 && nlate == two, "a slower game: %d at one refresh, %d at two, %d other, %d late", one, two, other, nlate); }
     // a game on the host's 120 Hz tick held to 60 fps by the limiter (the caller passes the limit's period): two refreshes of a 119.66 Hz panel a frame
     { vkgrid g = {0}; uint64_t r = THOR / 2, a = 3000000000ull, now = a + 1000000, prev = 0; int late, bad = 0;
-      for (int i = 0; i < 300; i++) { uint64_t tg = vkgrid_next(&g, a, r, SIXTY, now + (uint64_t)(rnd() % 5000000), &late); if (prev && tg - prev != 2 * r) bad++; prev = tg; now += 2 * r; }
+      for (int i = 0; i < 300; i++) { uint64_t tg = vkgrid_next(&g, a, r, SIXTY, now + (uint64_t)(rnd() % 5000000), 0, &late); if (prev && tg - prev != 2 * r) bad++; prev = tg; now += 2 * r; }
       CHECK(bad <= 1, "60 fps on 120 Hz, frames ready up to 5 ms apart: %d not two refreshes apart (one start over at most, then there is room)", bad); }
     // no whole hold, or no anchor: no time, and the chain ends
     { vkgrid g = {0}; int late; uint64_t a = 1000000000ull;
-      CHECK(vkgrid_next(&g, a, THOR, SIXTY, a + 1000, &late) && g.last, "a start");
-      CHECK(vkgrid_next(&g, a, THOR, 22222222, a + 20000000, &late) == 0 && !g.last && !late, "45 fps on 60 Hz");
-      CHECK(vkgrid_next(&g, 0, THOR, SIXTY, a, &late) == 0, "no anchor");
+      CHECK(vkgrid_next(&g, a, THOR, SIXTY, a + 1000, 0, &late) && g.last, "a start");
+      CHECK(vkgrid_next(&g, a, THOR, 22222222, a + 20000000, 0, &late) == 0 && !g.last && !late, "45 fps on 60 Hz");
+      CHECK(vkgrid_next(&g, 0, THOR, SIXTY, a, 0, &late) == 0, "no anchor");
       // the clock far behind the chain (a stale chain after a long stop is over eight holds ahead of what a frame can have): starts again
-      uint64_t tg = vkgrid_next(&g, a, THOR, SIXTY, a + 1000, &late); g.last = tg + 100 * THOR;
-      CHECK(vkgrid_next(&g, a, THOR, SIXTY, a + THOR, &late) == vkpanel_up(a, THOR, a + THOR + THOR / 2) && late, "a chain too far ahead starts again"); }
+      uint64_t tg = vkgrid_next(&g, a, THOR, SIXTY, a + 1000, 0, &late); g.last = tg + 100 * THOR;
+      CHECK(vkgrid_next(&g, a, THOR, SIXTY, a + THOR, 0, &late) == vkpanel_up(a, THOR, a + THOR + THOR / 2) && late, "a chain too far ahead starts again"); }
+    // a lead: the AYN Thor at 117.8 Hz, 30 fps (four refreshes), frames handed over 6 ms before their targets, a 14 ms lead: the chain starts again once, later, and every
+    // frame after it keeps at least the lead, four refreshes apart
+    { enum { R = 8486000 }; vkgrid g = {0}; uint64_t a = 1000000000, now = a, prev = 0, lead = 14000000; int late = 0, restarts = 0, bad = 0, short_ = 0;
+      uint64_t tg = vkgrid_next(&g, a, R, 33333333, now, lead, &late);
+      CHECK(tg >= now + lead && (tg - a) % R == 0, "the first target at least the lead ahead, on the grid");
+      now = tg - 6000000;   // the producer six ms short of the lead from here on, at the panel's pace
+      for (int i = 0; i < 100; i++) { now += 4ull * R; tg = vkgrid_next(&g, a, R, 33333333, now, lead, &late); restarts += late;
+                                      if (prev && i > 1 && tg - prev != 4ull * R) bad++; if (tg < now + lead) short_++; prev = tg; }
+      CHECK(restarts == 1 && bad == 0 && short_ == 0, "lead: %d restarts, %d not four refreshes apart after it, %d under the lead", restarts, bad, short_); }
 
     printf(fails ? "t_android_panel: %d FAILED\n" : "t_android_panel: all passed\n", fails);
     return fails != 0;

@@ -95,13 +95,18 @@ static inline uint32_t vkpanel_hold(uint64_t period_ns, uint64_t r) {
 // The chain of desired present times: each game frame's target is the grid point one hold after the last target. A frame that comes too late for it (its target less
 // than half a refresh away, so the time handed to the system would be in the past) takes the first grid point it can have, and the chain goes on from there: the
 // lateness is paid once, not carried. The time to hand to vkQueuePresentKHR is the target minus half a refresh (the system shows a frame at the first refresh not
-// before its desired time). Returns the target, 0 when the period is not a whole number of refreshes (the chain ends)
+// before its desired time). Returns the target, 0 when the period is not a whole number of refreshes (the chain ends).
+// lead: how far ahead of now a target must be (ns; 0 or under half a refresh = half a refresh). The compositor takes a buffer for a refresh some time before it: on an
+// AYN Thor at 117.8 Hz (Turnip, 30 fps, every frame four refreshes) 3-25 % of the frames still showed three refreshes after one shown five, each a frame handed over with
+// its target under that time away, while the chain kept going on (its "started over late" count 0-1). A frame now under lead from its target starts the chain one hold
+// point later, paid once, and the frames after it keep that slack
 typedef struct { uint64_t last; } vkgrid;
-static inline uint64_t vkgrid_next(vkgrid *g, uint64_t anchor, uint64_t r, uint64_t period_ns, uint64_t now, int *late) {
+static inline uint64_t vkgrid_next(vkgrid *g, uint64_t anchor, uint64_t r, uint64_t period_ns, uint64_t now, uint64_t lead, int *late) {
     uint32_t hold = vkpanel_hold(period_ns, r);
     if (late) *late = 0;
     if (!hold || !anchor) { g->last = 0; return 0; }
-    uint64_t first = now + r / 2, t = g->last ? vkpanel_near(anchor, r, g->last + (uint64_t)hold * r) : 0;
+    if (lead < r / 2) lead = r / 2;
+    uint64_t first = now + lead, t = g->last ? vkpanel_near(anchor, r, g->last + (uint64_t)hold * r) : 0;
     // (a target more than eight holds ahead cannot come from frames in the swapchain's queue: the clock or the grid moved, start again)
     if (t < first || t > first + 8ull * hold * r) { if (late) *late = g->last != 0; t = vkpanel_up(anchor, r, first); }
     g->last = t;

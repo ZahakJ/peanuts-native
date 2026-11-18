@@ -348,6 +348,7 @@ as it was.
 host's frame step (`hle_nvn.c` `fstep_tick`, a weak `vka_panel_vsync`) counts its vsyncs in the panel's refreshes, so a game at 30 fps on an AYN Thor at 117.8 Hz
 (the driver says 120.00) stays exactly four refreshes a frame and runs 1.9 % slower than real time instead of putting one frame in seven or eight on three refreshes;
 before the first estimate a present-time reading may be 3 % of a refresh off the driver's figure per refresh (four-refresh frames were never measured).
+`DM_VK_GRID_LEAD` (default 14 ms, 2026-11-17): a frame's desired present time must be at least that far ahead when it is handed over (`vkgrid_next`'s lead), else the chain starts again later, once: with half a refresh, 3-25 % of the Thor's 30 fps frames still showed three refreshes after one of five.
 
 | File | Hunks | Change | Marker |
 |---|---|---|---|

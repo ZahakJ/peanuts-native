@@ -868,7 +868,8 @@ static int present_one(const pq_item *it) {
         int nxhost_fps_limit_get(void) __attribute__((weak));
         int lim = &nxhost_fps_limit_get ? nxhost_fps_limit_get() : 0, late = 0; uint64_t per = period;
         if (lim > 0 && per < 1000000000ull / (uint64_t)lim) per = 1000000000ull / (uint64_t)lim;
-        grid = vkgrid_next(&g_grid, g_panel.last, g_panel.period, per, now_ns(), &late);
+        // DM_VK_GRID_LEAD=<us> (live, default 14000; 0 = half a refresh, as before): how far ahead a frame's target must be when it is handed over (vka_panel.h vkgrid_next)
+        grid = vkgrid_next(&g_grid, g_panel.last, g_panel.period, per, now_ns(), (uint64_t)VKA_ENV("DM_VK_GRID_LEAD", 14000) * 1000ull, &late);
         if (grid) { want = grid - g_panel.period / 2; g_last_desired = 0; atomic_fetch_add_explicit(&g_grid_timed, 1, memory_order_relaxed); if (late) atomic_fetch_add_explicit(&g_grid_late, 1, memory_order_relaxed); }
     } else g_grid.last = 0;
     if (it->ticket) atomic_fetch_add_explicit(&g_grid_presents, 1, memory_order_relaxed);
