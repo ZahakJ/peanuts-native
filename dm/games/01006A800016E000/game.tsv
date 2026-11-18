@@ -25,6 +25,8 @@ shader_versions	v2031616
 # load order as on Horizon: main, subsdk*, sdk
 modules	main subsdk0 sdk
 romfs_marker	data.arc
+# the 98 fighter, item and common NROs in data.arc (nro_collect.py): an Android pack without them is out of date (PackCheck.nrosCurrent)
+nro_modules	98
 zip_store	.arc:.metallib
 
 # ---- Memory ----

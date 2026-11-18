@@ -92,6 +92,8 @@ final class PackCheck {
         }
         File gt = new File(p.dir, "game.tsv");   // the pack's copy: an earlier key may have been made with it (RewriteKey)
         id.append('|').append(gt.length()).append(':').append(gt.lastModified());
+        File nt = new File(p.dir, "nro.tsv");   // PEANUTS(upstream-candidate): the NROs (nrosCurrent), rewritten after the modules (pack_android.py finish_nros writes it last)
+        id.append('|').append(nt.length()).append(':').append(nt.lastModified());
         synchronized (codeCache) {
             if (codeCache.containsKey(id.toString())) return codeCache.get(id.toString());
         }
@@ -156,8 +158,36 @@ final class PackCheck {
                 return null;
             }
         }
+        try { return nrosCurrent(t, BuildConfig.NX_REWRITER.split(" "), gd, p.dir, packGt); } catch (IOException e) { return null; }   // PEANUTS(upstream-candidate)
+    }
+
+    // PEANUTS(upstream-candidate) begin: a profile with an nro_modules row (the game loads NRO modules with nn::ro: Super Smash Bros. Ultimate's fighters) needs them in the
+    // pack: nro.tsv (scripts/pack_android.py finish_nros) and each row's code, key and collected source (<pack>/.nro-src/<name>.nro, which the key hashes as <name>.nro).
+    // A pack from before the packer collected NROs has none: false, so Prepare redoes its code (the modules' keys still fit there: only the NROs are made)
+    static boolean nrosCurrent(Map<String, byte[]> t, String[] rewriter, String gd, File dir, byte[] packGt) throws IOException {
+        if (!hasRow(t.get(gd + "game.tsv"), "nro_modules")) return true;
+        File tsv = new File(dir, "nro.tsv");
+        if (!tsv.isFile()) return false;
+        for (String row : new String(Files.readAllBytes(tsv.toPath()), StandardCharsets.UTF_8).split("\n")) {
+            if (row.isEmpty() || row.startsWith("#") || row.startsWith("refused\t")) continue;
+            String m = row.split("\t", 2)[0];
+            File kf = new File(dir, m + ".android.key"), src = new File(new File(dir, ".nro-src"), m + ".nro");
+            if (!kf.isFile() || !src.isFile() || !new File(dir, m + ".patched.bin").isFile()) return false;
+            String have = new String(Files.readAllBytes(kf.toPath()), StandardCharsets.UTF_8).trim();
+            List<String> ok = RewriteKey.keys(t, rewriter, gd, m + ".nro", h -> {
+                try (InputStream in = new java.io.FileInputStream(src)) { byte[] buf = new byte[1 << 16]; int k; while ((k = in.read(buf)) > 0) h.update(buf, 0, k); }
+            }, packGt);
+            if (!ok.contains(have)) return false;
+        }
         return true;
     }
+
+    static boolean hasRow(byte[] gameTsv, String key) {   // a game.tsv row of that key (its first cell, stripped)
+        if (gameTsv == null) return false;
+        for (String row : new String(gameTsv, StandardCharsets.UTF_8).split("\n")) if (row.split("\t", 2)[0].trim().equals(key)) return true;
+        return false;
+    }
+    // PEANUTS end
 
     /** The modules game.tsv's variant row of that name rewrites (pack_android.py variants: its second cell, main when empty) */
     static List<String> variantModules(byte[] gameTsv, String name) {
