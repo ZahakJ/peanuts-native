@@ -1281,16 +1281,18 @@ NVN(nvnCommandBufferAddControlMemory, void, NVNcommandBuffer *c, void *m, size_t
     CB(c)->ctl_size = n;   // The host's recordings contain no control-memory entries; the entire last block remains free.
 }
 // Get space for one record and keep `keep` bytes after it (OP_RESERVE, 0 for the END); if not enough, call back into the game per the NVN convention to add command memory
-// PEANUTS(upstream-candidate): host_only = bytes of the record that real NVN does not write (the texture snapshots of REC_SNAP). When the record would fit in the game's
-// memory without them, the game ran out only because of the host: the game is not called back (it sized this memory for the real commands) and a host segment takes
-// the record. Super Smash Bros. Ultimate records a CopyBufferToTexture into a command buffer on its stack with 0xc0 bytes of memory, whose callback calls a null handler
-// (pc=0 from main+0x31c14 at the fighter select). DM_NVN_SNAP_NOCB=0: call the game back as before
+// PEANUTS(upstream-candidate) begin: a record whose texture snapshots (REC_SNAP, bytes real NVN does not write) would make it outgrow the game's command memory, when
+// it fits without them, is written without them: its texture is read from the object at submit, as before snapshots (tex_snap's path for an invalid object). Super
+// Smash Bros. Ultimate records a CopyBufferToTexture into a command buffer on its stack with 0xc0 bytes of memory, whose callback calls a null handler (pc=0 from
+// main+0x31c14 at the fighter select); lending a host segment there instead (plus20) left that buffer reporting the segment's 256 KB in GetCommandMemoryFree / Size,
+// and the game's texture loader then read through a null pointer (main+0x385201c). DM_NVN_SNAP_NOCB=0: the snapshots are always written (the game is called back)
 static int snap_nocb(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_SNAP_NOCB"); v = !e || atoi(e) != 0; } return v; }
+static __thread int g_nosnap;   // the record just allocated has no room for its snapshots (tex_snap keeps the object pointer)
 static uint8_t *cmd_alloc_keep_x(cmd_t *o, uint32_t size, uint32_t keep, uint32_t host_only) {
-    size = (size + 7) & ~7u;
+    size = (size + 7) & ~7u; g_nosnap = 0;
     if (host_only && o->cur && o->cur + size + keep > o->end && o->cur + (size - host_only) + keep <= o->end && snap_nocb()) {
-        static unsigned n; if (!n++ || n % 1024 == 0) LOG("[nvn] command memory: a record outgrew the game's memory only by its host snapshot (%u of %u bytes): a host segment instead of the game's callback (%u times; DM_NVN_SNAP_NOCB=0 calls it)", host_only, size, n);
-        size_t sz = hostseg_size(o, 0, size + keep); cmd_new_segment(o, hostseg_take(o, sz), sz);
+        static unsigned n; if (!n++ || n % 1024 == 0) LOG("[nvn] command memory: a record fits the game's memory only without its texture snapshot (%u of %u bytes): written without it, the texture read at submit (%u times; DM_NVN_SNAP_NOCB=0 keeps it)", host_only, size, n);
+        size -= host_only; g_nosnap = 1;
     }
     for (int tries = 0; !o->cur || o->cur + size + keep > o->end; tries++) {
         // The game's callback cannot supply enough (newer-SDK games hand out small chunks sized for real-device commands, or disable the callback and manage memory themselves): continue recording in a host segment instead of aborting
@@ -1309,7 +1311,7 @@ static uint8_t *cmd_alloc_keep_x(cmd_t *o, uint32_t size, uint32_t keep, uint32_
     return p;
 }
 static uint8_t *cmd_alloc_keep(cmd_t *o, uint32_t size, uint32_t keep) { return cmd_alloc_keep_x(o, size, keep, 0); }
-static uint8_t *cmd_alloc(cmd_t *o, uint32_t size) { return cmd_alloc_keep(o, size, OP_RESERVE); }
+static uint8_t *cmd_alloc(cmd_t *o, uint32_t size) { return cmd_alloc_keep(o, size, OP_RESERVE); }   // PEANUTS end (cmd_alloc_keep_x)
 // A recording starts with its first command, as in NVN: no BEGIN record, so an empty recording takes only its END. Games size command memory by GetCommandMemoryUsed
 // (nvn_obj.h draw_rec): Breath of the Wild sums one scratch recording per mesh and per shape and render pass into each model's prerecorded commands, and with an
 // 8-byte BEGIN on each of several hundred recordings a model came out a 4 KB page over its resource size table entry
@@ -1362,7 +1364,9 @@ NVN(nvnCommandBufferUpdateUniformBuffer, void, NVNcommandBuffer *c, NVNbufferAdd
 // ---------- Render commands: parameters are recorded into command memory in the payload format of nvn_obj.h; for replay see nvn_mtl.m ----------
 static void *rec_x(NVNcommandBuffer *c, uint32_t op, size_t payload, uint32_t host_only) {   // PEANUTS(upstream-candidate): host_only (cmd_alloc_keep_x)
     uint32_t sz = (uint32_t)((8 + payload + 7) & ~(size_t)7);
-    uint8_t *p = cmd_alloc_keep_x(CB(c), sz, OP_RESERVE, host_only); put_hdr(p, op, sz);
+    uint8_t *p = cmd_alloc_keep_x(CB(c), sz, OP_RESERVE, host_only);
+    if (g_nosnap) sz -= host_only;   // written without its snapshots (host_only is a multiple of 8: whole tex_t)
+    put_hdr(p, op, sz);
     memset(p + 8, 0, sz - 8);
     return p + 8;
 }
@@ -1390,6 +1394,7 @@ static void copy_view(view_t *dst, uint8_t *has, const NVNtextureView *v) { *has
 #define REC_SNAP(c, OP, T, K) ((T *)rec_x((c), (OP), SNAP_OFF(T) + (size_t)(K) * sizeof(tex_t), (uint32_t)((K) * sizeof(tex_t))))   // PEANUTS(upstream-candidate): the snapshots are host-only bytes
 static const tex_t *tex_snap(void *rec_, size_t off, int k, const NVNtexture *t, uint64_t ra) {
     if (!t) return NULL;
+    if (g_nosnap) return (const tex_t *)t;   // PEANUTS(upstream-candidate): no room for the snapshot (cmd_alloc_keep_x): read at submit
     tex_t *s = (tex_t *)((uint8_t *)rec_ + off) + k;
     memcpy(s, t, sizeof *s);
     // The object is invalid at record time (Unity finalizes and re-initializes the same render target object between recording and submitting): keep the object pointer as before and read it at submit, when it is usually valid again; replay still checks the magic
