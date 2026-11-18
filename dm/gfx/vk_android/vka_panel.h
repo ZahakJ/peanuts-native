@@ -117,15 +117,19 @@ static inline uint64_t vkgrid_next(vkgrid *g, uint64_t anchor, uint64_t r, uint6
 // frame is shown at is when vkQueuePresentKHR hands it over. The present thread then sleeps until the frame's release time: one hold after the last, snapped to the grid
 // of the measured actual present times (the anchor; the period's small error does not add up from frame to frame), plus an offset into the refresh. The system takes a
 // buffer for a refresh up to some deadline before it, unknown here; a release that sits at that deadline is shown at one refresh or the next as the thread's wake-up
-// jitters (3 and 5 refreshes). That shows as a spread of over half a refresh in the time from release to display over a window of frames; the offset then moves half a
-// refresh and the window starts again. A frame that comes later than half a refresh after its release time is released at once and the chain starts again from it
-enum { VKQL_WIN = 16 };
+// jitters (3 and 5 refreshes). That shows as a spread of over half a refresh in the time from release to display over a window of frames. The offset then tries the
+// other half of the refresh for a window; with both tried, it keeps the one whose window had the smaller spread and stays there for VKQL_FREEZE windows. Before (plus17)
+// it moved at every window with a spread, and on the Thor the spread never fell under half a refresh at either offset: it moved every 16 frames (21 → 130 moves), each
+// move itself a frame on three or five refreshes. A frame that comes later than half a refresh after its release time is released at once and the chain starts again
+enum { VKQL_WIN = 16, VKQL_WMAX = 64, VKQL_FREEZE = 64 };
 typedef struct {
     uint64_t due, off;          // the last release time; its offset after the grid point (0 = not set yet: half a refresh)
     uint32_t hold;              // refreshes between releases
     uint64_t since;             // releases before this time are left out of the window (the offset moved after them)
-    int64_t lmin, lmax; int nl; // the window: shortest and longest release-to-display time, frames in it
-    uint64_t shifts, resyncs;   // statistics
+    int64_t l[VKQL_WMAX]; int nl;   // the window's release-to-display times
+    int64_t spread_a;           // the spread of the window before a trial move (at the offset before it)
+    int trying, frozen;         // 1: the window running is the trial at the other offset; windows left before the offset may move again
+    uint64_t shifts, resyncs, hist[4];   // statistics: moves, chain restarts, release-to-display times against the window's shortest: same refresh, 1, 2, 3+ later
 } vkqlock;
 static inline uint64_t vkql_release(vkqlock *q, uint64_t anchor, uint64_t r, uint32_t hold, uint64_t now) {
     if (!r || !hold || !anchor) { q->due = 0; return now; }
@@ -138,14 +142,24 @@ static inline uint64_t vkql_release(vkqlock *q, uint64_t anchor, uint64_t r, uin
     q->due = t; q->hold = hold;
     return t > now ? t : now;
 }
-// A frame released at `released` was shown at `actual`
-static inline void vkql_seen(vkqlock *q, uint64_t released, uint64_t actual, uint64_t r) {
+// A frame released at `released` was shown at `actual`. win: frames a window (1..VKQL_WMAX; 0 = VKQL_WIN); move 0: the offset never moves
+static inline void vkql_seen(vkqlock *q, uint64_t released, uint64_t actual, uint64_t r, int win, int move) {
     if (!r || !released || actual <= released || released < q->since) return;
-    int64_t l = (int64_t)(actual - released);
-    if (!q->nl || l < q->lmin) q->lmin = l;
-    if (!q->nl || l > q->lmax) q->lmax = l;
-    if (++q->nl < VKQL_WIN) return;
-    if (q->lmax - q->lmin > (int64_t)r / 2) { q->off = (q->off + r / 2) % r; if (!q->off) q->off = 1; q->shifts++; q->since = q->due + 1; }
-    q->nl = 0;
+    if (win <= 0) win = VKQL_WIN; if (win > VKQL_WMAX) win = VKQL_WMAX;
+    q->l[q->nl++] = (int64_t)(actual - released);
+    if (q->nl < win) return;
+    int64_t lmin = q->l[0], lmax = q->l[0];
+    for (int i = 1; i < q->nl; i++) { if (q->l[i] < lmin) lmin = q->l[i]; if (q->l[i] > lmax) lmax = q->l[i]; }
+    for (int i = 0; i < q->nl; i++) { int64_t k = (q->l[i] - lmin + (int64_t)r / 2) / (int64_t)r; q->hist[k > 3 ? 3 : k]++; }
+    int64_t spread = lmax - lmin; q->nl = 0;
+    if (!move) return;
+    uint64_t other = (q->off + r / 2) % r; if (!other) other = 1;
+    if (q->trying) {   // the trial window at the other offset: keep the better one, then stay
+        q->trying = 0; q->frozen = VKQL_FREEZE;
+        if (spread > q->spread_a) { q->off = other; q->shifts++; q->since = q->due + 1; }   // (back to where it was)
+        return;
+    }
+    if (q->frozen > 0) { q->frozen--; return; }
+    if (spread > (int64_t)r / 2) { q->spread_a = spread; q->off = other; q->shifts++; q->since = q->due + 1; q->trying = 1; }
 }
 #endif

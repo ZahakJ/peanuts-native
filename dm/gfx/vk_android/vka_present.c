@@ -669,7 +669,7 @@ static void timing_poll(void) {
     VkPastPresentationTimingGOOGLE pt[16]; uint32_t n = 16;
     if (vk.vkGetPastPresentationTimingGOOGLE(V.dev, g_swap, &n, pt) < 0) return;
     for (uint32_t i = 0; i < n; i++) pres_note(pt[i].presentID, pt[i].actualPresentTime / 1e9);
-    for (uint32_t i = 0; i < n; i++) { uint64_t id = pt[i].presentID; if (id && g_qrel[id % PRING].n == id) vkql_seen(&g_ql, g_qrel[id % PRING].t, pt[i].actualPresentTime, g_panel.period); }
+    for (uint32_t i = 0; i < n; i++) { uint64_t id = pt[i].presentID; if (id && g_qrel[id % PRING].n == id) vkql_seen(&g_ql, g_qrel[id % PRING].t, pt[i].actualPresentTime, g_panel.period, VKA_ENV("DM_VK_PRESENT_LOCK_WIN", 16), VKA_ENV("DM_VK_PRESENT_LOCK_MOVE", 1)); }
     if (g_panel.period) for (uint32_t i = 0; i < n; i++) if (pt[i].desiredPresentTime && pt[i].actualPresentTime) {
         int64_t r = (int64_t)g_panel.period, d = (int64_t)pt[i].actualPresentTime - (int64_t)pt[i].desiredPresentTime - r * g_grid_aim / 100;   // actual less the target
         int b = d < -r / 2 ? 0 : d < r / 2 ? 1 : d < 3 * r / 2 ? 2 : 3;
@@ -1085,12 +1085,13 @@ void vka_panel_line(unsigned long long frame, const double *iv_ms, unsigned n, u
     if (rs == 1) snprintf(comp, sizeof comp, "loaded, its page asked for %u times", &peanuts_frame_polls ? peanuts_frame_polls() : 0);
     else snprintf(comp, sizeof comp, "%s", rs < 0 ? "not in this build" : rs == 0 ? "pending" : rs == 2 ? "none" : "refused");
     VLOG("panel up to frame %llu: refresh %.3f ms (%.2f Hz, %s); acquire pacer %.3f ms a frame (%s); on-screen for 1 / 2 / 3 / 4+ refreshes: %u / %u / %u / %u frames, no timing %u, discarded %u; "
-         "desired present times on the grid: %u of %u presents, %u started over late%s; shown against the target (aim %d %%): %u a refresh or more early, %u on it, %u one late, %u later, mean present margin %.2f ms; present lock %s (offset %.2f ms, %llu moves, %llu restarts); companion %s",
+         "desired present times on the grid: %u of %u presents, %u started over late%s; shown against the target (aim %d %%): %u a refresh or more early, %u on it, %u one late, %u later, mean present margin %.2f ms; present lock %s (offset %.2f ms, %llu moves, %llu restarts; release to shown against each window's shortest: %llu the same refresh, %llu one later, %llu two, %llu three or more); companion %s",
          frame, ref, 1000.0 / ref, p ? "measured" : seed ? "the driver's figure, not measured yet" : "not known, 60 Hz assumed", tick_ns / 1e6, src, h[1], h[2], h[3], h[4], none, gone,
          atomic_exchange_explicit(&g_grid_timed, 0, memory_order_relaxed), atomic_exchange_explicit(&g_grid_presents, 0, memory_order_relaxed), atomic_exchange_explicit(&g_grid_late, 0, memory_order_relaxed),
          VKA_ENV("DM_VK_PRESENT_GRID", 1) ? "" : " (DM_VK_PRESENT_GRID=0)", g_grid_aim, vs[0], vs[1], vs[2], vs[3], vsn ? (double)vsm / vsn / 1e6 : 0.0,
          atomic_load_explicit(&g_ql_on, memory_order_relaxed) ? "on" : VKA_ENV("DM_VK_PRESENT_LOCK", 1) ? "waiting (no whole hold or no measured refresh)" : "off (DM_VK_PRESENT_LOCK=0)", g_ql.off / 1e6,
-         (unsigned long long)g_ql.shifts, (unsigned long long)g_ql.resyncs, comp);
+         (unsigned long long)g_ql.shifts, (unsigned long long)g_ql.resyncs, (unsigned long long)g_ql.hist[0], (unsigned long long)g_ql.hist[1], (unsigned long long)g_ql.hist[2], (unsigned long long)g_ql.hist[3], comp);
+    memset(g_ql.hist, 0, sizeof g_ql.hist);   // (per line; the present thread's counters, read here at a moment they may be bumped: a count may be off by one)
 }
 // PEANUTS end
 int mtl_snap_on(void) { return 0; }
