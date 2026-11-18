@@ -784,3 +784,23 @@ the Mac's split of the same game found them.
 Run: `build.sh <work dir> python`, then on the AYN Thor with `dm_pack_cli`, `shader_split.unsized()` on linked and independent-block LZ4 frames: both
 open; with `lz4/frame` moved away, the same `[RED]` line as the failed Prepare. Not run: a whole Prepare of the game on the phone (it needs the full
 stage, `build.sh … tools`, and an APK built with it). No shader-chain file is changed. Upstream candidate: yes (upstream's `build.sh` has the same gap).
+
+### Round 14, NROs in an Android pack (2026-11-18)
+
+Super Smash Bros. Ultimate in Peanuts Native+ jumped to pc=0 at the fighter select (`lr=main+0x31c14`) after six failed `ro::LoadModule` calls: the
+Android packer never collected the NROs a game loads at run time, so the pack had no `nro.tsv`. The add-on contents were not the cause (the DLC fighters'
+NROs are among the update's 98 in `data.arc`). Upstream has the same gap: its `pack_android.py` rewrites only the profile's modules.
+
+| File | Hunks | Change | Marker |
+|---|---|---|---|
+| `scripts/pack_android.py` | 5 | `collect_nros` / `finish_nros` / `nro_rows` (the NROs collected by `nro_collect.py` into `<pack>/.nro-src/`, rewritten with the modules, `nro.tsv` written last), `nso_text_size` reads an NRO's text size, the `--keep-code` check, `import romfs` | `# PEANUTS(upstream-candidate) begin`/`end`, `# PEANUTS(upstream-candidate)` |
+| `dm/tools/nro_collect.py` | 5 | `--also <RomFS>` (add-on contents), `--serial` (no fork on the phone) | `PEANUTS(upstream-candidate)` |
+| `dm/host/loader.c` | 1 | `module_mmap` maps an NRO outside the module arena (it had no room for one) | `PEANUTS(upstream-candidate)` |
+| `dm/host/hle_ro.c` | 3 | a count of LoadModule calls that found no NRO; the `RegisterModuleInfo` line when the pack has none | `PEANUTS(upstream-candidate)` |
+| `dm/host/crash.c` | 1 | `CRASH cause:` for a jump to pc=0 after such calls | `PEANUTS(upstream-candidate)` |
+| `android/app/src/main/java/dev/nxnative/android/PackCheck.java` | 3 | `nrosCurrent`: a profile with an `nro_modules` row needs `nro.tsv` and each row's code, key and source; `nro.tsv` in the code check's cache identity | `PEANUTS(upstream-candidate)` |
+| `dm/games/01006A800016E000/game.tsv`, `dm/games/README.md` | 1 each | the `nro_modules` row and its documentation | profile data, docs |
+| `dm/tools/tests/test_pack_android_nro.py` (new) | whole file | collection from the game's and a DLC's RomFS in process, its reuse, a dropped NRR, a refused-only manifest, a missing hash | new file |
+
+Run: the Python tests (`test_pack_android_nro`, `test_pack_android*`, `test_nro_pack`, `test_android_rewritekey`). Not run: a Prepare of Smash on the phone
+with the fix, or the host's NRO path on Android (the host's `t_nro` test is macOS-only). Upstream candidate: yes.
