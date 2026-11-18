@@ -34,6 +34,7 @@ import pack_dump
 import game
 sys.path.insert(0, str(REPO / 'dm/gfx/tools'))
 import dmsh_chain
+import romfs as rfs   # PEANUTS(upstream-candidate): RomFS paths in a NUP file (collect_nros), as pack_dump imports it
 
 REWRITER = ('patch_nso.py', 'nso.py', 'nso_code.py', 'nso_asm.py', 'nso_match.py', 'sdk_patches.py', 'ue_cvar.py', 'ue_malloc.py', 'fps_target.py', 'ue_region.py', 'loader_census.py')
 FORMAT = 1   # pack.tsv format; the launcher refuses another
@@ -207,8 +208,9 @@ def upgrade_keys(srcs, out, g, xmod=None):   # PEANUTS: xmod, as rewrite's
             print(f'  {m}: key brought to the current formula (same rewrite)')
 
 
-def nso_text_size(path):   # the module's code segment, decompressed (NSO header +0x18): what the rewriter's time follows
-    with open(path, 'rb') as f: b = f.read(0x20)
+def nso_text_size(path):   # the module's code segment, decompressed (NSO header +0x18; an NRO's at +0x24): what the rewriter's time follows
+    with open(path, 'rb') as f: b = f.read(0x28)
+    if b[0x10:0x14] == b'NRO0': return int.from_bytes(b[0x24:0x28], 'little')   # PEANUTS(upstream-candidate): NROs (collect_nros)
     return int.from_bytes(b[0x18:0x1C], 'little') if b[:4] == b'NSO0' else 0
 
 
@@ -486,6 +488,62 @@ def write_orig(src, out, m):   # PEANUTS
         buf += text[off:off + n]
     tmp = out / f'{m}.orig.bin.tmp'; tmp.write_bytes(buf); os.replace(tmp, out / f'{m}.orig.bin')
     return len(buf)
+
+
+# PEANUTS(upstream-candidate) begin: the NRO modules a game loads at run time with nn::ro (Super Smash Bros. Ultimate: the fighters' code, 98 NROs in data.arc). Packs made
+# before had none, and the host's LoadModule failed on the first (common, at boot); the game went on and called a fighter's code through an unbound import at the fighter select
+NRO_TOOLS = ('dm/tools/nro_collect.py', 'dm/tools/nso_syms.py', 'dm/gfx/tools/smash_arc.py', 'dm/tools/romfs.py')
+NRO_SRC = '.nro-src'   # the collected NROs, kept in the pack: a module's key hashes its source, so a later run can keep its rewrite without collecting again
+
+
+def nro_rows(tsv):   # nro.tsv's module rows (not the refused online SDKs): [name]
+    return [l.split('\t')[0] for l in tsv.read_text().splitlines() if l and not l.startswith('#') and not l.startswith('refused\t')] if tsv.is_file() else []
+
+
+def collect_nros(romfs, dlc, out, in_process=False):
+    """The NROs the game registers in NRR files (RomFS *.nrr, the add-on contents' too) collected by dm/tools/nro_collect.py into out/.nro-src/ (nro<i>.nro and nro.tsv;
+    as the NSP script's collect_nros) → {module name: its NRO file}; {} for a game without NRRs (an earlier collection is removed). Reused while the NRRs and the collection
+    tools are the same (the NRRs list every hash the game may load, so new files would come with new NRRs). The pack's nro.tsv is written after the rewrite (finish_nros)"""
+    roots = [romfs] + [p for _, p in sorted(dlc.items())]
+    nrrs = sorted((p for r in roots for p in rfs.Path(str(r)).rglob('*.nrr') if p.is_file()), key=str)
+    src = out / NRO_SRC; kf = src / 'collect.key'
+    if not nrrs:
+        shutil.rmtree(src, ignore_errors=True)
+        for m in nro_rows(out / 'nro.tsv'): (out / f'{m}.android.key').unlink(missing_ok=True)
+        (out / 'nro.tsv').unlink(missing_ok=True)
+        return {}
+    h = hashlib.sha256()
+    for f in NRO_TOOLS: part(h, f, (REPO / f).read_bytes())
+    for p in nrrs: part(h, p.name, p.read_bytes())
+    key = h.hexdigest()
+    if not ((src / 'nro.tsv').is_file() and kf.is_file() and kf.read_text().strip() == key):
+        tmp = out / (NRO_SRC + '.partial'); shutil.rmtree(tmp, ignore_errors=True)
+        (out / 'nro.tsv').unlink(missing_ok=True)   # the pack lists no NROs until this collection's are rewritten (finish_nros): never old rows over new code
+        stage(f'finding the NROs {len(nrrs)} NRR files register')
+        args = [str(romfs), str(tmp), *[a for r in roots[1:] for a in ('--also', str(r))]]
+        log = out / 'nro_collect.log'
+        if in_process: rc = run_in_process(REPO / 'dm/tools/nro_collect.py', args + ['--serial'], {}, log)
+        else:
+            with open(log, 'w') as f: rc = subprocess.call([sys.executable, str(REPO / 'dm/tools/nro_collect.py'), *args], env=child_env(), stdout=f, stderr=subprocess.STDOUT)
+        tail = log.read_text(errors='replace').splitlines()[-20:]
+        if rc and not (tmp / 'nro.tsv').is_file(): raise Error(f'nro_collect.py exit code {rc} (the NROs {len(nrrs)} NRR files register):\n' + '\n'.join(tail))
+        # some registered hash was found nowhere (nro_collect.py lists the others and exits 1): packed without it, as a pack without NROs ran before; the host's
+        # LoadModule fails for that one and says so (hle_ro.c)
+        if rc: print(f'[RED] NROs: {next((l for l in reversed(tail) if "not found" in l), "some registered NROs were not found")}; the others are packed', flush=True)
+        shutil.rmtree(src, ignore_errors=True); os.replace(tmp, src); write_lf(kf, key + '\n')
+    nros = {m: src / f'{m}.nro' for m in nro_rows(src / 'nro.tsv')}
+    print(f'  NROs: {len(nros)} registered modules the game loads at run time ({len(nrrs)} NRR files)', flush=True)
+    return nros
+
+
+def finish_nros(out, nros):
+    """The pack's nro.tsv (the host maps each row's <name>.patched.bin: loader.c "NRO modules"; a refused row is an online SDK it never loads), written once every NRO
+    is rewritten, with its key; NROs of an earlier collection that are not rows now are removed"""
+    have = {f.name.split('.')[0] for f in out.glob('nro*.patched.bin') if f.name.split('.')[0][3:].isdigit()} | set(nro_rows(out / 'nro.tsv'))
+    tmp = out / 'nro.tsv.partial'; shutil.copyfile(out / NRO_SRC / 'nro.tsv', tmp); os.replace(tmp, out / 'nro.tsv')
+    for m in have - set(nros):
+        for f in out.glob(f'{m}.*'): f.unlink()
+# PEANUTS end
 
 
 def rewrite(py, srcs, out, jobs, g, in_process=False, xmod=None):
@@ -979,14 +1037,20 @@ def main():
             gaps = [f'{m} ({" and ".join(f for f in (f"{m}.patched.bin", f"{m}.android.key") if not (out / f).is_file())} missing)'
                     for m in mods if not (out / f'{m}.patched.bin').is_file() or not (out / f'{m}.android.key').is_file()]
             if gaps: raise Error(f'--keep-code: the rewrite step has not finished for {", ".join(gaps)} in {out}: run the rewrite step again')
+            # PEANUTS(upstream-candidate): the NROs the pack lists (nro.tsv, written once all were rewritten), each with its code and key
+            nros = {m: out / NRO_SRC / f'{m}.nro' for m in nro_rows(out / 'nro.tsv')}
+            if gaps := [m for m in nros if not (out / f'{m}.patched.bin').is_file() or not (out / f'{m}.android.key').is_file() or not nros[m].is_file()]:
+                raise Error(f'--keep-code: the rewrite step has not finished for the NROs {" ".join(gaps[:4])}{" …" if len(gaps) > 4 else ""} in {out}: run the rewrite step again')
             print('  modules kept as they are (--keep-code)')
         else:
             try:
-                rewrite(sys.executable, srcs, out, max(1, a.j), g, a.in_process, xmod_files)   # PEANUTS: xmod_files
+                nros = collect_nros(romfs, dlc, out, a.in_process)   # PEANUTS(upstream-candidate): the NROs the game loads at run time, rewritten with the modules
+                rewrite(sys.executable, srcs | nros, out, max(1, a.j), g, a.in_process, xmod_files)   # PEANUTS: xmod_files
+                if (out / NRO_SRC / 'nro.tsv').is_file(): finish_nros(out, nros)   # PEANUTS(upstream-candidate): also a manifest of refused online SDKs only (Hades II), which the host's registration refuses
                 rewrite_variants(sys.executable, srcs, out, g, a.in_process)   # game.tsv variant rows (a native 4:3 mod) into <pack>/<variant>/
             finally: shutil.rmtree(out / '.nup-src', ignore_errors=True)   # the module copies a NUP game's rewrite read (rewriter_src)
         if a.code_only: print(f'done: the modules in {out} (--code-only: pack.tsv and the shaders unchanged)'); return
-        if a.keep_code: upgrade_keys(srcs, out, g, xmod_files)   # PEANUTS: xmod_files. Before the copy below replaces the game.tsv an earlier key was made with (a rewrite run did it in rewrite)
+        if a.keep_code: upgrade_keys(srcs | nros, out, g, xmod_files)   # PEANUTS: xmod_files, nros. Before the copy below replaces the game.tsv an earlier key was made with (a rewrite run did it in rewrite)
         shutil.copyfile(g.dir / 'game.tsv', out / 'game.tsv')
         shaders = None if a.no_shaders else pack_shaders(a, g, folder.parent / f'{app:016X}-work', out, vdir, (romfs, exe))
         scenes = scene_overlays(g, romfs, out)
