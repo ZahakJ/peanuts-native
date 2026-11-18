@@ -43,7 +43,11 @@ static inline int vkpanel_sample(vkpanel *p, uint64_t t) {
     if (t <= p->last) return 0;   // the same refresh again, or a report out of order
     uint64_t ref = p->period ? p->period : p->seed, d = t - p->last, k = (d + ref / 2) / ref;
     if (k > VKPN_GAP) { p->last = p->t0 = t; p->n = 0; p->bad = 0; return 0; }   // a pause (a load, the app in the background): the period stays, the block starts again
-    if (k < 1 || vkpn_absdiff(d, k * ref) > ref / 16) {   // off the grid: one such reading is left out; several in a row are a new grid
+    // Until the first estimate the driver's figure stands in for the period, and it can be some percent off the panel: an AYN Thor's driver says 120.00 Hz for a panel
+    // at 117.76-117.86 Hz, so a frame held four refreshes (30 fps) came 0.64 ms from four of the driver's refreshes, over a sixteenth of one: every reading was off the
+    // grid and the period was never measured (panel line "not measured yet" at frame 2,400). Before the estimate a reading may be 3 % of a refresh off per refresh in it
+    uint64_t tol = ref / 16 + (p->period ? 0 : k * ref * 3 / 100);
+    if (k < 1 || vkpn_absdiff(d, k * ref) > tol) {   // off the grid: one such reading is left out; several in a row are a new grid
         if (++p->bad < VKPN_BAD) return 0;
         int had = p->period != 0; vkpanel_reset(p, t); p->resets += (uint32_t)had; return 1;
     }
@@ -64,6 +68,13 @@ static inline uint64_t vkpanel_fit(uint64_t period_ns, uint64_t panel_ns) {
     if (!panel_ns || !period_ns) return period_ns;
     uint64_t n = (period_ns + panel_ns / 2) / panel_ns;
     return n >= 1 && vkpn_absdiff(n * panel_ns, period_ns) * 100 <= period_ns ? n * panel_ns : period_ns;
+}
+// The same with a wider tolerance, in tenths of a percent (DM_VK_PACE_WHOLE, vka_present.c vka_panel_tick): 30 fps on a panel at 117.8 Hz is four refreshes of 8.49 ms,
+// 33.97 ms, 1.9 % over 33.33; paced at 33.33 ms one frame in seven or eight stayed three refreshes and the next five
+static inline uint64_t vkpanel_fit_tol(uint64_t period_ns, uint64_t panel_ns, uint32_t permille) {
+    if (!panel_ns || !period_ns) return period_ns;
+    uint64_t n = (period_ns + panel_ns / 2) / panel_ns;
+    return n >= 1 && vkpn_absdiff(n * panel_ns, period_ns) * 1000 <= period_ns * permille ? n * panel_ns : period_ns;
 }
 // The grid point nearest to t, and the first one at or after t (the grid: anchor + i * r, on both sides of the anchor)
 static inline uint64_t vkpanel_near(uint64_t anchor, uint64_t r, uint64_t t) {

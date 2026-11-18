@@ -344,6 +344,10 @@ Upstream candidates: the `ReadsWritableMemory` rule and `born` are upstream's ow
 actual present times `VK_GOOGLE_display_timing` reports. Two switches, both default on: `DM_VK_PACE_PANEL` (the host's pacing clocks tick in whole measured refreshes
 instead of a free-running 60.000 Hz) and `DM_VK_PRESENT_GRID` (every game frame gets a desired present time on the measured grid). Frame generation's own timing is
 as it was.
+`DM_VK_PACE_WHOLE` (default on, 2026-11-17): a pacing period up to 3 % off a whole number of measured refreshes is paced as that number (`vkpanel_fit_tol`), and the
+host's frame step (`hle_nvn.c` `fstep_tick`, a weak `vka_panel_vsync`) counts its vsyncs in the panel's refreshes, so a game at 30 fps on an AYN Thor at 117.8 Hz
+(the driver says 120.00) stays exactly four refreshes a frame and runs 1.9 % slower than real time instead of putting one frame in seven or eight on three refreshes;
+before the first estimate a present-time reading may be 3 % of a refresh off the driver's figure per refresh (four-refresh frames were never measured).
 
 | File | Hunks | Change | Marker |
 |---|---|---|---|

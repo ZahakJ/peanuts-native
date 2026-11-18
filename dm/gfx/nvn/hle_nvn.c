@@ -2294,9 +2294,13 @@ static int fstep_hold(void) {
 }
 // Once per present, before this frame's period is taken: the time since the previous frame's start (shown) and the frame's cost decide this frame's hold and the next frame's step.
 // Cost = max(CPU: the time between the frames' starts without the pacing wait, GPU: the latest finished frame's GPU time), in vsyncs
+__attribute__((weak)) uint64_t vka_panel_vsync(void) { return 0; }   // PEANUTS: vka_present.c (DM_VK_PACE_WHOLE): the panel's whole refreshes for a vsync, 0 = 1/60 s
 static void fstep_tick(const win_t *o, int c) {
     static uint64_t prev, t0, v0, fixed_sum, held[FSTEP_MAX + 1]; static int nlog;
-    const double v = 1e9 / 60;
+    // PEANUTS: a vsync as the pacer counts it: on a panel paced by whole refreshes a little off 60 Hz (DM_VK_PACE_WHOLE: 4 x 8.49 ms for 30 fps on an AYN Thor at 117.8 Hz) a
+    // frame's real time is that many of its refreshes, and counted in 1/60 s it left a debt the step paid back one extra step every second or so: a jump in the game's motion
+    // on an otherwise even screen. Counted in the panel's, game time runs that much slower than real time (1.9 % there), evenly
+    const double v = vka_panel_vsync() ? (double)vka_panel_vsync() : 1e9 / 60;
     uint64_t st = g_fs_start ? g_fs_start : now_ns(), pw = g_fs_wait; g_fs_start = g_fs_wait = 0;
     double shown = prev ? (st - prev) / v : 0, gpu = 0; prev = st;
     for (uint64_t f = g_frame; f-- > 0 && g_frame - f <= 8;) { double g = mtl_gpu_ms(f); if (g >= 0) { gpu = g * 1e6 / v; break; } }

@@ -74,6 +74,17 @@ int main(void) {
     vkpanel_seed(&z, SIXTY); run(&z, 1000000000, THOR, 100, NULL); CHECK(z.period, "a good seed after bad ones");
     vkpanel_seed(&z, 2000000); CHECK(!z.period && !z.seed, "a bad seed drops the estimate");
 
+    // ---- a driver's figure some percent off, frames held four refreshes (30 fps at 120 Hz) ----
+    // an AYN Thor: the driver says 120.00 Hz, the panel runs 117.76 Hz; before 2026-11-17 every 4-refresh interval was off the driver's grid by more than a sixteenth of a
+    // refresh and nothing was ever measured
+    { enum { P117 = 8492000, D120 = 8333333 }; vkpanel w = {0}; vkpanel_seed(&w, D120); uint64_t t = 1000000000; int l = 0;
+      for (int i = 0; i < 40; i++) { t += 4ull * P117; l += vkpanel_sample(&w, (uint64_t)((int64_t)t + jitter(30000))); }
+      CHECK(w.period && vkpn_absdiff(w.period, P117) < 5000 && !l, "4-refresh frames on a 1.9 %% fast driver figure: measured %llu, lost %d", (unsigned long long)w.period, l);
+      CHECK(vkpanel_fit_tol(33333333, w.period, 30) == 4 * w.period && vkpanel_fit(33333333, w.period) == 33333333, "30 fps: four refreshes with a 3 %% tolerance, none with 1 %%");
+      CHECK(vkpanel_fit_tol(16666667, w.period, 30) == 2 * w.period && vkpanel_fit_tol(50000000, w.period, 30) == 6 * w.period, "60 and 20 fps: two and six refreshes");
+      CHECK(vkpanel_fit_tol(22222222, w.period, 30) == 22222222 && vkpanel_fit_tol(16666667, 11111111, 30) == 16666667, "45 fps, and 60 on 90 Hz, stay");
+      CHECK(vkpanel_fit_tol(16666667, 17400000, 30) == 16666667, "over 3 %% off stays"); }
+
     // ---- a pacing period as whole refreshes ----
     CHECK(vkpanel_fit(SIXTY, THOR) == THOR && vkpanel_fit(33333333, THOR) == 2 * THOR && vkpanel_fit(50000000, THOR) == 3 * THOR, "60 / 30 / 20 on 59.83 Hz");
     CHECK(vkpanel_fit(SIXTY, THOR / 2) == THOR && vkpanel_fit(8333333, THOR / 2) == THOR / 2 && vkpanel_fit(25000000, THOR / 2) == 3 * (THOR / 2), "60 / 120 / 40 on 119.66 Hz");
