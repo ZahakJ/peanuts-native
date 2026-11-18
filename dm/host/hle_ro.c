@@ -11,6 +11,9 @@
 #define RO_FAIL ((Result)(22 | (1 << 9)))   // a failure under ro module 22
 #define RO_NOT_NRO ((Result)0x816)           // the SDK's result for an image without NRO0 (sdk+0x3471e8)
 static pthread_mutex_t g_ro_mu = PTHREAD_MUTEX_INITIALIZER;   // the SDK holds g_RoLock over a load as well
+static int g_nro_missing;   // PEANUTS(upstream-candidate): LoadModule calls for an NRO the pack does not have
+int nro_missing_loads(void) { return __atomic_load_n(&g_nro_missing, __ATOMIC_RELAXED); }
+static int nro_count(void) { int n = 0; for (int i = 0; i < g_nmod; i++) n += g_mod[i].nro; return n; }
 
 HLE_FORCE("_ZN2nn2ro10InitializeEv", "connect to the ldr:ro service; the host has none, symbol lookups search the loaded modules directly", Result, h_ro_Initialize, void) { LOG("init takeover: ro::Initialize (no-op)"); return 0; }
 
@@ -62,7 +65,15 @@ HLE_FORCE("_ZN2nn2ro10LoadModuleEPNS0_6ModuleEPKvPvmi", "load an NRO rewritten o
     if (nro_refused(sha)) { LOG("ro::LoadModule: refused %s… (%u bytes): an online SDK (Epic Online Services), not loaded; the game plays offline", hx, n); return RO_FAIL; }
     pthread_mutex_lock(&g_ro_mu);
     module_t *m = nro_find(sha);
-    if (!m) { pthread_mutex_unlock(&g_ro_mu); LOG("[RED] ro::LoadModule: no rewritten NRO with SHA-256 %s… (%u bytes): it is not in the patched modules' nro.tsv", hx, n); return RO_FAIL; }
+    if (!m) {
+        pthread_mutex_unlock(&g_ro_mu);
+        // PEANUTS(upstream-candidate): the game may go on and call the module's code through an import nothing defines (Super Smash Bros. Ultimate: pc=0 at the fighter
+        // select, from main+0x31c14, in an Android pack made before the packer collected NROs); counted, so the crash report can say why (crash.c)
+        __atomic_fetch_add(&g_nro_missing, 1, __ATOMIC_RELAXED);
+        LOG("[RED] ro::LoadModule: no rewritten NRO with SHA-256 %s… (%u bytes): it is not in the patched modules' nro.tsv%s", hx, n,
+            nro_count() ? "" : " (the pack has no NRO modules: made before NROs were packed; prepare the game again)");
+        return RO_FAIL;
+    }
     if (module_sym(m, "EOS_Platform_Create")) { pthread_mutex_unlock(&g_ro_mu); LOG("ro::LoadModule: refused %s (%s…): an online SDK (Epic Online Services), not loaded; the game plays offline", m->name, hx); return RO_FAIL; }
     if (m->loaded) { pthread_mutex_unlock(&g_ro_mu); LOG("[RED] ro::LoadModule: %s (%s…) is loaded already", m->name, hx); return RO_FAIL; }
     if (m->nro_size != n) LOG("[RED] ro::LoadModule: %s is %u bytes, nro.tsv says %u", m->name, n, m->nro_size);
@@ -103,6 +114,8 @@ HLE_FORCE("_ZN2nn2ro18RegisterModuleInfoEPNS0_16RegistrationInfoEPKv", "register
     // so such a game takes the path it took then (it never asked for the module)
     if (cnt && refused == cnt) { LOG("ro::RegisterModuleInfo: refused an NRR that registers only online SDKs (%u hashes), as before NROs were loaded; the game plays offline", cnt); return RO_FAIL; }
     static int n; if (n++ < 20) LOG("ro::RegisterModuleInfo: NRR with %u hashes", cnt);
+    // PEANUTS(upstream-candidate): an NRR that registers modules the pack does not carry at all (an Android pack made before the packer collected NROs)
+    if (cnt > refused && !nro_count()) { static int red; if (!red++) LOG("[RED] ro::RegisterModuleInfo: the game registers %u NRO modules and the pack has none (no nro.tsv): its LoadModule calls will fail; prepare the game again", cnt - refused); }
     (void)info;
     return 0;
 }

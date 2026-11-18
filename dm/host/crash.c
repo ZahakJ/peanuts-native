@@ -211,6 +211,9 @@ static void on_crash(int sig, siginfo_t *si, void *uc_) {
     fprintf(stderr, "[dm] CRASH sig=%d", sig);
     off("addr", (uint64_t)si->si_addr); off("pc", PLAT_UC_PC(uc)); off("lr", PLAT_UC_LR(uc));
     fprintf(stderr, " sp=%#llx\n", (unsigned long long)PLAT_UC_SP(uc));
+    // PEANUTS(upstream-candidate): a jump to (near) 0 after failed NRO loads is the game calling the code of a module it could not load (hle_ro.c): say so
+    {   extern int nro_missing_loads(void) __attribute__((weak)); int k = nro_missing_loads ? nro_missing_loads() : 0;
+        if (k && PLAT_UC_PC(uc) < 0x10000) fprintf(stderr, "[dm] [RED] CRASH cause: %d ro::LoadModule call(s) found no rewritten NRO before this jump to pc=%#llx: the game called code of a module the pack lacks (prepare the game again so the pack has its NROs)\n", k, (unsigned long long)PLAT_UC_PC(uc)); }
     for (int i = 0; i < 29; i++) fprintf(stderr, "x%d=%#llx%s", i, (unsigned long long)PLAT_UC_X(uc, i), i % 6 == 5 ? "\n" : " ");
     fprintf(stderr, "\n");
     // What the registers point at: the first six words of each readable target (read with vm_read_overwrite, which fails instead of faulting); a word inside a module prints as a module offset, so an object's vtable names its class
