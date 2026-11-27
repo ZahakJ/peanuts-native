@@ -621,7 +621,7 @@ if (nxGenericHost) {
             [(title): seed]
         }
         inputs.file(manifest)
-        inputs.property('requireReleaseSeeds', nxRelease || !seedDir.isEmpty())
+        inputs.property('requireReleaseSeeds', (nxRelease && !nxIdSuffix) || !seedDir.isEmpty())   // PEANUTS(plus): nxIdSuffix
         inputs.files(releaseSeeds.values().findAll { it.isFile() })
         outputs.dir(genDir)
         doLast {
@@ -646,6 +646,9 @@ if (nxGenericHost) {
                     def digest = java.security.MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString()
                     if (digest != expectedSeeds[g]) throw new GradleException("Prewarm seed for $g has SHA-256 $digest, expected ${expectedSeeds[g]}")
                     output.bytes = bytes
+                } else if (seed != null && nxIdSuffix && !seedDir) {   // PEANUTS(plus): a side-by-side build has no access to the release's captured seeds: the generated one, as a test build
+                    logger.lifecycle("nxGenericProfiles: no captured prewarm seed for $g (PN_PREWARM_SEEDS): the generated seed")
+                    run(['seed', g, output.path])
                 } else if (seed != null && (nxRelease || seedDir)) {
                     throw new GradleException("Missing release prewarm seed for $g. Set PN_PREWARM_SEEDS to the folder containing ${g}.seed")
                 } else {
