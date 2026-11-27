@@ -247,6 +247,7 @@ DM_NVN_SKIP_FS	developer	Diagnostics			text			both
 DM_NVN_SKIP_SMALL	developer	Diagnostics			text			both						
 DM_NVN_SLICE_MERGE	developer	Graphics			text			both						
 DM_NVN_SNAPRAW	developer	Diagnostics			text			both						
+DM_NVN_SNAP_NOCB	developer	Graphics			text			both						
 DM_NVN_STORAGE_FIRST_USE	developer	Graphics			text			both						
 DM_NVN_T2T_FROM	developer	Diagnostics			text			both						
 DM_NVN_T2T_TRACE	developer	Diagnostics			text			both						
@@ -475,6 +476,8 @@ DM_VK_BISECT	developer	Diagnostics			text			both
 DM_VK_CAPTURE	internal	Diagnostics			text			both						Mac or iOS only
 DM_VK_CHUNK	developer	Graphics			text			both						
 DM_VK_CHUNK_PASS	developer	Graphics			text			both						
+DM_VK_CHUNK_US	developer	Graphics			text			both						
+DM_VK_CHUNK_US_FIRST	developer	Graphics			text			both						
 DM_VK_CLASSIC_RP	advanced	Performance	Classic render passes		toggle			game		Game settings > Classic render passes				
 DM_VK_COALESCE_PCT	developer	Graphics			text			both						
 DM_VK_COMPILE_TRACE	developer	Diagnostics			text			both						
@@ -500,6 +503,7 @@ DM_VK_DLSS_JX	developer	Diagnostics			text			both
 DM_VK_DLSS_JY	developer	Diagnostics			text			both						
 DM_VK_DLSS_SHARP	developer	Graphics			text			both						
 DM_VK_DLSS_UNJITTER	developer	Diagnostics			text			both						
+DM_VK_DONE_EARLY	developer	Diagnostics			text			both						
 DM_VK_DONE_LAST	developer	Diagnostics			text			both						
 DM_VK_DRAW	developer	Diagnostics			text			both						
 DM_VK_DRAW_SKIP_KEY	developer	Diagnostics			text			both						
@@ -555,6 +559,9 @@ DM_VK_GPU_FLOOR_KGSL	developer	Graphics			text			both
 DM_VK_GPU_FLOOR_LO	developer	Graphics			text			both						
 DM_VK_GPU_FLOOR_LOG	developer	Diagnostics			text			both						
 DM_VK_GPU_FLOOR_PERIOD	developer	Graphics			text			both						
+DM_VK_GPU_TIME_JOB	developer	Graphics			text			both						
+DM_VK_GRID_AIM	developer	Graphics			text			both						
+DM_VK_GRID_LEAD	developer	Graphics			text			both						
 DM_VK_GSR2_BOXMOTW	developer	Diagnostics			text			both						
 DM_VK_GSR2_BSMOV	developer	Diagnostics			text			both						
 DM_VK_GSR2_CLARITY	developer	Graphics			text			both						
@@ -605,6 +612,7 @@ DM_VK_MAPS_HIST	developer	Diagnostics			text			both
 DM_VK_MAPS_PERIOD_S	developer	Diagnostics			text			both						
 DM_VK_MDI_GPU	developer	Graphics			text			both						
 DM_VK_MEMLOG	developer	Diagnostics			text			both						
+DM_VK_MEMU_GATE	developer	Memory			text			both						
 DM_VK_MEMU_LIB	internal	Diagnostics			text			both						test harness
 DM_VK_MEMU_OUT	internal	Diagnostics			text			both						test harness
 DM_VK_MEM_LOCK_WHOLE	developer	Diagnostics			text			both						
@@ -639,6 +647,7 @@ DM_VK_OVERLAY	developer	Graphics			text			both
 DM_VK_PACE_LOG	developer	Diagnostics			text			both						
 DM_VK_PACE_PANEL	developer	Performance			text			both						
 DM_VK_PACE_PROF	developer	Diagnostics			text			both						
+DM_VK_PACE_WHOLE	developer	Performance			text			both						
 DM_VK_PARTLOG	developer	Diagnostics			text			both						
 DM_VK_PASS_CLEARS	developer	Graphics			text			both						
 DM_VK_PASS_KEEP	developer	Graphics			text			both						
@@ -662,9 +671,13 @@ DM_VK_POOL_FB	developer	Memory			text			both
 DM_VK_POOL_FB_EARLY	developer	Diagnostics			text			both						
 DM_VK_POOL_SLOT_BIND	developer	Diagnostics			text			both						
 DM_VK_PREFAULT	developer	Diagnostics			text			both						
+DM_VK_PRESENT_ACQ_CPU	developer	Performance			text			both						
 DM_VK_PRESENT_DEADLINE	developer	Performance			text			both						
 DM_VK_PRESENT_GATE_WAIT	developer	Performance			text		30 ms with Turnip, 0 (off) with other drivers	both						
 DM_VK_PRESENT_GRID	developer	Performance			text			both						
+DM_VK_PRESENT_LOCK	developer	Performance			text			both						
+DM_VK_PRESENT_LOCK_MOVE	developer	Performance			text			both						
+DM_VK_PRESENT_LOCK_WIN	developer	Performance			text			both						
 DM_VK_PRESENT_NEAREST	developer	Performance			text			both						
 DM_VK_PRESENT_OWNFMT	developer	Diagnostics			text			both						
 DM_VK_PRESENT_PREWAIT	developer	Diagnostics			text			both						
@@ -680,6 +693,7 @@ DM_VK_PREWARM_OVERLAP	developer	Graphics			text			both
 DM_VK_PREWARM_SEED	developer	Graphics			text			both						
 DM_VK_PREWARM_WHY	developer	Diagnostics			text			both						
 DM_VK_PROF	developer	Diagnostics			text			both						
+DM_VK_PROF_SAMPLE	developer	Diagnostics			text			both						
 DM_VK_PRUNE_MS	developer	Graphics			text			both						
 DM_VK_PSO_ASYNC	advanced	Performance	Background pipelines		toggle			game		Game settings > Background pipelines				
 DM_VK_PSO_FAIR_MS	developer	Performance			text			both						
@@ -692,7 +706,9 @@ DM_VK_PSO_PREP_MEM_MB	developer	Memory			text			both
 DM_VK_PSO_PREP_THREADS	developer	Performance			text			both						
 DM_VK_PSO_SLOTS	developer	Performance			text		1 with Turnip, 4 with other drivers	both						
 DM_VK_PUSH_DEDUP	developer	Graphics			text			both						
+DM_VK_PUSH_DEDUP_AUTO	developer	Graphics			text			both						
 DM_VK_PUSH_DELTA	developer	Diagnostics			text		1 on Turnip and Qualcomm, 0 on other drivers	both						
+DM_VK_PUSH_TEMPLATE	developer	Graphics			text			both						
 DM_VK_QS_TRACE	developer	Diagnostics			text			both						
 DM_VK_QUAD_SHFL	developer	Graphics			text		1 with Turnip, 0 with other drivers	both						
 DM_VK_RANGE_WATCH	developer	Diagnostics			text			both						
@@ -707,6 +723,7 @@ DM_VK_RD_SPLIT	developer	Packing			text			both
 DM_VK_RD_TOUCH	developer	Input			text			both						
 DM_VK_READBACK_LOG	developer	Diagnostics			text			both						
 DM_VK_READTEXELS	developer	Graphics			text			both						
+DM_VK_RECORD_THREADS	developer	Performance			text			both						
 DM_VK_RED_REPEAT	developer	Graphics			text			both						
 DM_VK_RELEASE_PART	developer	Graphics			text			both						
 DM_VK_REMAP_SPV	internal	Diagnostics			text			both						test harness
@@ -734,6 +751,7 @@ DM_VK_SHUFFLE_LDS	developer	Graphics			text		1 (shuffles through workgroup memor
 DM_VK_SKIP_FS	developer	Graphics			text			both						
 DM_VK_SKIP_NDVE	developer	Diagnostics			text			both						
 DM_VK_SKIP_WARN	advanced	Diagnostics	Skipped-work notice	the notice "Part of the picture is not drawn" appears and you want it off (0) or only for larger gaps	number	0..100 %|0,5,10,25	5 %	both						
+DM_VK_SLOT_POOL	developer	Memory			text			both						
 DM_VK_SPARSE_DENSE_MB	developer	Graphics			text			both						
 DM_VK_SPARSE_LEVELS	developer	Graphics			text			both						
 DM_VK_SPARSE_PLAIN_TRACK	developer	Graphics			text			both						
@@ -742,12 +760,14 @@ DM_VK_SPARSE_RES_MB	developer	Graphics			text			both
 DM_VK_SPEC_FOLD	developer	Graphics			text			both						
 DM_VK_SPV_DIR	internal	Diagnostics			text			both						test harness
 DM_VK_SPV_OVERRIDE	developer	Diagnostics			text			both						
+DM_VK_START_PROBE	developer	Diagnostics			text			both						
 DM_VK_STATS	developer	Diagnostics			text			both						
 DM_VK_STORAGE_FIRST_USE	developer	Graphics			text			both						
 DM_VK_STRETCH	developer	Graphics			text			both						
 DM_VK_SUBGROUP_GS	developer	Graphics			text		0 (one-lane geometry subgroups) with Turnip, 1 with other drivers	both						
 DM_VK_SUBGROUP_PIN	developer	Performance			text			both						
 DM_VK_SWAP_RB	developer	Diagnostics			text			both						
+DM_VK_SWAP_SHOT	developer	Diagnostics			text			both						
 DM_VK_SYNCLOG	developer	Diagnostics			text			both						
 DM_VK_TABLE_POOL	developer	Memory			text			both						
 DM_VK_TABLE_PREMAKE	developer	Graphics			text			both						
