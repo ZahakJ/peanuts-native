@@ -11,6 +11,7 @@
 #include "vka_pwlist.h"
 #include "vka_psogate.h"
 #include "vka_psosync.h"   // PEANUTS: the draws that are not skipped while their pipeline is made in the background (vka_gfx_pipeline_now, below)
+#include "game_profile.h"   // PEANUTS(plus): the profile's pso_prep_mem_mb and pso_prep_max (DM_GAME_PSO_PREP_*)
 #include "vk_prewarm_seed.h"   // the profile's seed list (dm/games/<id>/vk_prewarm.bin; dm/games/game.py seed): dm_vk_prewarm_seed, dm_vk_prewarm_seed_len (0: none)
 #include "../nvn/nvn_mtl.h"
 #include <stdlib.h>
@@ -1556,13 +1557,20 @@ static _Atomic uint64_t g_ln_n, g_ln_ns, g_ln_max_ns, g_ln_unready;   // the fra
 // The whole lists are prepared only where memory allows: the driver keeps a parts cache in memory once read (Super Mario Odyssey's 251 MB of parts: 460 MB more
 // at the end of the same route on the AYN Thor). Under DM_VK_PSO_PREP_MEM_MB of RAM (default 10000) only the programs whose draws missed are learned and
 // prepared, not the profile's lists nor every program the game sets. DM_VK_PSO_PREP=2: the whole lists whatever the memory
+// PEANUTS(plus): the profile's pso_prep_mem_mb and pso_prep_max (dm/games/README.md; 0 = not set): where the whole lists start, and a cap on one start's programs
+#ifndef DM_GAME_PSO_PREP_MEM_MB
+#define DM_GAME_PSO_PREP_MEM_MB 0
+#endif
+#ifndef DM_GAME_PSO_PREP_MAX
+#define DM_GAME_PSO_PREP_MAX 0
+#endif
 static int prep_full(void) {
     static _Atomic int v = -1; int r = atomic_load(&v);
     if (r >= 0) return r;
     FILE *f = fopen("/proc/meminfo", "r"); char line[128]; uint64_t kb = 0;
     while (f && fgets(line, sizeof line, f)) if (!strncmp(line, "MemTotal:", 9)) { kb = strtoull(line + 9, NULL, 10); break; }
     if (f) fclose(f);
-    r = VKA_ENV("DM_VK_PSO_PREP", 1) >= 2 || (kb >> 10) >= (uint64_t)VKA_ENV("DM_VK_PSO_PREP_MEM_MB", 10000);
+    r = VKA_ENV("DM_VK_PSO_PREP", 1) >= 2 || (kb >> 10) >= (uint64_t)VKA_ENV("DM_VK_PSO_PREP_MEM_MB", DM_GAME_PSO_PREP_MEM_MB ? DM_GAME_PSO_PREP_MEM_MB : 10000);   // PEANUTS(plus): the profile's default
     atomic_store(&v, r);
     return r;
 }
@@ -1782,6 +1790,10 @@ static void pp_prepare(void) {
     g_pp_base_pairs = atomic_load(&g_pairs_done); g_pp_base_learn = atomic_load(&g_learn_done);
     g_pp_total = (uint32_t)(g_npairs - g_pp_base_pairs) + (uint32_t)(g_nlearn - g_pp_base_learn);
     if (!g_pp_total) return;
+    // PEANUTS(plus): DM_VK_PSO_PREP_MAX=<n> (restart; default the profile's pso_prep_max, 0 = no cap): at most n programs a start, the rest at the next ones (the
+    // driver keeps every part it compiled in memory for the run: Splatoon Raiders' whole list took the AYN Thor to 11 GB on one Turnip thread in about 4 s)
+    { int cap = VKA_ENV("DM_VK_PSO_PREP_MAX", DM_GAME_PSO_PREP_MAX);
+      if (cap > 0 && g_pp_total > (uint32_t)cap) { VLOG("preparing shaders: %u programs of %u this start (DM_VK_PSO_PREP_MAX, the profile's pso_prep_max)", (unsigned)cap, g_pp_total); g_pp_total = (uint32_t)cap; } }
     int nt = VKA_ENV("DM_VK_PSO_PREP_THREADS", 4); nt = nt < 1 ? 1 : nt > PP_MAXT ? PP_MAXT : nt;
     uint64_t t0 = now_ns(), last = t0;
     VLOG("preparing shaders: the shader parts of %u programs (%u of the profile, %u set by the game in earlier runs) on %d threads, before the game starts", g_pp_total,
@@ -1799,7 +1811,7 @@ static void pp_prepare(void) {
         for (int i = 0; i < nt; i++) { uint32_t c = atomic_load(&g_pp_cur[i]); if (c != UINT32_MAX) { live = 1; if (c < low) low = c; } }
         if (!live) break;
         if (atomic_load(&g_pp_skip)) continue;   // (no more saves: the threads are ending)
-        if (now_ns() - last > 30000000000ull) {
+        if (now_ns() - last > (uint64_t)VKA_ENV("DM_VK_PSO_PREP_SAVE_S", 10) * 1000000000ull) {   // PEANUTS(plus): DM_VK_PSO_PREP_SAVE_S (restart, 10; was 30): a start ended sooner kept nothing
             last = now_ns(); pp_mark(low);
             pthread_mutex_lock(&g_save_mu); pcl_save(1); pthread_mutex_unlock(&g_save_mu);
             VLOG("preparing shaders: %u of %u programs, %.0f s", low, g_pp_total, (last - t0) / 1e9);

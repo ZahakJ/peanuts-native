@@ -166,6 +166,10 @@ SWITCH_BINDING = [
      'why': "the total the game's SDK sizes its cache of freed pages from, measured on the game; the pool and the map limit stay the profile's"}),
     ('place_join_mb', '', {'what': "a larger run of a pool's placed parts joined into one", 'now': 'game', 'goal': 'host', 'purpose': 'rendering',   # PEANUTS: GitHub issues #394, #651
      'why': "a join holds the joined bytes twice for a moment, so the default stays 256 MiB; a larger default for every game once the transient is measured on the phones of 8 GB or less"}),
+    ('pso_prep_mem_mb', '', {'what': "the RAM from which the preparing step compiles the profile's whole program lists", 'now': 'game', 'goal': 'host', 'purpose': 'memory',   # PEANUTS(plus)
+     'why': "the driver keeps every shader part it compiled for the run; the host does not yet measure what a game's lists cost before it compiles them"}),
+    ('pso_prep_max', '', {'what': "at most this many programs prepared a start", 'now': 'game', 'goal': 'host', 'purpose': 'memory',   # PEANUTS(plus)
+     'why': "the same: a bound by the parts' measured memory would replace a count"}),
     ('tex_soft', '', {'what': 'large block-compressed textures kept without their finest level', 'now': 'game', 'goal': 'game', 'purpose': 'memory',
      'why': 'a loss of detail chosen for a game that does not fit a device otherwise'}),
     ('occlusion_split_pass', 'on', {'what': 'split Qualcomm depth passes after counted occlusion queries', 'now': 'game', 'goal': 'host', 'purpose': 'rendering',

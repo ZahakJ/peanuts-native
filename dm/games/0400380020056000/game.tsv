@@ -43,6 +43,12 @@ sys_resource	0x2000000
 shader_groups	/Shader/=shader /Effect/=effect /UI/=layout
 shader_note	Splatoon Raiders shaders
 
+# ---- Preparing step (Android) ----
+# PEANUTS(plus): the whole lists (22,147 programs) took the AYN Thor (16 GB, Turnip T30) to 11 GB resident in about 4 s on one thread, the driver keeping every part
+# it compiled, and the low-memory killer ended the game; with DM_VK_PSO_PREP=0 it ran at 3.2 GB. Only the programs whose draws missed are prepared, at most 500 a start
+pso_prep_mem_mb	1048576
+pso_prep_max	500
+
 # ---- Graphics ----
 # agl wraps its clears in render conditions on Donkey Kong Bananza; the same library here, to be confirmed on this game
 render_cond	on
