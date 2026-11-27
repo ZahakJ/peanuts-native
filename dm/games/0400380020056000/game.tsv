@@ -50,6 +50,13 @@ pso_prep_mem_mb	1048576
 pso_prep_max	500
 
 # ---- Graphics ----
+# PEANUTS(plus): player options. Occlusion: every samples-passed report written as 1 (objects or ink measured as always visible), the A/B for missing objects and pieces
+# of the scene cut away on the phone (0.1.9-plus23, AYN Thor, Turnip). FSR: the 1280x720 of handheld scale 2 scaled to the panel with FSR 1 (EASU + RCAS) instead of the
+# bilinear blit, cheap next to the game's 6-11 ms of GPU a frame there; recommended on Turnip
+option	DM_VK_NO_OCCLUSION	All objects visible	Counts every object as visible, for objects or pieces of the scene that are missing or cut away. Restart the game to apply.	restart
+option	DM_VK_FSR	Sharper upscaling (FSR)	Scales the picture up to the screen with FidelityFX Super Resolution 1 instead of a plain blur. Restart the game to apply.	restart
+# FSR on Turnip: README.md, Peanuts Native+ on the AYN Thor
+recommend	driver.id=18	option.DM_VK_FSR=on
 # agl wraps its clears in render conditions on Donkey Kong Bananza; the same library here, to be confirmed on this game
 render_cond	on
 gpu_timestamps	segment
