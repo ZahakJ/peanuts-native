@@ -25,7 +25,7 @@ class EncoderWait(unittest.TestCase):
         ring = ring[:a] + r'''
         static _Atomic unsigned monitor_waits;
         static inline uint64_t wait_change(_Atomic uint64_t *a, uint64_t old) {
-            if (a == &g_head) atomic_fetch_add(&monitor_waits, 1);
+            if (a == &P->head) atomic_fetch_add(&monitor_waits, 1);
             uint64_t v = atomic_load_explicit(a, memory_order_acquire);
             if (v == old) { struct timespec ts = {0, 100000}; nanosleep(&ts, NULL); }
             return v;
@@ -69,7 +69,7 @@ class EncoderWait(unittest.TestCase):
         post = r'''
         static void idle(void) {
             uint64_t t0 = mono_ns();
-            while (!atomic_load(&g_csleep)) {
+            while (!atomic_load(&P->csleep)) {
                 assert(mono_ns() - t0 < 2000000000);
                 sched_yield();
             }
@@ -83,34 +83,34 @@ class EncoderWait(unittest.TestCase):
             rec_done(n);
         }
         int main(void) {
-            g_ring = malloc(RING); assert(g_ring);
-            pthread_t th; assert(!pthread_create(&th, NULL, enc_main, NULL));
+            P->ring = malloc(RING); assert(P->ring);   // PEANUTS(plus): the ring is a lane's (vka_enc.c ENC_LANES), lane 0 here
+            pthread_t th; assert(!pthread_create(&th, NULL, enc_main, P));
             idle();
             // A 200 us deadline cannot turn into 64 event-stream wakes.
             assert(atomic_load(&monitor_waits) <= 4);
             atomic_store_explicit(&g_spin_ns, 0, memory_order_relaxed);
             unsigned before = atomic_load(&monitor_waits);
             // A record below the normal batch threshold must be forced out by sync.
-            record(0); assert(atomic_load(&g_head) == 0);
-            wait_tail(g_ph); idle();
+            record(0); assert(atomic_load(&P->head) == 0);
+            wait_tail(P->ph); idle();
             assert(atomic_load(&monitor_waits) == before);
             // Wake a sleeping consumer with a run of batches; the flush at the wait stays mandatory.
             uint64_t seq = 1;
             for (; seq < 500; seq++) record(seq);
-            wait_tail(g_ph); idle();
+            wait_tail(P->ph); idle();
             // Many transitions between idle, publishing, and producer tail waits.
             g_batch = 0;
             for (; seq < 20000; seq++) {
                 if (!(seq % 97)) atomic_store_explicit(&g_spin_ns, seq % 2 ? 200000 : 0, memory_order_relaxed);
                 record(seq);
-                if (!(seq % 7)) wait_tail(g_ph);
+                if (!(seq % 7)) wait_tail(P->ph);
             }
             // Fill past ring capacity with pending unpublished data: rec_alloc must
             // flush before waiting for room. Unequal record sizes force wrap padding.
             g_batch = RING * 2;
             for (; seq < 250000; seq++) record(seq);
-            wait_tail(g_ph); idle();
-            assert(atomic_load(&g_tail) == g_ph && expected == seq && g_ph > RING * 4);
+            wait_tail(P->ph); idle();
+            assert(atomic_load(&P->tail) == P->ph && expected == seq && P->ph > RING * 4);
             puts("production ring: deadlines, zero spin, sleep/wake, flush, capacity and wrap passed");
             return 0;
         }

@@ -23,10 +23,14 @@ class PresentDeadline(unittest.TestCase):
         early = source[timing_at:timing_end] if timing_at < submit_at else ''
         tail = source[submit_at:end]
         preamble = r'''
+#define _GNU_SOURCE   /* PEANUTS(plus): clock_nanosleep (the present lock) */
+#include <errno.h>
 #include <assert.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdatomic.h>
+#include <string.h>
+#include <time.h>
 #include "dm/gfx/vk_android/vka_panel.h"
 typedef int VkResult;
 enum { VK_ERROR_DEVICE_LOST = -4, VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE = 1,
@@ -43,12 +47,16 @@ static vkpanel g_panel;
 static vkgrid g_grid;
 static _Atomic uint32_t g_grid_timed, g_grid_late, g_grid_presents;
 static _Atomic uint64_t g_presentation_deadline; // PEANUTS: current display metadata
+// PEANUTS(plus): the present lock's and the grid aim's state (vka_present.c), unused with the lock off
+enum { PRING = 512 };
+static vkqlock g_ql; static struct { uint64_t n, t; } g_qrel[PRING]; static _Atomic uint32_t g_ql_on; static int g_grid_aim;
+static void pthread_mutex_lock(int *mu) { (void)mu; }
 static uint64_t test_now, queue_delay, wait_delay, deadline;
 static int submit_error, hung, submitted, presented, unlocked;
 int nxhost_fps_limit_get(void);
 static uint64_t now_ns(void) { return test_now; }
 static int vka_hung(void) { return hung; }
-#define VKA_ENV(k, fallback) (fallback)
+#define VKA_ENV(k, fallback) (strcmp(k, "DM_VK_PRESENT_LOCK") ? (fallback) : 0)   /* PEANUTS(plus): the present lock off here (t_android_panel tests it) */
 #define VLOG(...) ((void)0) /* PEANUTS: diagnostic sink absent from this clock fixture. */
 static void pthread_mutex_unlock(int *mu) { assert(mu == &V.qmu); unlocked++; }
 void vka_qhold_add(int k, uint64_t ns) { (void)k; (void)ns; }

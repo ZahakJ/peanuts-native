@@ -152,7 +152,8 @@ static inline uint64_t vkql_release(vkqlock *q, uint64_t anchor, uint64_t r, uin
 // A frame released at `released` was shown at `actual`. win: frames a window (1..VKQL_WMAX; 0 = VKQL_WIN); move 0: the offset never moves
 static inline void vkql_seen(vkqlock *q, uint64_t released, uint64_t actual, uint64_t r, int win, int move) {
     if (!r || !released || actual <= released || released < q->since) return;
-    if (win <= 0) win = VKQL_WIN; if (win > VKQL_WMAX) win = VKQL_WMAX;
+    if (win <= 0) win = VKQL_WIN;
+    if (win > VKQL_WMAX) win = VKQL_WMAX;
     q->l[q->nl++] = (int64_t)(actual - released);
     if (q->nl < win) return;
     int64_t lmin = q->l[0], lmax = q->l[0];
