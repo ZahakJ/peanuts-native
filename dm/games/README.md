@@ -26,7 +26,7 @@ The chain version is not in the profile: one version serves every game (`dm/gfx/
 
 Everything game-specific belongs here. Code reads the profile; it does not hard-code a game.
 
-Peanuts Native carries Switch 1 profiles only (title IDs `01…`): Banana Native's Switch 2 profiles (`04…`) are not part of it (`peanuts/upstream-dropped.txt`), though the notes and the table below may still cite them. <!-- PEANUTS: Switch 1 only (owner, 2026-11-26) -->
+Peanuts Native carries Switch 1 profiles only (title IDs `01…`): Banana Native's Switch 2 profiles (`04…`) are not part of it (`peanuts/upstream-dropped.txt`), though the notes and the table below may still cite them. <!-- PEANUTS: Switch 1 only (owner, 2026-11-26) --> Peanuts Native+ keeps one, Splatoon Raiders (`0400380020056000`, experimental), from upstream before that change (5089fa48^). <!-- PEANUTS(plus) -->
 
 | Who | Picks the profile with | Reads |
 |---|---|---|
