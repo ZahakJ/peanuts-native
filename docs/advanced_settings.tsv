@@ -702,6 +702,7 @@ DM_VK_PSO_ORDER	developer	Performance			text			both
 DM_VK_PSO_PREFETCH	developer	Performance			text			both						
 DM_VK_PSO_PREP	developer	Performance			text			both						
 DM_VK_PSO_PREP_DEPTH0	developer	Performance			text			both						
+DM_VK_PSO_PREP_GATE	developer	Performance			text			both						
 DM_VK_PSO_PREP_MEM_MB	developer	Memory			text			both						
 DM_VK_PSO_PREP_THREADS	developer	Performance			text			both						
 DM_VK_PSO_SLOTS	developer	Performance			text		1 with Turnip, 4 with other drivers	both						

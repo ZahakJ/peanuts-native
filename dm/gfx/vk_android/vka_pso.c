@@ -1739,9 +1739,26 @@ static const prec *pp_rec(uint32_t i) {   // the i-th program to prepare: the pa
     uint32_t np = (uint32_t)g_npairs - g_pp_base_pairs;
     return i < np ? &g_pairs[g_pp_base_pairs + i] : &g_learn[g_pp_base_learn + (i - np)];
 }
+// PEANUTS(plus) begin: the preparing step's threads share the phone's memory and maps as the background compiles do (vkpg_slots, vka_psogate.h): thread 0 always
+// runs, thread n only while MemAvailable and the maps' headroom have room for n + 1 compiles (refreshed at most every 500 ms). Before, all DM_VK_PSO_PREP_THREADS ran
+// ungated: Splatoon Raiders' first start (22,147 programs, Turnip, AYN Thor) ended in Scudo's "internal map failure (NO MEMORY)" at vm.max_map_count 65,530, and
+// with the limit raised the low-memory killer took the game at 12 GB resident. DM_VK_PSO_PREP_GATE=0 (restart) runs them ungated as before
+static _Atomic uint64_t g_pps_t; static _Atomic int g_pps_slots = PP_MAXT, g_pps_waits;
+static int pp_slots(int nt) {
+    uint64_t t = now_ns(), last = atomic_load(&g_pps_t);
+    if ((!last || t - last >= 500000000ull) && atomic_compare_exchange_strong(&g_pps_t, &last, t)) {
+        int mx = 0, maps = plat_maps_count(&mx), n = vkpg_slots(mem_avail_mb(), maps, mx, nt), was = atomic_exchange(&g_pps_slots, n);
+        if (n != was && atomic_fetch_add(&g_pps_waits, 1) < 32) VLOG("preparing shaders: %d of %d threads at once (MemAvailable %llu MiB, memory maps %d of %d)", n, nt, (unsigned long long)mem_avail_mb(), maps, mx);
+    }
+    return atomic_load(&g_pps_slots);
+}
+// PEANUTS(plus) end
 static void *pp_main(void *a) {
     int me = (int)(intptr_t)a; char nm[16]; snprintf(nm, sizeof nm, "vk-psoprep%d", me); pthread_setname_np(pthread_self(), nm); vka_fp_host("vk-psoprep");
+    static int gate = -1; if (gate < 0) gate = VKA_ENV("DM_VK_PSO_PREP_GATE", 1) != 0;   // PEANUTS(plus): (above)
+    int nt = VKA_ENV("DM_VK_PSO_PREP_THREADS", 4); nt = nt < 1 ? 1 : nt > PP_MAXT ? PP_MAXT : nt;   // PEANUTS(plus): as pp_prepare reads it
     for (;;) {
+        while (gate && me > 0 && me >= pp_slots(nt) && !atomic_load(&g_pp_skip)) usleep(100000);   // PEANUTS(plus): (above)
         uint32_t i = atomic_fetch_add(&g_pp_next, 1);
         if (i < g_pp_total && atomic_load(&g_pp_skip)) { uint32_t l = atomic_load(&g_pp_left); while (i < l && !atomic_compare_exchange_weak(&g_pp_left, &l, i)) {} i = g_pp_total; }
         if (i >= g_pp_total) { atomic_store(&g_pp_cur[me], UINT32_MAX); break; }
