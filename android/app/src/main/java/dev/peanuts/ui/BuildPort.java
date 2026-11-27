@@ -58,8 +58,7 @@ public interface BuildPort {
                 Object r = request.getDeclaredConstructor().newInstance();
                 set(r, "titleId", s.titleId); set(r, "name", s.name); set(r, "base", s.base); set(r, "update", s.update);
                 set(r, "dlcs", new java.util.ArrayList<>(s.dlcs));
-                String root = dev.peanuts.PeanutsPrefs.gameDir(c);
-                set(r, "gameDir", root == null ? null : new java.io.File(root));
+                set(r, "gameDir", dev.peanuts.PeanutsPrefs.homeFor(c, s.base));   // the game folder that holds the game's file, else the first (issue #546)
                 set(r, "companionPackage", s.installCompanion ? s.companionPackage : null);
                 Object proxy = java.lang.reflect.Proxy.newProxyInstance(listener.getClassLoader(), new Class<?>[] {listener}, (p, m, a) -> {
                     switch (m.getName()) {
@@ -75,7 +74,7 @@ public interface BuildPort {
             } catch (Throwable t) {
                 Throwable x = t.getCause() != null ? t.getCause() : t;
                 Log.w("peanuts", "build: " + x);
-                l.done(false, "Cannot start the build: " + x.getMessage());
+                l.done(false, "The build could not start. Tap Build again.");   // the reason is in the log line above
             }
         }
 
@@ -84,7 +83,8 @@ public interface BuildPort {
 
     final class Stub implements BuildPort {
         @Override public void build(Context c, GameSheet.State s, Listener l) {
-            l.done(false, "The build pipeline is not in this build yet (" + PIPELINE_CLASS + ").");
+            Log.w("peanuts", "build: no " + PIPELINE_CLASS + " in this APK");
+            l.done(false, "This app version cannot build games on the phone.");
         }
     }
 }

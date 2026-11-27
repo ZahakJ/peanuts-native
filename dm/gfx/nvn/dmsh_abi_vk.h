@@ -84,6 +84,8 @@
 #define DMSH_VK_KIND_TEX_DYN 23          // tex_dyn: Ryujinx's fallback array of 32 buffer textures (<stage>_tb_cb0_40000000, UNIFORM_TEXEL_BUFFER, profile key tex_dyn_slots): element k = the texture in
                                          // slot k (combined, else separate slot DMSH_SEPTEX_SLOT0 + k). The shader's own c2 words are then slot indices (vka_walk sets bit 2 of *uses_pool, vka_drv_fill reads it)
 #define DMSH_VK_KIND_SAMP_DYN 24         // samp_dyn: the same array of 32 samplers (<stage>_s_cb0_40000000, SAMPLER): element k = the separate sampler in slot k, else the sampler of the combined handle in texture slot k
+#define DMSH_VK_KIND_IMG_UBO 25          // img_ubo: image handle in uniform slot reg at byte off (low 20 bits the texture ID, as tex_ubo's), STORAGE_IMAGE or STORAGE_TEXEL_BUFFER; flag ATOMIC
+                                         // (Banana Native numbers it 23: here 23 and 24 were taken, and are in every library this fork's releases built, before its v0.3.22 came)
 #define DMSH_VK_KIND_UNKNOWN 255         // ?: not placed; the replay refuses the shader
 
 // Binding record flags
@@ -91,6 +93,7 @@
 #define DMSH_VK_BF_ATOMIC 2              // image atomics on it (R32Uint / R32Sint only)
 #define DMSH_VK_BF_FETCH1D 4             // a 1D integer fetch read as 2D rows of 16384 texels (dmsh_build.py fetch1d): bind a buffer texture there as such rows
 #define DMSH_VK_BF_NOSLOT 8              // a slot kind whose slot was not decoded (reg -1)
+#define DMSH_VK_BF_SAMP_RAW 16           // PEANUTS(upstream-candidate): a SAMP_UBO sampler half whose word is the sampler ID itself (handle type 2, SeparateSamplerId), not a handle's high 12 bits
 
 // Image shape of a binding (dim): SPIR-V Dim in the low 3 bits, then these
 #define DMSH_VK_DIM_MASK 7               // 0 1D, 1 2D, 2 3D, 3 cube, 5 buffer (SPIR-V Dim values)
@@ -195,7 +198,7 @@ typedef struct {
     uint8_t dim;             // DMSH_VK_DIM_*
     int16_t sreg;            // the sampler half's reg
     uint16_t soff;           // the sampler half's off; 0xFFFF none
-    uint16_t reserved;
+    uint16_t step;           // PEANUTS: tex_ubo with a count: the bytes from one element's handle to the next, 0 = 8 (an array read by record: the record's size)
     uint32_t bytes;          // DMSH_VK_KIND_SHARED_SPILL: bytes of one workgroup's slice; else 0
 } dmsh_vk_bind;
 

@@ -177,6 +177,19 @@ class Verdicts(Base):
         self.assertEqual(h['switches'], ['DM_VK_DRIVER=Mainline_Turnip_v32', 'DM_WATCH_STALL=25'])
         self.assertEqual(d['errors']['groups'], []); self.assertEqual(d['errors']['expected_stubs'], {'lines': 1, 'groups': 1})
 
+    def test_settings_changed_block(self):
+        adv = ['[nxlaunch] [adv] DM_VK_PIPELINE_CACHE=0 (Advanced, game)', '[nxlaunch] [adv] DM_FOO=<path> (env.txt)']
+        d = self.digest(start()[:3] + adv + start()[3:] + frames(1))
+        self.assertEqual(d['adv'], ['DM_VK_PIPELINE_CACHE=0 (Advanced, game)', 'DM_FOO=<path> (env.txt)'])
+        t = L.render(d)
+        self.assertIn('-- Settings changed from the defaults (2)\n  DM_VK_PIPELINE_CACHE=0 (Advanced, game)\n  DM_FOO=<path> (env.txt)\n', t)
+        self.assertLess(t.index('Settings changed'), t.index('-- verdict'))
+        d = self.digest(start() + ['[nxlaunch] [adv] none: no Advanced row is set'])
+        self.assertEqual(d['adv'], [])
+        self.assertEqual(L.render(d).count('Settings changed from the defaults: none'), 1)
+        d = self.digest(start())   # an older log has no [adv] lines: no block
+        self.assertIsNone(d['adv']); self.assertNotIn('Settings changed', L.render(d))
+
     def test_graphics_section(self):
         g = ['[dm] [vk] mesh draws through compute: 10 draws in 5 batches (2.0 a batch), 3 render passes split for one, 0 not prepared',
              '[dm] [vk] lower vegetation detail: 1 mesh draws omitted',
@@ -269,8 +282,9 @@ class Inputs(Base):
 
 class Redaction(Base):
     def test_paths_and_keys(self):
+        # PEANUTS(upstream-candidate): keep the split redaction fixture explicit.
         lines = start() + [f'title_key = {KEY}', f'master_key_00 : {KEY}{KEY}', f'[dm] [RED] something odd with {KEY}{KEY} in it',
-                           '[dm] [RED] cannot read /Us' 'ers/somebody/Games/x and /home/other/y']
+                           '[dm] [RED] cannot read /Us' + 'ers/somebody/Games/x and /home/other/y']
         d = self.digest(lines, tail=40)
         text = L.render(d) + json.dumps(d)
         self.assertNotIn(KEY, text)
@@ -354,6 +368,19 @@ class Tables(unittest.TestCase):
                 f, _, a = r['doc'].partition('#')
                 self.assertTrue((REPO / f).is_file(), r['doc'])
                 if a: self.assertIn(a, test_docs.anchors(REPO / f), r['doc'])
+
+    def test_catchup_stall_rule(self):   # PEANUTS: a frame held by the game's own threads with the GPU idle and nothing loading (Kirby's mode-0 catch-up, GitHub issue #153)
+        rows = L.load_rules(); m = L.Matcher(rows)
+        stall = ("[dm] [longframe] frame 3068 (105.93 s) whole frame 226.4 ms, submit+present 0.1 ms, GPU 5.0 ms (busy; span 5.0 ms, 0.1 waiting for the recording); "
+                 "new pipelines 0 + shader libraries 0, 0.0 ms in all; texture uploads 0 first + 0 re-uploads, 0.0 MB / 0.0 ms; "
+                 "guest waits 226.0 (longest 226.0: condvar, ended by 0x100e 'Thread_0x00000072C8B7D98C'), sleeps 0.0, service waits 0.1")
+        self.assertEqual(rows[m.search(stall)]['id'], 'game-catchup-stall')
+        loading = stall.replace('texture uploads 0 first', 'texture uploads 556 first')
+        pipelines = stall.replace('new pipelines 0 ', 'new pipelines 80 ')
+        hitch = stall.replace('whole frame 226.4 ms', 'whole frame 51.6 ms').replace('guest waits 226.0', 'guest waits 51.3')
+        for line in (loading, pipelines, hitch):
+            i = m.search(line)
+            self.assertTrue(i < 0 or rows[i]['id'] != 'game-catchup-stall', line[:60])
 
     def test_noise(self):
         rows = L.load_noise()

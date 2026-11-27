@@ -52,7 +52,7 @@ final class Ondevice {
     }
 
     /** Prepare the dump (MainActivity's Add game, a game card's Prepare again): checked off the main thread, then asked before anything is written */
-    static void prepare(MainActivity a, File dump, boolean again) { if (panel != null && panel.a == a) panel.picked(dump, false, null, again); }
+    static void prepare(MainActivity a, File dump, boolean again) { if (dev.peanuts.ui.Library.queuePrepare(a, dump)) return; if (panel != null && panel.a == a) panel.picked(dump, false, null, again); }   // PEANUTS: while the library builds, its build queue takes this Prepare (issue #348)
 
     /** Shaders a delta update of this pack translates (the profile's manifest rows for the pack's older libraries, ShaderLibs.toTranslate), -1 when the manifest has none of them */
     static int deltaShaders(File packDir, String titleId) { return Pack.deltaShaders(packDir, titleId); }
@@ -61,10 +61,10 @@ final class Ondevice {
     static String shadersText(File packDir, String titleId) {
         int n = deltaShaders(packDir, titleId);
         Profile p = Profile.of(titleId);
-        if (n == 0) return "Shaders up to date: nothing to translate.";
-        if (n > 0 && p != null) return String.format(Locale.getDefault(), "Translating %,d new shaders (the other %,d are reused; %s, in the background).",
-                n, p.shaderTotal - n, ShaderLibs.minutesText(n));
-        return "Translating shaders from your dump (" + (p != null ? ShaderLibs.minutesText(p.shaderTotal) : "about 20-35 minutes") + ", in the background).";
+        if (n == 0) return "The shaders are up to date: nothing to make.";   // PEANUTS: build text in the player's words (0.1.8)
+        if (n > 0 && p != null) return String.format(Locale.getDefault(), "Making %,d new shaders for this phone, %s, in the background. The other %,d are kept from before.",
+                n, ShaderLibs.minutesText(n), p.shaderTotal - n);
+        return "Making the game's shaders for this phone, " + (p != null ? ShaderLibs.minutesText(p.shaderTotal) : "about 20 to 35 minutes") + ", in the background.";
     }
 
     private static final java.util.Set<String> autoTried = new java.util.HashSet<>();
@@ -76,6 +76,7 @@ final class Ondevice {
      * (a game added with another pack, e.g. the play app's beside the dump), never a whole job, never a job for another pack folder
      */
     static void autoUpdate(MainActivity a, File dump, File packDir, String titleId) {
+        if (panel != null && (panel.moddedAlive || dev.peanuts.build.ModdedBuild.isVariantPack(packDir))) return;   // PEANUTS: not beside a build with code mods that runs (the packer runs one job), and never a variant's pack (its own build remakes it)
         if (panel == null || panel.a != a || panel.alive() || deltaShaders(packDir, titleId) < 0 || !autoTried.add(dump.getPath())) return;
         panel.picked(dump, true, packDir, false, true);
     }
@@ -87,6 +88,7 @@ final class Ondevice {
      * running; once per dump per app process. The rewrite goes through the job's staging and swap, so a stopped update never leaves new code beside old tables
      */
     static boolean autoCodeUpdate(MainActivity a, File dump, File packDir) {
+        if (panel != null && (panel.moddedAlive || dev.peanuts.build.ModdedBuild.isVariantPack(packDir))) return false;   // PEANUTS: as autoUpdate: no job written while a build with code mods runs, none for a variant's pack
         if (panel == null || panel.a != a || panel.alive() || gameRunning(a) || !autoTried.add("code:" + dump.getPath())) return false;
         panel.picked(dump, true, packDir, true, true);
         return true;
@@ -191,6 +193,7 @@ final class Ondevice {
         private String placedFor;   // which job (dump and pack) the list was last built for
         private String metaLine;   // the game's version and publisher from its .nup, shown before the state
         boolean jobAlive;   // the service said its worker runs this job
+        boolean moddedAlive;   // PEANUTS: the service said its worker runs a build with code mods, which is not this panel's job (onMessage): no background job is started beside it
 
         Panel(MainActivity a) {
             this.a = a;
@@ -223,7 +226,7 @@ final class Ondevice {
             status = Ui.body(a, "");
             status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);   // what the job does, said when it changes (step, pause, stop)
             Ui.add(card, status, 10);
-            bar = Ui.progress(a);
+            bar = dev.peanuts.ui.Strip.card(a);   // PEANUTS: the app's one progress bar (6 dp, rounded, as the building cover's strip), not upstream's thin one
             bar.setMax(1000);
             Ui.add(card, bar, 10);
             detail = Ui.small(a, "");
@@ -248,6 +251,7 @@ final class Ondevice {
             update = Ui.button(a, "Check for updates", Ui.Kind.SOFT, v -> Updater.checkNow(a));
             update.setVisibility(View.GONE);
             Ui.add(card, update, 8);
+            dev.peanuts.ui.BuildLogUi.card(a, card, () -> job == null ? null : new String[] {job.titleId(), job.name(), job.state()});   // PEANUTS: Share log (the build, or the game's newest run) while the job has failed or is paused
             load();
             show();
         }
@@ -288,7 +292,7 @@ final class Ondevice {
                 a.unbindService(this);
                 bound = false;
                 service = null;
-                jobAlive = false;
+                jobAlive = false; moddedAlive = false;   // PEANUTS: moddedAlive
             }
         }
 
@@ -320,13 +324,13 @@ final class Ondevice {
 
         @Override public void onServiceDisconnected(ComponentName n) {   // the :pack process died
             service = null;
-            jobAlive = false;
+            jobAlive = false; moddedAlive = false;   // PEANUTS: moddedAlive
             show();
         }
 
         @Override public void onBindingDied(ComponentName n) {
             service = null;
-            jobAlive = false;
+            jobAlive = false; moddedAlive = false;   // PEANUTS: moddedAlive
             if (bound) { a.unbindService(this); bound = false; }
             if (resumed) bound = a.bindService(new Intent(a, PackService.class), this, 0);
         }
@@ -339,7 +343,8 @@ final class Ondevice {
             // which is not remembered so that this panel does not follow it. Taken here it became the panel's job, and when it was done show() put its pack,
             // the variant's, into the game list as the game's own (addGame): the game's page and its Mods section then took the variant for the game's build,
             // and when the mod was deleted the game had no pack. Such a job is the Mods section's alone
-            if (j != null && !j.modArgs().isEmpty()) return true;
+            if (j != null && !j.modArgs().isEmpty()) { moddedAlive = d.getBoolean("alive"); return true; }
+            moddedAlive = false;   // PEANUTS: the packer runs one job, and this one is not a build with code mods
             if (j != null) job = j;
             jobAlive = d.getBoolean("alive");
             show();
@@ -374,16 +379,17 @@ final class Ondevice {
                 });
             }
             String st = job.state();
-            String sim = "fake".equals(BuildConfig.NX_PACK_ENGINE) ? "  (simulated engine)" : "";
+            String sim = "fake".equals(BuildConfig.NX_PACK_ENGINE) ? ", simulated build" : "";   // PEANUTS: build text in the player's words (0.1.8)
             head.setText(job.name());
             String n = job.name().trim();
             tile.setText(n.isEmpty() ? "?" : n.substring(0, n.offsetByCodePoints(0, 1)).toUpperCase(Locale.ROOT));
             // A job of a game this app version does not include (made by an APK that had it): one sentence, nothing to press but ⋯ (Forget, the deletes)
             String notIncluded = Profile.missing(job.titleId(), job.name());
             boolean failed = "failed".equals(st);
-            title.setText((metaLine != null ? metaLine + " \u00b7 " : "") + (notIncluded != null ? "Not in this app version" : "done".equals(st) ? "Prepared" : "pending".equals(st) ? "Ready to prepare" : failed ? "Could not prepare"
-                    : "paused".equals(st) ? "Paused" : "Preparing") + (job.tryAnyway() ? " · tried anyway" : "") + sim);
-            status.setText(notIncluded != null ? notIncluded : job.statusText(alive));
+            String unsupported = a.getString(R.string.not_supported_yet);   // PEANUTS: match the Home filter
+            title.setText((metaLine != null ? metaLine + ", " : "") + (notIncluded != null ? unsupported : "done".equals(st) ? "Built" : "pending".equals(st) ? "Not built yet" : failed ? "Build stopped"
+                    : "paused".equals(st) ? "Paused" : "Building") + (job.tryAnyway() ? ", built with Try anyway" : "") + sim);
+            status.setText(notIncluded != null ? notIncluded : failed ? job.failureSummary() : job.statusText(alive));   // PEANUTS: show the tool error beside Share build log
             int pct = (int) Math.round(job.overall() * 1000);
             bar.setProgress(pct);
             bar.setStateDescription((pct / 10) + " percent");
@@ -416,7 +422,7 @@ final class Ondevice {
                             j.tryAnyway(true);
                             j.save();
                         } catch (IOException e) {
-                            a.error("Could not save the job: " + e.getMessage());
+                            a.error("The app could not save this build's progress: " + e.getMessage());   // PEANUTS: build text in the player's words (0.1.8)
                             return;
                         }
                         show();
@@ -499,7 +505,7 @@ final class Ondevice {
         /** anyBuild: Try anyway for a dump of a build this app does not list (asked first: untested); a job beside the dump that was tried anyway keeps it */
         void picked(File dump, boolean start, File packOverride, boolean again, boolean card, boolean anyBuild) {
             if (a.needAccess(dump)) return;
-            android.widget.Toast.makeText(a, "Checking " + dump.getName() + "…", android.widget.Toast.LENGTH_SHORT).show();
+            android.widget.Toast.makeText(a, "Checking the game files…", android.widget.Toast.LENGTH_SHORT).show();   // PEANUTS: build text in the player's words (0.1.8)
             new Thread(() -> {
                 Found f = new Found();
                 boolean any = anyBuild;
@@ -536,7 +542,7 @@ final class Ondevice {
             if (!r.ok()) {
                 if (card) return;
                 if (r.otherBuild) untested(r, start, packOverride, again);   // a build this app does not list: say so, and offer Try anyway
-                else Ui.explain(a, "Cannot prepare this dump", r.error, r.detail).setPositiveButton("OK", null).show();
+                else Ui.explain(a, "Cannot build this game", r.error, r.detail).setPositiveButton("OK", null).show();   // PEANUTS: build text in the player's words (0.1.8)
                 show();
                 return;
             }
@@ -551,13 +557,13 @@ final class Ondevice {
                         job = j;
                         show();
                         if (start) startService(j);
-                        else confirm("Resume preparing?", j.statusText(false) + "\n\nIt goes on from where it stopped.", "Resume", () -> startService(j));
+                        else confirm("Resume the build?", j.statusText(false) + "\n\nTap Resume to go on from where it stopped.", "Resume", () -> startService(j));   // PEANUTS: build text in the player's words (0.1.8)
                         return;
                     }
                     if (!s.equals("done") && !s.isEmpty()) {   // unfinished, for another pack folder: never written over (its job.json is this dump's)
                         if (card) return;   // an automatic update leaves it to the user
-                        Ui.explain(a, "Preparing is not finished", "This dump is already being prepared into another pack folder. Resume it from its card, or delete its "
-                                + "working files (⋯ › Delete working files) before preparing into another folder.", j.statusText(false) + "\n\n" + j.errorDetail())
+                        Ui.explain(a, "The build is not finished", "These game files are already being built into another folder. Tap Resume on its card, or delete "   // PEANUTS: build text in the player's words (0.1.8)
+                                + "its working files first: tap ⋯, then Delete working files.", j.statusText(false) + "\n\n" + j.errorDetail())
                                 .setPositiveButton("OK", null).show();
                         Job.remember(a, f.existing);
                         job = j;
@@ -570,7 +576,7 @@ final class Ondevice {
             }
             // One job at a time: the service runs only the job it has, so a new one is not written or remembered while it runs
             if (alive() && job != null && !"done".equals(job.state())) {
-                a.error(job.name() + " is being prepared now (" + job.statusText(true) + "). Pause it first, then try again.");
+                a.error(job.name() + " is being built now. Tap Pause on its card first, then try again.");   // PEANUTS: build text in the player's words (0.1.8)
                 return;
             }
             if (card && (f.pack == null || f.build != null)) return;   // an automatic update only updates the shaders of the card's own pack, when its code fits
@@ -583,12 +589,12 @@ final class Ondevice {
                 Runnable redo = () -> adopt(r, pd, code, shaders);
                 if (start) { redo.run(); return; }
                 int delta = shaders ? deltaShaders(pd, r.titleId) : -1;
-                String what = code && shaders ? (delta >= 0 ? "Rewriting the game's code (a few minutes). " + shadersText(pd, r.titleId)
-                                : "Rewriting the game's code (a few minutes) and translating shaders from your dump (" + ShaderLibs.jobMinutesText(Profile.of(r.titleId).shaderTotal) + ", in the background).")
-                        : code ? "Rewriting the game's code (a few minutes, in the background). Shaders up to date: nothing to translate."
+                String what = code && shaders ? (delta >= 0 ? "Converting the game's code takes a few minutes. " + shadersText(pd, r.titleId)   // PEANUTS: build text in the player's words (0.1.8)
+                                : "Converting the game's code takes a few minutes. Then the app makes its shaders for this phone, " + ShaderLibs.jobMinutesText(Profile.of(r.titleId).shaderTotal) + ", in the background.")
+                        : code ? "Converting the game's code takes a few minutes, in the background. The shaders are up to date."
                         : shadersText(pd, r.titleId);
-                String why = (f.build != null ? f.build + "\n\n" : again && code ? "The pack's game code was made by other tools than this app's.\n\n" : "") + (lp != null ? lp + "\n\n" : "");
-                Ui.explain(a, code ? "Update the pack?" : "Prepare shaders?", what, why + "Pack: " + pd)
+                String why = (f.build != null ? f.build + "\n\n" : again && code ? "The build's game code was made by other tools than this app's.\n\n" : "") + (lp != null ? lp + "\n\n" : "");
+                Ui.explain(a, code ? "Update the build?" : "Make the shaders?", what, why + "Build: " + pd)
                         .setPositiveButton(code ? "Prepare again" : "Prepare", (d, w) -> redo.run())
                         .setNeutralButton("Pick another pack folder", (d, w) -> Folders.pickPack(a))
                         .setNegativeButton("Cancel", null).show();
@@ -596,10 +602,11 @@ final class Ondevice {
             }
             Profile prof = Profile.of(r.titleId);   // DumpCheck refused a dump without one
             // what it makes, how long, and the space it needs, plainly; where the files go is in Details
-            String text = String.format(Locale.getDefault(), "%s, %d DLC.\n\nThe app makes the game's pack from your dump: rewrites the game's code (a few minutes) and translates %,d shaders (%s in the background, best on the charger). You can pause any time.\n\nNeeds about 1.5 GB of free space (%.1f GB free now).",
-                    (r.version == 0 ? "Base game" : "Update " + r.version) + (r.untested ? " (untested version: Try anyway)" : ""), r.dlc, prof.shaderTotal,
+            String shown = Profile.shownVersion(r.titleId, r.version);   // PEANUTS: build text in the player's words (0.1.8)
+            String text = String.format(Locale.getDefault(), "%s, %d DLC.\n\nThe app builds the game from your game files. Converting the game's code takes a few minutes, then it makes %,d shaders for this phone, %s in the background, best on the charger. You can tap Pause at any time.\n\nNeeds about 1.5 GB of free space, %.1f GB free now.",
+                    (!shown.isEmpty() ? PrepareText.capital(shown) : r.version == 0 ? "Base game" : "With an update") + (r.untested ? ", an untested game version" : ""), r.dlc, prof.shaderTotal,
                     ShaderLibs.jobMinutesText(prof.shaderTotal), r.free / 1073741824.0);
-            String where = "Dump: " + r.dump + "\nWorking files: " + r.work + "\nPack: " + AppStorage.pack(a, r.titleId)
+            String where = "Game files: " + r.dump + "\nVersion: " + Profile.versionName(r.version) + "\nWorking files: " + r.work + "\nBuild: " + AppStorage.pack(a, r.titleId)
                     + (r.build >= 0 && r.build != r.version ? "\nIts code is " + prof.buildName(r.build) : "") + (r.buildIds.isEmpty() ? "" : "\nBuild IDs: " + r.buildIds);
             Runnable go = () -> {
                 try {
@@ -611,7 +618,7 @@ final class Ondevice {
                     show();
                     startService(j);
                 } catch (Exception e) {
-                    a.error("Cannot start: " + e.getMessage());
+                    a.error("The build could not start: " + e.getMessage());   // PEANUTS: build text in the player's words (0.1.8)
                 }
             };
             if (start) go.run();
@@ -649,9 +656,9 @@ final class Ondevice {
                 Game.put(a, g);   // one card per game (GameList)
                 a.refresh();
                 show();
-                new PadFocus.Builder(a).setTitle("Ready to play").setMessage("Its pack fits: nothing needs preparing.\n\nPack: " + packDir).setPositiveButton("OK", null).show();
+                new PadFocus.Builder(a).setTitle("Ready to play").setMessage("Its build fits these game files: nothing needs building.\n\nBuild: " + packDir).setPositiveButton("OK", null).show();   // PEANUTS: build text in the player's words (0.1.8)
             } catch (Exception e) {
-                a.error("Cannot use " + packDir + ": " + e.getMessage());
+                a.error("The app could not use this build: " + e.getMessage() + "\n\nBuild: " + packDir);
             }
         }
 
@@ -661,7 +668,7 @@ final class Ondevice {
          */
         void untested(DumpCheck.Result r, boolean start, File packOverride, boolean again) {
             Profile p = Profile.of(r.titleId);
-            Ui.explain(a, "Untested version" + (p != null ? " of " + p.name : ""), r.error + "\n\n" + PrepareText.ANYWAY_WARNING, r.detail)
+            Ui.explain(a, "Untested game version" + (p != null ? " of " + p.name : ""), r.error + "\n\n" + PrepareText.ANYWAY_WARNING, r.detail)   // PEANUTS: build text in the player's words (0.1.8)
                     .setPositiveButton("Try anyway", (d, w) -> picked(r.dump, start, packOverride, again, false, true))
                     .setNeutralButton("Use a pack…", (d, w) -> a.pickPackFor(r.dump, r.titleId))
                     .setNegativeButton("Cancel", null).show();
@@ -673,7 +680,7 @@ final class Ondevice {
 
         void startService(Job j) {
             // Android 13+: the progress notification needs the user's yes; the job runs either way (without it the notification shows only in the task manager)
-            if (a.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            if (android.os.Build.VERSION.SDK_INT >= 33 && a.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)   // PEANUTS: Android 12 has no such permission: nothing to ask
                 a.requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, ASK_NOTIFY);
             a.startForegroundService(new Intent(a, PackService.class).setAction(PackService.ACTION_START).putExtra(PackService.EXTRA_JOB, j.file.getPath()));
             if (!bound) bound = a.bindService(new Intent(a, PackService.class), this, 0);
@@ -693,6 +700,10 @@ final class Ondevice {
         void goOrPause() {
             if (job == null) return;
             if (go.getText().toString().equals("Pause")) { pauseJob("launcher"); return; }
+            // PEANUTS: a finished job of an earlier app version (its shaders or code are another version's: the card comes back with "Resume" after an update). Its
+            // game is built again from this fork's build sheet, which keeps the pack's note, its companion and its builds with mods in step (dev.peanuts.build.Prepare);
+            // upstream's own job from here made the shaders again and nothing else
+            if ("done".equals(job.state()) && job.apkChanged() && Profile.missing(job.titleId(), job.name()) == null) { dev.peanuts.ui.GameSheet.open(a, job.titleId()); return; }
             String missing = Profile.missing(job.titleId(), job.name());
             if (missing != null) { a.error(missing); return; }   // the button is hidden then; a click queued before it was is answered the same way
             if (a.needAccess(job.dump())) return;
@@ -705,7 +716,7 @@ final class Ondevice {
             Pack p;
             try { p = Pack.read(job.pack()); } catch (IOException e) { a.error(e.getMessage()); return; }
             if (p.simulated) {
-                a.error("This pack was made by the simulated engine: it is a placeholder, so the game is not started. Play is enabled because the pack and its library are complete.");
+                a.error("This build was made by the simulated engine, so it is only a placeholder and the game does not start. Play is on because the build and its shaders are complete.");   // PEANUTS: build text in the player's words (0.1.8)
                 return;
             }
             Game g = new Game(job.titleId(), p.name.isEmpty() ? job.name() : p.name, job.dump().getPath(), job.pack().getPath());
@@ -731,6 +742,7 @@ final class Ondevice {
             View line = new View(a);
             line.setBackgroundColor(Ui.col(a, R.color.bn_card_stroke));
             Ui.add(box, line, 20, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+            Ui.add(box, Ui.button(a, "Share log", Ui.Kind.QUIET, v -> { d[0].dismiss(); dev.peanuts.ui.BuildLogUi.shareLog(a, j.titleId(), j.name(), null, null); }), 14, Ui.wrap());   // PEANUTS: Share log, the build or the game's newest run
             if (running) Ui.add(box, Ui.small(a, "Pause first to forget or delete."), 14);
             Button f = Ui.button(a, "Forget this job…", Ui.Kind.QUIET, v -> { d[0].dismiss(); forget(); });
             f.setEnabled(!running);
@@ -784,7 +796,7 @@ final class Ondevice {
                 }
             }
             StringBuilder m = new StringBuilder("Deleted:\n· the working files in " + dir + " (rewritten code, split and translated shaders, the job's progress)"
-                    + "\n· the split's kept progress, a copy in the app's own storage");
+                    + "\n· the split's kept progress and the translated shaders kept in the app's own storage");
             if (pk != null) m.append(inside(pk, dir) ? " with the pack inside it" : "\n· the prepared pack and its shader library in " + pk);
             m.append("\n\nKept: your dump (" + j.dump() + ") and your saves").append(save != null ? " (" + save + ")" : "")
                     .append(pk == null ? ", and the pack (" + j.pack() + ")" : "").append(". Saves are never deleted here.");
@@ -794,13 +806,14 @@ final class Ondevice {
                 new Thread(() -> {
                     for (File g : gone) Job.deleteTree(g);
                     Job.deleteTree(j.splitScan(a));   // the split's kept scan results, in the app's own storage
+                    j.deleteResults(a);   // the shaders step's results, in the app's own storage
                     h.post(() -> {
                         wait.dismiss();
                         Job.remember(a, null);
                         job = null;
                         show();
                         a.refresh();
-                        android.widget.Toast.makeText(a, "Deleted. Your dump and saves are untouched.", android.widget.Toast.LENGTH_LONG).show();
+                        android.widget.Toast.makeText(a, "Deleted. Your game files and saves are untouched.", android.widget.Toast.LENGTH_LONG).show();   // PEANUTS: build text in the player's words (0.1.8)
                     });
                 }, "nxpack-delete").start();
             });

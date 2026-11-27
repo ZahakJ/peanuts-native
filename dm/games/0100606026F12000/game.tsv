@@ -63,3 +63,22 @@ tex_dyn_slots	on
 # shaders per draw from its pipeline state, so every vertex shader is made to link with any pixel shader (shader_split.py separable_pairs)
 shader_groups	ShaderArchive-Global-=global ShaderArchive-=game
 shader_note	FINAL FANTASY RESONANCE shaders
+
+present_interval	display
+
+fps_limit	60
+
+fps_limit_max	120
+
+# Reviewed FPSLocker Warehouse v4 memory writes for this exact main; no executable patch or arbitrary YAML evaluation.
+fpslocker	84e182f72ee1da4f477804bd05b54c15	frame_ms2_f32	0x8be8128	2	0
+fpslocker	84e182f72ee1da4f477804bd05b54c15	zero_i32	0x7c13290	2	0
+fpslocker	84e182f72ee1da4f477804bd05b54c15	target_f32	0x8c29b00	2	0
+# PEANUTS begin: picture shapes, untested candidates (aspect_plan, dm/host/aspect_plan.h): Game settings > Display > Fill
+# NOT SEEN ON A DEVICE. Every place the 1.0.1 pack's main has the packed 1920x1080 sizes in code and the 16/9 float words (a scan of the code on 2026-11-21, no community patch behind them):
+# the 3D view may follow the screen, the 2D layer may not, or the game may draw wrongly or not start with Fill. Fit is unchanged. Take out the
+# rows that prove wrong, and aspect_plan_untested once a device has shown the rest right (the note says what was seen).
+aspect_plan_untested	1
+aspect_plan	84e182f72ee1da4f477804bd05b54c15	width_movz	m0x42d30c8	00f080d2
+aspect_plan	84e182f72ee1da4f477804bd05b54c15	ratio_f32	m0x62f5c2c	398ee33f
+# PEANUTS end

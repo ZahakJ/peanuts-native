@@ -38,6 +38,9 @@ def scan():
         if p.endswith('.md'):
             for n in set(re.findall(r'`(' + NAME + r')', text)): docs.setdefault(n, set()).add(p)
             continue
+        if p.endswith('CMakeLists.txt'):   # PEANUTS: a build's compile definitions (DM_NSP_DIRECT) are macros, not switches
+            for l in re.findall(r'(?i)^.*compile_definitions.*$', text, re.M): macros |= set(re.findall(NAME, l))
+            continue
         if not p.endswith(CODE) and not p.startswith('scripts/'): continue
         # names the code defines as preprocessor macros (the generated profile header's DM_GAME_*, host constants) are not switches, unless something also reads
         # them from the environment (DM_GAME_ENV, which overrides the profile's macro of that name)
@@ -46,6 +49,8 @@ def scan():
             found = re.findall(READ, text)
         elif p.endswith('.sh'): found = re.findall(r'\$\{?(' + NAME + r')\b', text) + re.findall(r'["\'](' + NAME + r')["\']', text)
         else: found = re.findall(r'["\'](' + NAME + r')=?["\']', text)   # any quoted name: helpers such as envdir("DM_TEMP", …) read it for their caller
+        # a numbered family, its name made with a printf format ("DM_ROMFS_PROGRAM_%d": one switch per program index), is the one switch <NAME>_<n>
+        found += [n + '_<n>' for n in re.findall(r'["\'](' + NAME + r')_%[du]["\']', text)]
         direct |= set(re.findall(READ, text))
         for n in set(found): reads.setdefault(n, set()).add(p)
     for n in macros - direct: reads.pop(n, None); docs.pop(n, None)
@@ -83,7 +88,7 @@ def fork_rows():
     if not have: return []
     read = set()
     for p in tracked():
-        if p.endswith(CODE) and (REPO / p).is_file(): read |= set(re.findall(r'getenv\(\s*"([A-Z][A-Z0-9_]*)"', (REPO / p).read_text(errors='replace')))
+        if p.endswith(CODE) and (REPO / p).is_file(): read |= set(re.findall(r'(?:getenv|env_int)\(\s*"([A-Z][A-Z0-9_]*)"', (REPO / p).read_text(errors='replace')))   # env_int: peanuts_gpufloor.c's getenv wrapper (#457)
     return [l + '\n' for l in have if l.split('\t')[0] in read]
 # PEANUTS end
 
@@ -113,7 +118,8 @@ def rows():
     for l in fork_rows():   # PEANUTS: after the DM_* rows, as written
         if l.split('\t')[1] not in CLASSES or not l.split('\t')[2].strip(): bad.append(l.split('\t')[0])   # PEANUTS
         out.append(l)   # PEANUTS
-    unread = sorted(n for n in docs if n not in reads and not n.endswith('_'))
+    families = [n[:-len('_<n>')] for n in reads if n.endswith('_<n>')]   # the docs name a family as `<NAME>_<n>` (quoted up to <NAME>) or by a member (`<NAME>_0`)
+    unread = sorted(n for n in docs if n not in reads and not n.endswith('_') and not any(n == f or re.fullmatch(re.escape(f) + r'_\d+', n) for f in families))
     return HEAD + ''.join(out), bad, unread
 
 

@@ -149,6 +149,7 @@ final class SaveStore {
         int files;
         String source = "";
         int layout = 2;   // 2: main/ and device/ inside; 1 (the first backups): the main save's files themselves
+        String user = "", who = "";   // PEANUTS: the user whose save it is and the name they had then (userOf; the line "user <uid> <name>", which older readers skip)
 
         /** null when the two hold the same paths, kinds, sizes and hashes; else the first difference, in a sentence */
         String diff(Manifest o) { return diff(o, false); }
@@ -243,6 +244,7 @@ final class SaveStore {
         StringBuilder s = new StringBuilder(HEAD + "\n");
         s.append("layout\t").append(m.layout).append('\n').append("source\t").append(m.source).append('\n').append("files\t").append(m.files).append('\n')
                 .append("bytes\t").append(m.bytes).append('\n');
+        if (!m.user.isEmpty()) s.append("user\t").append(m.user).append('\t').append(m.who.replaceAll("\\p{Cntrl}", " ")).append('\n');   // PEANUTS: whose save (userOf)
         for (Map.Entry<String, String> e : m.entries.entrySet()) s.append(e.getValue().replace(' ', '\t')).append('\t').append(e.getKey()).append('\n');
         File tmp = new File(to.getPath() + ".tmp");
         writeSynced(tmp, s.toString().getBytes(StandardCharsets.UTF_8));
@@ -258,6 +260,7 @@ final class SaveStore {
             String[] c = l.split("\t", -1);
             if (c[0].equals("source") && c.length == 2) m.source = c[1];
             else if (c[0].equals("layout") && c.length == 2) m.layout = Integer.parseInt(c[1]);
+            else if (c[0].equals("user") && c.length == 3) { m.user = c[1]; m.who = c[2]; }   // PEANUTS: whose save (userOf)
             else if (c[0].equals("f") && c.length == 4) { m.entries.put(c[3], "f " + c[1] + " " + c[2]); m.files++; m.bytes += Long.parseLong(c[2]); }
             else if (c[0].equals("d") && c.length == 2) m.entries.put(c[1], "d");
         }
@@ -272,11 +275,13 @@ final class SaveStore {
         final long bytes;
         final int files;
         final boolean device;
+        final String user, who;   // PEANUTS: whose save it is (userOf: the manifest's user line, else the folder it was made from) and the name it recorded
 
         Backup(File dir, Manifest m) {
             this.dir = dir;
             name = dir.getName();
             source = m.source;
+            user = userOf(m); who = m.who;   // PEANUTS
             bytes = m.bytes;
             files = m.files;
             device = m.layout >= 2 && m.entries.containsKey(DEVICE);
@@ -345,8 +350,26 @@ final class SaveStore {
         }
     }
 
+    // PEANUTS begin: the recovery apart from the copy, so the game menu's Back up the save (InGamePanel) copies the running game's save without it (backupRunning)
     private static Backup backupLocked(File save, File backups, String name) throws IOException {
         recoverLocked(save);
+        return copyLocked(save, backups, name, false);
+    }
+
+    /**
+     * backupLocked for the save of the game running in this process (InGamePanel: the game menu's Back up the save, under the lock the game's start took). That
+     * start recovered the save already (GameActivity, and the host at its mount), so while the game runs a marker beside the save is the host's own swap at a
+     * Commit, still being written, never a stopped one. Recovering it here would run a second swap beside the host's: stage 1 would delete from the save what
+     * the host's stage 2 has just moved out of its .new. So nothing of the journal is touched, and a marker before the copy or after its second scan (a Commit
+     * in between) fails the copy as a changed save does, which the caller tries again
+     */
+    static Backup backupRunning(File save, File backups, String name) throws IOException {
+        return copyLocked(save, backups, name, true);
+    }
+
+    private static Backup copyLocked(File save, File backups, String name, boolean running) throws IOException {
+        if (running && pending(save)) throw new IOException("the save changed while it was copied (the game is saving it)");
+        // PEANUTS end
         Map<String, File> parts = parts(save);
         if (!save.isDirectory() && !parts.containsKey(DEVICE)) throw new IOException("there is no save folder at " + save);
         if (!save.isDirectory()) parts.remove(MAIN);
@@ -357,14 +380,17 @@ final class SaveStore {
         File tmp = new File(backups, PARTIAL + n), dir = new File(backups, n);
         Manifest want = scanParts(parts);
         want.source = save.getAbsolutePath();
+        want.user = userOf(save); want.who = userName(want.user);   // PEANUTS: whose save (userOf)
         try {
             if (!tmp.mkdirs()) throw new IOException("cannot create " + tmp);
             for (Map.Entry<String, File> e : parts.entrySet()) copyTree(e.getValue(), new File(tmp, e.getKey()));
             String d = want.diff(scan(tmp));
+            if (d != null && running && want.diff(scanParts(parts)) != null) throw new IOException("the save changed while it was copied (" + d + ")");   // PEANUTS: a Commit, not a bad copy (backupRunning)
             if (d != null) throw new IOException("the copy does not match the save (" + d + ")");
             Manifest again = scanParts(parts);
             String changed = want.diff(again);
             if (changed != null) throw new IOException("the save changed while it was copied (" + changed + "): is the game running?");
+            if (running && pending(save)) throw new IOException("the save changed while it was copied (the game started saving it)");   // PEANUTS: a Commit began meanwhile (backupRunning)
             writeManifest(want, new File(backups, n + MANIFEST));
             if (!tmp.renameTo(dir)) { new File(backups, n + MANIFEST).delete(); throw new IOException("cannot name the backup " + dir); }
         } finally {
@@ -428,7 +454,11 @@ final class SaveStore {
         try (Lock l = lock(save)) {
             recoverLocked(save);
             Source src = source(from);
-            if (!src.parts.containsKey(DEVICE) && hasFiles(device(save)))
+            // PEANUTS: another user's save is their account save alone, so a backup's device save is not restored into it; and the first user's save takes another
+            // user's without one and keeps its device save, which that other save was played with too (the device save is the game's, every user's: userOf)
+            if (accountOnly(save)) src.parts.remove(DEVICE);
+            if (src.parts.isEmpty()) throw new IOException(from + " holds only a device save, which is every user's: nothing of this user's save to restore");   // PEANUTS
+            if (!src.parts.containsKey(DEVICE) && hasFiles(device(save)) && !fromUser(from, src.manifest))   // PEANUTS: fromUser
                 throw new IOException(from + " has no device save, but " + device(save) + " has one: restoring only the main save would pair it with another device save, so it is not "
                         + "restored. A backup made by this app holds both");
             Restored r = new Restored();
@@ -687,6 +717,91 @@ final class SaveStore {
     static String when(String name) {
         if (!name.matches("\\d{8}-\\d{6}.*")) return name;
         String d = name.substring(0, 4) + "-" + name.substring(4, 6) + "-" + name.substring(6, 8) + " " + name.substring(9, 11) + ":" + name.substring(11, 13) + ":" + name.substring(13, 15);
-        return d + (name.contains(BEFORE_RESTORE) ? " (automatic, before a restore)" : "");
+        return d + (name.contains(BEFORE_RESTORE) ? " (automatic, before a restore)" : name.contains(BEFORE_UPDATE) ? " (automatic, before the first start of a new build)" : "");   // PEANUTS: BEFORE_UPDATE
     }
+
+    // PEANUTS begin: a backup before the first start of a new build (issue #514). After an app update a game whose code mods' build was not made again started
+    // as the game without its mods, which read the modded game's save and wrote a new one over it at its start, before its first picture: nothing the player
+    // did could save it, and no backup of it was left. So the first start of another app version, another pack (with or without mods) or another save folder
+    // than the save's last start backs the save up first, as Back up saves does (checked file by file, a folder of its own, never deleted). GameActivity calls
+    // it under the save's lock, before the host has the save. start: what this start is (the app build, the pack's folder, the save's folder, a tab between
+    // them); stamp: the file that holds the last start's line, in the app's own storage. A save with no files gets no backup, and one that is the same as the
+    // newest backup made from it gets none either (a start of the same build again, without play between). Other users' saves beside it (others: their
+    // folders, each with its own lock) are backed up too. The stamp is written only when every backup was made, so a start that could not back up tries
+    // again the next time. Returns the backups made, none when this start is of the same build as the last one
+    static final String BEFORE_UPDATE = "-before-update";
+
+    static List<Backup> beforeNewBuild(File save, List<File> others, File backups, String name, File stamp, String start) throws IOException {
+        List<Backup> made = new ArrayList<>();
+        String last = null;
+        try { if (stamp.isFile()) last = new String(Files.readAllBytes(stamp.toPath()), StandardCharsets.UTF_8).trim(); } catch (IOException e) { /* backed up again */ }
+        if (start.trim().equals(last)) return made;
+        if (hasFiles(save) || hasFiles(device(save))) {
+            if (!sameAsNewest(save, backups)) made.add(backupLocked(save, backups, name + BEFORE_UPDATE));
+        }
+        for (File o : others) if (hasFiles(o) && !sameAsNewest(o, backups)) made.add(backup(o, backups, name + BEFORE_UPDATE));
+        File p = stamp.getParentFile();
+        if (p != null && !p.isDirectory() && !p.mkdirs()) throw new IOException("cannot create " + p);
+        File tmp = new File(stamp.getPath() + ".tmp");
+        writeSynced(tmp, (start.trim() + "\n").getBytes(StandardCharsets.UTF_8));
+        if (!tmp.renameTo(stamp)) throw new IOException("cannot write " + stamp);
+        return made;
+    }
+
+    /** Whether the newest backup made from this save (its manifest's source) holds what the save holds now */
+    private static boolean sameAsNewest(File save, File backups) throws IOException {
+        for (Backup b : list(backups)) {
+            if (!b.source.equals(save.getAbsolutePath())) continue;
+            Manifest m = readManifest(new File(backups, b.name + MANIFEST));
+            return m.layout >= 2 && scanParts(parts(save)).diff(m) == null;
+        }
+        return false;
+    }
+    // PEANUTS end
+
+    // PEANUTS begin: whose save (issue #422). Each user has a save of their own (Users.saveDir: the first user's is the game's save folder, another user's is
+    // <save>_user_<uid> beside it), and the device save (<save>_device) is the game's, every user's, as on the console: another user's save is their account
+    // save alone. A backup records its user in its manifest (Manifest.user); UserSaves names them on the Saves tab, UserSaveDirs lists the folders. Here, not
+    // there, so this class still needs no other file (its JVM tests compile it alone)
+    static final String FIRST_USER = "78626c000000000153574e4154495645";   // Users.FIRST (hle_account.c k_uid): Users has Android classes
+    static final String USER_SUFFIX = "_user_";
+    private static final java.util.regex.Pattern UID = java.util.regex.Pattern.compile("[0-9a-f]{32}");
+
+    /** The user a save folder belongs to: &lt;save&gt;_user_&lt;uid&gt; is that user's; any other folder is a game's own save folder, the first user's */
+    static String userOf(File save) {
+        String n = save.getName();
+        int i = n.length() - USER_SUFFIX.length() - 32;
+        if (i > 0 && n.startsWith(USER_SUFFIX, i) && UID.matcher(n.substring(i + USER_SUFFIX.length())).matches()) return n.substring(i + USER_SUFFIX.length());
+        return FIRST_USER;
+    }
+
+    /** The user of a backup: its manifest's user line, else the folder it was made from (source), else the first user's (every backup made before users) */
+    static String userOf(Manifest m) {
+        if (UID.matcher(m.user).matches()) return m.user;
+        return m.source.isEmpty() ? FIRST_USER : userOf(new File(m.source));
+    }
+
+    /** Whether a save folder is another user's: their account save alone (the device save stays the game's, beside the first user's) */
+    static boolean accountOnly(File save) { return !FIRST_USER.equals(userOf(save)); }
+
+    /**
+     * Whether a restore's source is another user's account save: a user's save folder, or a backup of one. Such a save was played with the game's device save, as
+     * the first user's is, so the first user's save may take it without a device save of its own and keep the one it has
+     */
+    static boolean fromUser(File from, Manifest m) { return accountOnly(from) || !FIRST_USER.equals(userOf(m)); }
+
+    /** Today's users' names by uid, given by UserSaves whenever it reads them: what a backup records as its user's name */
+    private static final Map<String, String> USER_NAMES = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static void userNames(Map<String, String> names) {
+        USER_NAMES.clear();
+        USER_NAMES.putAll(names);
+    }
+
+    /** A user's name as UserSaves last gave it, "" when not known */
+    static String userName(String uid) {
+        String n = USER_NAMES.get(uid);
+        return n == null ? "" : n;
+    }
+    // PEANUTS end
 }

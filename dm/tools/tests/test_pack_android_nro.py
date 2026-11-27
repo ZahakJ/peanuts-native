@@ -1,113 +1,129 @@
-"""scripts/pack_android.py's NRO modules (collect_nros, finish_nros): the NROs a game registers in NRR files are collected by dm/tools/nro_collect.py (in this process
-with --serial, as the phone runs it), from the game's RomFS and an add-on content's (--also), and the collection is kept while the NRRs and the tools are the same.
-A game without NRRs leaves no nro.tsv behind. Packs made before had no NROs: Super Smash Bros. Ultimate's LoadModule failed for each and the game jumped to pc=0
-at the fighter select. Also: an NRO's code size for the rewrite's progress (nso_text_size)."""
+"""scripts/pack_android.py's NROs (the modules a game loads at run time with nn::ro): collected from the dump by dm/tools/nro_collect.py into the work folder (reused while
+its inputs are unchanged), rewritten with the modules, and listed in the pack's nro.tsv, which the host reads beside the modules (loader.c preload_nros). The phone's pack step
+(--keep-code) checks that every NRO's rewrite finished, as it does for the modules."""
+import errno
 import hashlib
-import shutil
+import os
+import importlib.util
 import struct
-import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO / 'scripts'))
-import pack_android  # noqa: E402
-
-try:
-    from compression import zstd  # noqa: F401  (nro_collect.py needs it)
-    HAVE_ZSTD = True
-except ImportError:
-    try:
-        from backports import zstd  # noqa: F401
-        HAVE_ZSTD = True
-    except ImportError:
-        HAVE_ZSTD = False
+spec = importlib.util.spec_from_file_location('pack_android', REPO / 'scripts/pack_android.py')
+assert spec and spec.loader
+pack_android = importlib.util.module_from_spec(spec); spec.loader.exec_module(pack_android)
 
 
-def nro(tag, size=0x400):   # a minimal NRO: NRO0 at +0x10, its size at +0x18, text size at +0x24
-    b = bytearray(size)
-    b[0x10:0x14] = b'NRO0'; struct.pack_into('<I', b, 0x18, size); struct.pack_into('<II', b, 0x20, 0, 0x200)
-    b[0x100:0x100 + len(tag)] = tag
-    return bytes(b)
+def nro(text=0x2000, tag=b'x'):
+    d = bytearray(0x100); d[0x10:0x14] = b'NRO0'; struct.pack_into('<I', d, 0x18, len(d)); struct.pack_into('<II', d, 0x20, 0, text); d[0x80:0x81] = tag
+    return bytes(d)
 
 
-def nrr(hashes):   # NRR0 with the hash table at +0x350 (offset and count at +0x340)
-    b = bytearray(0x350)
-    b[:4] = b'NRR0'; struct.pack_into('<II', b, 0x340, 0x350, len(hashes))
-    return bytes(b) + b''.join(hashes)
+def nrr(hashes):
+    d = bytearray(0x348); d[:4] = b'NRR0'; struct.pack_into('<II', d, 0x340, len(d), len(hashes))
+    return bytes(d) + b''.join(hashes)
 
 
-@unittest.skipUnless(HAVE_ZSTD, 'no zstd module (Python 3.14 or backports.zstd)')
 class Collect(unittest.TestCase):
     def setUp(self):
-        self.t = Path(tempfile.mkdtemp(prefix='packnro_')); self.addCleanup(shutil.rmtree, self.t, True)
-        self.rom = self.t / 'romfs'; (self.rom / '.nrr').mkdir(parents=True)
-        self.dlc = self.t / 'dlc_romfs'; self.dlc.mkdir()
-        self.out = self.t / 'pack'; self.out.mkdir()
-        self.a, self.b = nro(b'game module'), nro(b'dlc module', 0x800)
-        (self.rom / 'a.nro').write_bytes(self.a)
-        (self.dlc / 'blob.bin').write_bytes(b'x' * 0x123 + self.b + b'y' * 0x77)   # inside another file: found by the scan, serially
-        (self.rom / '.nrr/game.nrr').write_bytes(nrr([hashlib.sha256(self.a).digest()]))
-        (self.dlc / 'dlc.nrr').write_bytes(nrr([hashlib.sha256(self.b).digest()]))
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        t = Path(self.tmp.name)
+        self.exe, self.rom, self.work = t / 'game/exefs', t / 'game/romfs', t / 'work'
+        self.exe.mkdir(parents=True); self.rom.mkdir(); (self.exe / 'main').write_bytes(b'NSO0' + bytes(0x100))
+        self.body = nro()
+        (self.rom / 'mod.nro').write_bytes(self.body); (self.rom / 'game.nrr').write_bytes(nrr([hashlib.sha256(self.body).digest()]))
 
-    def collect(self): return pack_android.collect_nros(self.rom, {0x1001: self.dlc}, self.out, in_process=True)
+    def collect(self): return pack_android.collect_nros(self.exe, self.rom, self.work, in_process=True)
 
-    def test_collects_the_game_and_dlc_nros_and_keeps_the_collection(self):
-        nros = self.collect()
-        self.assertEqual(sorted(nros), ['nro0', 'nro1'])
-        got = {p.read_bytes() for p in nros.values()}
-        self.assertEqual(got, {self.a, self.b})
-        rows = [l.split('\t') for l in (self.out / '.nro-src/nro.tsv').read_text().splitlines() if not l.startswith('#')]
-        self.assertEqual({r[1] for r in rows}, {hashlib.sha256(self.a).hexdigest(), hashlib.sha256(self.b).hexdigest()})
-        self.assertFalse((self.out / 'nro.tsv').exists(), 'the pack lists the NROs only once they are rewritten (finish_nros)')
-        stamp = (self.out / '.nro-src/nro.tsv').stat().st_mtime_ns
-        self.assertEqual(self.collect(), nros)
-        self.assertEqual((self.out / '.nro-src/nro.tsv').stat().st_mtime_ns, stamp, 'same NRRs and tools: the collection is kept')
-        pack_android.finish_nros(self.out, nros)
-        self.assertEqual(pack_android.nro_rows(self.out / 'nro.tsv'), ['nro0', 'nro1'])
+    def test_collected_once_then_reused(self):
+        got = self.collect()
+        self.assertEqual(list(got), ['nro0']); self.assertEqual(got['nro0'].read_bytes(), self.body)
+        with mock.patch.object(pack_android, 'run_in_process', side_effect=AssertionError('collected again')): self.assertEqual(list(self.collect()), ['nro0'])
 
-    def test_a_new_nrr_collects_again_and_finish_drops_old_rows(self):
-        nros = self.collect()
-        for m in nros: (self.out / f'{m}.patched.bin').write_bytes(b'code'); (self.out / f'{m}.android.key').write_text('k\n')
-        pack_android.finish_nros(self.out, nros)
-        (self.dlc / 'dlc.nrr').unlink(); (self.dlc / 'blob.bin').unlink()
-        nros = self.collect()
-        self.assertEqual(list(nros), ['nro0'])
-        pack_android.finish_nros(self.out, nros)
-        self.assertEqual(pack_android.nro_rows(self.out / 'nro.tsv'), ['nro0'])
-        self.assertFalse((self.out / 'nro1.patched.bin').exists()); self.assertFalse((self.out / 'nro1.android.key').exists())
-        self.assertTrue((self.out / 'nro0.patched.bin').exists())
+    def test_new_nrr_collects_again(self):
+        self.collect()
+        other = nro(tag=b'y'); (self.rom / 'two.nro').write_bytes(other)
+        (self.rom / 'game.nrr').write_bytes(nrr([hashlib.sha256(self.body).digest(), hashlib.sha256(other).digest()]))
+        self.assertEqual(sorted(self.collect()), ['nro0', 'nro1'])
 
-    def test_no_nrr_leaves_no_manifest(self):
-        nros = self.collect(); pack_android.finish_nros(self.out, nros)
-        for m in nros: (self.out / f'{m}.android.key').write_text('k\n')
-        for p in (self.rom / '.nrr/game.nrr', self.dlc / 'dlc.nrr'): p.unlink()
+    def test_no_nrr_no_nros(self):
+        (self.rom / 'game.nrr').unlink()
         self.assertEqual(self.collect(), {})
-        self.assertFalse((self.out / 'nro.tsv').exists()); self.assertFalse((self.out / '.nro-src').exists())
-        self.assertFalse(any(self.out.glob('nro*.android.key')))
+        self.assertFalse((self.work / 'android-nro').exists())
 
-    def test_a_missing_registered_nro_packs_the_others(self):
-        (self.dlc / 'blob.bin').unlink()
-        self.assertEqual([p.read_bytes() for p in self.collect().values()], [self.a])
+    def test_no_folder_rename(self):
+        """A folder renamed under /storage/emulated may be refused with EPERM by MediaProvider (issues #1, #296): the collection must not rename one"""
+        real = os.replace
+        def replace(src, dst, *a, **kw):
+            if os.path.isdir(src): raise PermissionError(errno.EPERM, 'Operation not permitted', str(src), None, str(dst))
+            return real(src, dst, *a, **kw)
+        # PEANUTS(upstream-candidate): the replacement function already has the Path method's argument shape.
+        with mock.patch.object(pack_android.os, 'replace', replace), mock.patch.object(pack_android.os, 'rename', replace), \
+             mock.patch.object(pack_android.shutil, 'move', side_effect=AssertionError('folder moved')), \
+             mock.patch.object(Path, 'rename', replace), mock.patch.object(Path, 'replace', replace):
+            got = self.collect()
+        self.assertEqual(list(got), ['nro0']); self.assertEqual(got['nro0'].read_bytes(), self.body)
+        self.assertEqual(pack_android.collected_nros(self.work), self.work / 'android-nro')
 
-    def test_refused_only_manifest_goes_into_the_pack(self):   # Hades II: its one NRO is the EOS SDK, refused; the host's registration refuses it then
-        row = 'refused\t' + 'ab' * 32 + '\t128\tgame.nrr\tloose sdk.nro (Epic Online Services SDK)\n'
-        (self.out / '.nro-src').mkdir(); (self.out / '.nro-src/nro.tsv').write_text('# name\tsha256\tsize\tnrr\twhere\n' + row)
-        pack_android.finish_nros(self.out, {})
-        self.assertIn(row, (self.out / 'nro.tsv').read_text())
-        self.assertEqual(pack_android.nro_rows(self.out / 'nro.tsv'), [])
+    def test_unfinished_collection_is_redone(self):
+        self.collect()
+        (self.work / 'android-nro.key').unlink()   # stopped after nro_collect.py wrote its files, before the marker
+        self.assertIsNone(pack_android.collected_nros(self.work), 'a collection without its key is not used')
+        (self.work / 'android-nro' / 'stale.nro').write_bytes(b'old')
+        (self.work / 'android-nro.partial').mkdir(); (self.work / 'android-nro.partial' / 'nro.tsv').write_text('# old\n')   # left by the earlier rename
+        self.assertEqual(list(self.collect()), ['nro0'])
+        self.assertFalse((self.work / 'android-nro' / 'stale.nro').exists()); self.assertFalse((self.work / 'android-nro.partial').exists())
+        self.assertTrue((self.work / 'android-nro.key').is_file())
 
-    def test_unreadable_romfs_stops_the_pack(self):
-        shutil.rmtree(self.dlc); self.dlc.mkdir(); (self.dlc / 'dlc.nrr').write_bytes(b'NRR0')   # an NRR too short for its table: nro_collect.py fails before any manifest
+    def test_missing_nro_is_an_error(self):
+        (self.rom / 'mod.nro').unlink()
         with self.assertRaises(pack_android.Error): self.collect()
+        self.assertIsNone(pack_android.collected_nros(self.work), 'a failed collection is not used')
 
 
-class Size(unittest.TestCase):
+class Manifest(unittest.TestCase):
+    def test_placed_and_checked(self):
+        with tempfile.TemporaryDirectory() as d:
+            coll, out = Path(d) / 'coll', Path(d) / 'pack'; coll.mkdir(); out.mkdir()
+            (coll / 'nro.tsv').write_text('# name\tsha256\tsize\tnrr\twhere\nnro0\t' + 'ab' * 32 + '\t256\tgame.nrr\tloose mod.nro\nrefused\t' + 'cd' * 32 + '\t9\tgame.nrr\tloose eos.nro (EOS)\n')
+            pack_android.place_nros(coll, out)
+            self.assertEqual((out / 'nro.tsv').read_text(), (coll / 'nro.tsv').read_text())
+            self.assertEqual(pack_android.pack_nros(out), ['nro0'], 'a refused row has no files')
+            self.assertEqual(pack_android.unfinished_nros(out), ['nro0 (nro0.patched.bin and nro0.android.key missing)'])
+            (out / 'nro0.patched.bin').write_bytes(b'x'); (out / 'nro0.android.key').write_text('k\n')
+            self.assertEqual(pack_android.unfinished_nros(out), [])
+            pack_android.place_nros(None, out)
+            self.assertFalse((out / 'nro.tsv').exists(), 'a game without NROs leaves no manifest behind')
+
     def test_nro_text_size(self):
         with tempfile.TemporaryDirectory() as d:
-            p = Path(d) / 'x.nro'; p.write_bytes(nro(b'a'))
-            self.assertEqual(pack_android.nso_text_size(p), 0x200)
+            f = Path(d) / 'nro0.nro'; f.write_bytes(nro(text=0x4321000))
+            self.assertEqual(pack_android.nso_text_size(f), 0x4321000)
+
+
+class Split(unittest.TestCase):
+    """The shader split reads a CRA archive's file table from the game's NROs (shader_split.py, DM_NRO_DIR): the collected ones, when the work folder has them"""
+    def split_env(self, with_nros):
+        with tempfile.TemporaryDirectory() as d:
+            work = Path(d) / 'work'; (work / 'android-nro').mkdir(parents=True)
+            if with_nros: (work / 'android-nro' / 'nro.tsv').write_text('# name\n'); (work / 'android-nro.key').write_text('k\n')
+            seen = {}
+            def run(argv, env=None, **kw): seen.update(env or {}); return mock.Mock(returncode=1)
+            a = mock.Mock(shader_python=None); g = mock.Mock(id='0400D4201C6EA000', dir=Path(d) / 'profile')
+            with mock.patch.object(pack_android, 'shader_python', return_value='py'), mock.patch.object(pack_android.subprocess, 'run', run), \
+                 mock.patch.dict(pack_android.os.environ, {}, clear=False), self.assertRaises(pack_android.Error):
+                pack_android.os.environ.pop('DM_NRO_DIR', None)
+                pack_android.split_shaders(a, g, Path(d) / 'v', work / 'android-shaders' / 'pkg', nros=pack_android.collected_nros(work))
+            return seen
+
+    def test_collected_nros_reach_the_split(self):
+        self.assertEqual(Path(self.split_env(True)['DM_NRO_DIR']).name, 'android-nro')
+
+    def test_no_nros_no_switch(self):
+        self.assertNotIn('DM_NRO_DIR', self.split_env(False))
 
 
 if __name__ == '__main__':

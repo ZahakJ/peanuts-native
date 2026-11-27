@@ -161,9 +161,9 @@ final class PackCheck {
         try { return nrosCurrent(t, BuildConfig.NX_REWRITER.split(" "), gd, p.dir, packGt); } catch (IOException e) { return null; }   // PEANUTS(upstream-candidate)
     }
 
-    // PEANUTS(upstream-candidate) begin: a profile with an nro_modules row (the game loads NRO modules with nn::ro: Super Smash Bros. Ultimate's fighters) needs them in the
-    // pack: nro.tsv (scripts/pack_android.py finish_nros) and each row's code, key and collected source (<pack>/.nro-src/<name>.nro, which the key hashes as <name>.nro).
-    // A pack from before the packer collected NROs has none: false, so Prepare redoes its code (the modules' keys still fit there: only the NROs are made)
+    // PEANUTS(plus) begin: a profile with an nro_modules row (the game loads NRO modules with nn::ro: Super Smash Bros. Ultimate's fighters) needs them in the pack:
+    // nro.tsv (scripts/pack_android.py place_nros) and each row's code and key. The collected source stays in the packer's work folder (<id>-work/android-nro), so the
+    // key is not hashed again here. A pack from before the packer collected NROs has none: false, so Prepare redoes its code
     static boolean nrosCurrent(Map<String, byte[]> t, String[] rewriter, String gd, File dir, byte[] packGt) throws IOException {
         if (!hasRow(t.get(gd + "game.tsv"), "nro_modules")) return true;
         File tsv = new File(dir, "nro.tsv");
@@ -171,13 +171,7 @@ final class PackCheck {
         for (String row : new String(Files.readAllBytes(tsv.toPath()), StandardCharsets.UTF_8).split("\n")) {
             if (row.isEmpty() || row.startsWith("#") || row.startsWith("refused\t")) continue;
             String m = row.split("\t", 2)[0];
-            File kf = new File(dir, m + ".android.key"), src = new File(new File(dir, ".nro-src"), m + ".nro");
-            if (!kf.isFile() || !src.isFile() || !new File(dir, m + ".patched.bin").isFile()) return false;
-            String have = new String(Files.readAllBytes(kf.toPath()), StandardCharsets.UTF_8).trim();
-            List<String> ok = RewriteKey.keys(t, rewriter, gd, m + ".nro", h -> {
-                try (InputStream in = new java.io.FileInputStream(src)) { byte[] buf = new byte[1 << 16]; int k; while ((k = in.read(buf)) > 0) h.update(buf, 0, k); }
-            }, packGt);
-            if (!ok.contains(have)) return false;
+            if (!new File(dir, m + ".android.key").isFile() || !new File(dir, m + ".patched.bin").isFile()) return false;
         }
         return true;
     }
@@ -213,7 +207,7 @@ final class PackCheck {
                 String n = e.getName();
                 boolean want = n.startsWith("dm/tools/") && n.indexOf('/', 9) < 0 || n.startsWith(RewriteKey.EQUIV) && n.indexOf('/', RewriteKey.EQUIV.length()) < 0
                         || n.startsWith("dm/games/") && (n.endsWith("/patches.py") || n.endsWith("/game.tsv"));
-                if (want && !e.isDirectory()) out.put(n, z.readAllBytes());
+                if (want && !e.isDirectory()) out.put(n, Streams.readAll(z));   // PEANUTS: Android 12 (Streams: the same call from API 33)
             }
         } catch (IOException e) {
             return null;

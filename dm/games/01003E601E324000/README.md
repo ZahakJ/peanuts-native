@@ -41,6 +41,13 @@ Status: brought up on the Mac on 2026-10-31: the logos and the opening movie, th
 
 - The NSP folder holds 5 DLC NSPs with a licence only (103 KB each, no content); the host reports the indices as owned. Nothing in the opening asks for them.
 
+<!-- PEANUTS begin: picture shapes -->
+## Picture shapes (Android)
+
+**Untested.** Game settings › Display offers **Fill the screen** on 1.1.2 through 8 `aspect_plan` rows that nobody has seen on a device (`aspect_plan_untested 1`, and the Fill choice says so). They are every place this build's main has the width,height pairs in data, from a scan of the code on 2026-11-21 with each expected word read on the pack; no community patch stands behind them. With Fill the 3D view may follow the screen, the HUD and menus may not, or the game may draw wrongly or not start. Fit and Stretch are unchanged. Open: every screen, at any shape.
+
+<!-- PEANUTS end -->
+
 ## Mac routes
 
 - The work folder's `run/ctl.sh` drives a run started with `DM_CTL` (`wait S` / `snap NAME`), and `run/ab.sh <tag> [VAR=value…]` boots, continues from the autosave in the first slot, presses the stick left for 0.6 s and takes shots before and after (the frame-rate check above): [05, Scripted input](../../../docs/agents/05-debugging.md#scripted-input-and-thread-scheduling).
@@ -56,3 +63,9 @@ General mechanisms used here:
 
 - The iPhone: no IPA built or tested yet.
 - Only the opening and the prologue were played; the first town, a battle and a church save are not tested yet. 38 of the 39 geometry shaders have not been seen in play.
+
+## Android FPSLocker method
+
+The owner prefers the [matching FPSLocker Warehouse config](https://github.com/masagrator/FPSLocker-Warehouse/blob/v4/SaltySD/plugins/FPSLocker/patches/01003E601E324000/A6BD61CFB142E663.yaml). Reviewed `fpslocker` rows in game.tsv now apply that config's memory writes for this exact main build on Android: r.VSync off, t.MaxFPS follows the selected cap, and the dynamic-resolution frame budget follows it where the config specifies one. The generic host's [restricted evaluator](../../../docs/reference/frame-rate.md#reviewed-fpslocker-warehouse-memory-writes-on-android) takes precedence over its legacy UE limiter writes. No executable patch or shader rebuild is needed.
+
+Default target is 60; experimental 90/120 choices use a high-refresh screen. A target is not a performance guarantee, and complete gameplay-speed/physics coverage above 60 is unverified. Bounded Android/Turnip validation at the 120 target: about 118.6–119 fps in light opening frames, falling to about 53.7–55 in the forest/tutorial view; 130.8 s wall with no recorded crash. This does not establish sustained 120 gameplay. Other platforms retain the existing method described above.

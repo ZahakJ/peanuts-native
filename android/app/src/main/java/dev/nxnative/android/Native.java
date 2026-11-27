@@ -68,9 +68,15 @@ final class Native {
     /** What each control holds now (DM_BTN_* bits) and the sticks (lx, ly, rx, ry; -1..1, y up). */
     static native void touchControlsState(long[] pressed, float[] stick);
 
+    /** One sample of a gamepad's own accelerometer (m/s², Android's specific force) and gyroscope (rad/s), PadMotion: the player's six-axis sensor. False: the host takes none (DM_MOTION=0 / DM_PAD_MOTION=0, or no such entry point). */
+    static native boolean padMotion(int device, float ax, float ay, float az, float gx, float gy, float gz);
+
     static native boolean motionStart();
 
     static native void motionStop();
+
+    /** The in-game panel's Motion sensitivity, live (a factor: 1 = the real turn). */
+    static native void motionSens(float factor);
 
     /** Display.getRotation(). */
     static native void motionRotation(int rotation);
@@ -96,11 +102,16 @@ final class Native {
     /** 1 = the present has drawn the overlay (the launcher's views hide), 0 = not yet, -1 = the present does not draw it (DM_VK_OVERLAY=0, a failure, or not in this host) */
     static native int overlayState();
 
+    /** PEANUTS: active display's required buffer-queue lead in nanoseconds; zero means unavailable. */
+    static native void presentationDeadlineSet(long deadlineNanos);
+
     /** Frame generation's settings for the next frames (nxhost_framegen_set): on, images per game frame 2..4, target rate (0 = fixed), flow scale % (0 = auto). */
     static native void frameGenSet(boolean on, int multiplier, int targetRate, int flowPct);
 
     /** "<state> <reason>": state 0 off, 1 generating, 2 on and not generating, -1 unavailable, -2 not in this host. */
     static native String frameGenStatus();
+    /** PEANUTS: requested running FG state, including warm-up: 0 off, 1 enabled, -1 unavailable interface. */
+    static native int frameGenEnabled();
 
     /** Where the letterboxed picture sits in the window's free space (nxhost_picture_place), never scaled: 0 = left / top, 0.5 = centred, 1 = right / bottom. */
     static native void picturePlace(float x, float y);
@@ -133,6 +144,12 @@ final class Native {
     /** The gamepad becomes player 1 (PadOrder); player 1's device moves to its old player. 0, or -1 (every player taken, or not in this host). */
     static native int deviceFirst(int device, String name);
 
+    /** The controller applet's join screen (CtrlScreen): its state as UTF-8 text (nxhost_ctrl_state: "closed", or "open" and a line per player). */
+    static native byte[] ctrlState();
+
+    /** The join screen's own buttons: 0 cancel (Back), 1 OK, 2 the on-screen controls join as player 1 (nxhost_ctrl_button). */
+    static native void ctrlButton(int what);
+
     /** Rumble (Rumble.java): the listener's onRumble(player, intensity, sharpness) gets every change of a player's vibration; set once, before start. False without rumble in this host. */
     static native boolean setRumbleListener(Object listener);
 
@@ -141,15 +158,35 @@ final class Native {
 
     /** Places the replay thread on the phone's fastest cores and the encoder and the game's threads off the small ones (nxlaunch.c); the number placed by this call, -1 when the phone reports no clocks */
     static native int pinThreads();
+    /** The placement of pinThreads undone: those threads get every core again (nxlaunch.c) */   // PEANUTS: thread placement undone in top-app (0.1.8)
+    static native int unpinThreads();
     /** The frame limit while the game runs (games whose speed follows the measured rate: Prefs.paced); 0 = none */
     static native void fpsLimitSet(int fps);
     /** Full game speed at low frame rates while the game runs (games whose profile has fps_decouple sead: Prefs.paced; hle_fpslock.c nxhost_fps_decouple_set) */
     static native void decoupleSet(boolean on);
     /** Hold 60 fps while the game runs (games whose profile has fps_steps: Prefs.steps; hle_fpslock.c nxhost_fps_hold60_set) */
     static native void hold60Set(boolean on);
+    /** A cheat on or off while the game runs, by its key (Cheats.Entry.key: the name, "Name #2" for a duplicate's second entry), for a game started with its Cheats switch on
+     *  (hle_cheats.c nxhost_cheat_set, which also rewrites the folder's &lt;build&gt;.enabled): 1 now in that state, 0 no plain cheat, -1 no such key, -2 not in this host */
+    static native int cheatSet(String key, boolean on);
+    // PEANUTS begin: every cheat's state and a reload of the cheat file while the game runs (dm/peanuts/peanuts_cheats.inc nxhost_cheat_status / nxhost_cheats_reload)
+    /** Every entry of the loaded cheat file, for a panel to poll: a line each, file order, "key\tstate\tflags\treason". key: as cheatSet takes it. state: on, off,
+     *  refused, unsupported, master, label. flags, a comma list (unknown ones ignored): code (wrote main's code this run), hold (waits on a button), wait (a code write
+     *  waits for the game's threads). reason: "" or "token:detail", tokens rewritten, nolist, region, unsupported, other, access, wait. null: no cheats loaded, or not in this host */
+    static String cheatStatus() { byte[] b = cheatStatusUtf8(); return b == null || b.length == 0 ? null : new String(b, java.nio.charset.StandardCharsets.UTF_8); }
+    private static native byte[] cheatStatusUtf8();
+    /** Reads &lt;build&gt;.txt and &lt;build&gt;.enabled again: a cheat already loaded keeps its on / off by key, a new key takes &lt;build&gt;.enabled's, one that is gone puts its code
+     *  back. The entries now loaded, -1 the file could not be read (the old list stays), -2 not in this host */
+    static native int cheatsReload();
+    // PEANUTS end
     /** Game resolution while the game runs, for a game with graphics_scale rows (Profile.resolutionLive): the graphics scale (0-2, -1 following the operation mode) and the operation mode
      *  (0 handheld, 1 console, -1 the profile's own); the host posts the console's change notifications and the game queries them again (hle_oe.c nxhost_graphics_mode_set). False when this host has no such call */
     static native boolean graphicsModeSet(int scale, int opmode);
+    /** Game resolution while the game runs with a graphics size too (DM_GRAPHICS_SIZE, a game whose size gate draws below its scales; 0x0 the game's own): the scale, mode and size
+     *  set together, one round of notifications (hle_oe.c nxhost_graphics_set). False when this host has no such call */
+    static native boolean graphicsStateSet(int scale, int opmode, int width, int height);
+    /** Profile.resolutionLive's {scale, mode, width, height} while the game runs */
+    static boolean graphicsSet(int[] m) { return graphicsStateSet(m[0], m[1], m[2], m[3]); }
     /** Resolution and Upscaling quality while the game runs, for a game with a render_cfg row (Profile.renderCfg): the output height (0 Original), the render scale in percent and the
      *  graphics quality (1 quality, 0 performance), -1 keeping one; the host writes them at the game's next notification 31, clamped to the render target pool the game started with
      *  (hle_render.c nxhost_render_set). False when this host has no such call */
@@ -160,4 +197,8 @@ final class Native {
     static native int ndsrStatus();
     /** The skipped-work warning (vka_exec.c nxhost_skip_status): "<percent> <causes>" once the replay skipped a large share of the game's draws for causes of the GPU driver, "" before or when it is off; SkipNotice reads it */
     static native String skipStatus();
+    static native long prewarmProgress();   // PEANUTS: startup shader progress
+    static native void prewarmSkip();       // PEANUTS: Play anyway: the preparing step stops where it is
+    /** PEANUTS: the "Preparing graphics" notice (vka_exec.c nxhost_warm_status; dev.peanuts.ui.WarmNotice): pipelines still being made while draws are skipped for them, 0 = none, -1 = this host cannot say */
+    static native int warmStatus();
 }

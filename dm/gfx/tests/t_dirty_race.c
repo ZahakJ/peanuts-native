@@ -115,6 +115,86 @@ static void generation_publish(size_t pg, int batch) {
     nvn_dirty_remove_range(page); munmap(page, len);
 }
 
+static long long prot_pages(range_t *r) {   // PEANUTS: the pages of a range in PG_PROT (#618: the tracker keeps no count of its own)
+    long long n = 0; size_t np = (r->end - r->base) / (size_t)getpagesize();
+    for (size_t i = 0; i < np; i++) n += atomic_load(&r->state[i]) == PG_PROT;
+    return n;
+}
+static void prot_states(size_t pg) {   // PEANUTS: bounded WriteTexels dirty prep, #403 (0.1.8); #618: page states, not a count
+    uint8_t *buf = mmap(NULL, 4 * pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (buf == MAP_FAILED) { perror("mmap"); g_fail++; return; }
+    nvn_dirty_add_range(buf, 4 * pg);
+    range_t *r = find_span((uintptr_t)buf, 4 * pg);
+    EXPECT("protected pages starts at 0", 0, r ? prot_pages(r) : -1);   // PEANUTS: #729
+    nvn_dirty_protect(buf, 4 * pg);
+    EXPECT("protected pages is 4 after protecting 4 pages", 4, r ? prot_pages(r) : -1);   // PEANUTS: #729
+    nvn_dirty_protect(buf, 4 * pg);   // re-protecting already-protected pages does not double-count
+    EXPECT("protected pages stays 4 after re-protecting already-protected pages", 4, r ? prot_pages(r) : -1);   // PEANUTS: #729
+    prep_write(buf, 2 * pg);
+    EXPECT("protected pages drops to 2 after prep_write on 2 pages", 2, r ? prot_pages(r) : -1);   // PEANUTS: #729
+    uint64_t f0, p0, f1, p1;
+    nvn_dirty_stats(&f0, &p0);
+    prep_write(buf, 2 * pg);   // already PG_NONE: skips CAS and leaves g_preps unchanged
+    nvn_dirty_stats(&f1, &p1);
+    EXPECT("prep_write on PG_NONE pages skips unprotect work", 0, (long long)(p1 - p0));
+    EXPECT("protected pages stays 2", 2, r ? prot_pages(r) : -1);   // PEANUTS: #729
+    ((volatile uint8_t *)buf)[2 * pg] = 0x11;   // faults on page 2
+    ((volatile uint8_t *)buf)[3 * pg] = 0x22;   // faults on page 3 (or released in fault_run with page 2)
+    EXPECT("protected pages drops to 0 after remaining pages unprotect", 0, r ? prot_pages(r) : -1);   // PEANUTS: #729
+    nvn_dirty_stats(&f0, &p0);
+    prep_write(buf, 4 * pg);   // no page of the range protected: nothing to unprotect   // PEANUTS: #729
+    nvn_dirty_stats(&f1, &p1);
+    EXPECT("prep_write over a range with no protected page unprotects nothing", 0, (long long)(p1 - p0));   // PEANUTS: #729
+    nvn_dirty_remove_range(buf); munmap(buf, 4 * pg);
+}
+
+static uint8_t *g_stress_mem;
+static size_t g_stress_pg;
+static void *stress_protect(void *arg) { (void)arg; for (int i = 0; i < 2000; i++) nvn_dirty_protect(g_stress_mem, 4 * g_stress_pg); return NULL; }
+static void *stress_write(void *arg) {
+    (void)arg;
+    for (int i = 0; i < 2000; i++) {
+        size_t p = (size_t)(i & 3) * g_stress_pg;
+        prep_write(g_stress_mem + p, 16);
+        ((volatile uint8_t *)g_stress_mem)[p] = (uint8_t)i;
+    }
+    return NULL;
+}
+static void *stress_prep(void *arg) {
+    (void)arg;
+    for (int i = 0; i < 2000; i++) {
+        size_t p = (size_t)((i * 3) & 3) * g_stress_pg;
+        prep_write(g_stress_mem + p, 64);
+    }
+    return NULL;
+}
+static void concurrent_stress(size_t pg) {
+    g_stress_pg = pg;
+    g_stress_mem = mmap(NULL, 4 * pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (g_stress_mem == MAP_FAILED) { perror("mmap"); g_fail++; return; }
+    nvn_dirty_add_range(g_stress_mem, 4 * pg);
+    uint64_t stamp = nvn_dirty_now();
+    pthread_t t1, t2, t3;
+    pthread_create(&t1, NULL, stress_protect, NULL);
+    pthread_create(&t2, NULL, stress_write, NULL);
+    pthread_create(&t3, NULL, stress_prep, NULL);
+    pthread_join(t1, NULL); pthread_join(t2, NULL); pthread_join(t3, NULL);
+    prep_write(g_stress_mem, 4 * pg);
+    range_t *r = find_span((uintptr_t)g_stress_mem, 4 * pg);
+    EXPECT("stress: protected pages returns to 0 after full prep_write", 0, r ? prot_pages(r) : -1);   // PEANUTS: #729
+    int all_none = r != NULL, all_writable = 1;
+    int fd = open("/dev/zero", O_RDONLY);
+    for (int k = 0; k < 4; k++) {
+        if (r && atomic_load(&r->state[k]) != PG_NONE) all_none = 0;
+        if (fd < 0 || read(fd, g_stress_mem + (size_t)k * pg, 16) != 16) all_writable = 0;
+    }
+    if (fd >= 0) close(fd);
+    EXPECT("stress: all 4 pages in PG_NONE state", 1, all_none);
+    EXPECT("stress: all 4 pages writable via read()", 1, all_writable);
+    EXPECT("stress: writes recorded as dirty", 1, nvn_dirty_since(g_stress_mem, 4 * pg, stamp));
+    nvn_dirty_remove_range(g_stress_mem); munmap(g_stress_mem, 4 * pg);
+}
+
 int main(void) {
     crash_install();
     size_t pg = (size_t)getpagesize();
@@ -140,5 +220,7 @@ int main(void) {
     stamp_order(pg);
     generation_publish(pg, 0);
     generation_publish(pg, 1);
+    prot_states(pg);   // PEANUTS: bounded WriteTexels dirty prep, #403 (0.1.8)
+    concurrent_stress(pg);
     printf("t_dirty_race: %s\n", g_fail ? "FAILED" : "all passed"); return g_fail != 0;
 }

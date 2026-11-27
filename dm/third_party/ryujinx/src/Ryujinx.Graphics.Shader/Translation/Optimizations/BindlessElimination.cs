@@ -83,6 +83,130 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             }
         }
 
+        // PEANUTS: a handle the game's compiler spilled to local memory (STL) and reloads (LDL) before the access. Ryujinx does not follow values through local memory,
+        // so such an access had no handle source and was removed: Hogwarts Legacy's Niagara GPU simulation (c8974ea070ce1208) lost 55 of its particle data image
+        // accesses, its particles never aged or died, and a spell's effect stayed on screen as a bright disc. A load from a constant word of local memory takes the c[2]
+        // word every store to that word writes, when they all write the same one (through phis; undefined leaves are paths where nothing was stored) and no store
+        // to local memory has a computed address. Anything else keeps the old path
+        // PEANUTS: only the shader's own local memory (l[], ResourceManager.LocalMemoryId) is followed: GlobalToStorage's gmem_vec and the other local memories have their
+        // own words at the same offsets. A call to one of the shader's own subroutines (CAL; ids below HelperFunctionManager.OwnFunctionCount) may write l[] where this
+        // function cannot see it, so such a function keeps the old path; the helpers later passes add (ids from OwnFunctionCount on) do not touch l[]
+        public static void ForwardLocalHandles(BasicBlock[] blocks, ResourceManager resourceManager, HelperFunctionManager hfm, IGpuAccessor gpuAccessor)
+        {
+            int lmem = resourceManager.LocalMemoryId;
+
+            if (lmem < 0)
+            {
+                return;
+            }
+
+            Dictionary<int, List<Operand>> stored = new();
+
+            foreach (BasicBlock block in blocks)
+            {
+                foreach (INode node in block.Operations)
+                {
+                    if (node is Operation call && call.Inst == Instruction.Call && call.SourcesCount > 0 && call.GetSource(0).Type == OperandType.Constant &&
+                        call.GetSource(0).Value < hfm.OwnFunctionCount)
+                    {
+                        return;   // PEANUTS: a subroutine of the shader's own may store to l[]
+                    }
+
+                    if (node is Operation op && op.Inst == Instruction.Store && op.StorageKind == StorageKind.LocalMemory && IsLmem(op.GetSource(0), lmem))
+                    {
+                        if (op.SourcesCount != 3)
+                        {
+                            return;   // PEANUTS: not the (memory, offset, value) form this pass reads
+                        }
+
+                        Operand offset = op.GetSource(1);
+
+                        if (offset.Type != OperandType.Constant)
+                        {
+                            return;   // a store at a computed address may write any word
+                        }
+
+                        if (!stored.TryGetValue(offset.Value, out List<Operand> values))
+                        {
+                            stored[offset.Value] = values = new();
+                        }
+
+                        values.Add(op.GetSource(2));
+                    }
+                }
+            }
+
+            if (stored.Count == 0)
+            {
+                return;
+            }
+
+            int forwarded = 0;
+
+            foreach (BasicBlock block in blocks)
+            {
+                foreach (INode node in block.Operations)
+                {
+                    if (node is TextureOperation texOp && (texOp.Flags & TextureFlags.Bindless) != 0 && texOp.GetSource(0).AsgOp is Operation)
+                    {
+                        Operand handle = LocalHandle(texOp.GetSource(0), stored, lmem, 0);
+
+                        if (handle != null)
+                        {
+                            texOp.SetSource(0, handle);
+                            forwarded++;
+                        }
+                    }
+                }
+            }
+
+            if (forwarded != 0)
+            {
+                gpuAccessor.Log($"Bindless handles taken through local memory: {forwarded}.");
+            }
+        }
+
+        private static bool IsLmem(Operand memory, int lmem) => memory.Type == OperandType.Constant && memory.Value == lmem;   // PEANUTS: l[] only
+
+        private static Operand LocalHandle(Operand operand, Dictionary<int, List<Operand>> stored, int lmem, int depth)
+        {
+            if (IsC2Word(operand))
+            {
+                return operand;
+            }
+
+            if (depth > 4 || operand.AsgOp is not Operation op || op.Inst != Instruction.Load || op.StorageKind != StorageKind.LocalMemory ||
+                op.SourcesCount != 2 || !IsLmem(op.GetSource(0), lmem) ||   // PEANUTS: a load of l[] in the (memory, offset) form
+                op.GetSource(1).Type != OperandType.Constant || !stored.TryGetValue(op.GetSource(1).Value, out List<Operand> values))
+            {
+                return null;
+            }
+
+            Operand one = null;
+
+            foreach (Operand value in values)
+            {
+                foreach (Operand leaf in PhiLeaves(value))
+                {
+                    if (leaf.Type == OperandType.Undefined)
+                    {
+                        continue;
+                    }
+
+                    Operand word = LocalHandle(leaf, stored, lmem, depth + 1);
+
+                    if (word == null || (one != null && one.Value != word.Value))
+                    {
+                        return null;
+                    }
+
+                    one = word;
+                }
+            }
+
+            return one;
+        }
+
         // nxnative: NVN keeps every texture and image handle in c[2]. When a handle reaches the instruction through phis whose other inputs are not made of c[2]
         // words (undefined, or another value the compiler kept in the same register on a path where the predicated read does not run: float arithmetic, texture
         // results, uniform words), the read can only name a texture those c[2] words give. Unreal's Niagara vertex factories read particle attributes this way, under a
@@ -93,8 +217,23 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
         // when none does, the path that got there does not use the result, and the last one is taken. The caller converts this operation as usual.
         // Every use of a handle shares one binding, typed by the instructions that read it, so a candidate that other reads use as a texture of another shape (a 2D array
         // where this read is 2D: two of Unreal's global pixel shaders in FINAL FANTASY RESONANCE) would make the read invalid and is left out. Those reads are converted in a
-        // second sweep (deferSeveral), once every other read has registered its texture
+        // second sweep (deferSeveral), once every other read has registered its texture.
+        // A game's own uniform buffer holds other data than handles, so a word of it alone is no handle here, but a texture word ORed with a sampler word of its bank or a constant sampler is one: Unreal
+        // Engine 5.4 on the Switch 2 keeps its handles in c[3] and builds them under a guard (R = c[3][a]; R |= c[3][b]) for a read under a guard Utils.FindLastOperation cannot tie to it: !UP0
+        // and !P0 with UP0 the vote of P0, P4 and P5 with P5 = P4 && !P1, and P6 and a branch over !P6. The phi then also takes the handle's first word and what the register held before.
+        // With the OR unguarded the phi lies on its source, not on the handle.
+        // A handle whose words the shader loads from memory on some path (a Load, or a global load GlobalToStorage served through a helper: IsLoaded) is a real
+        // bindless access, also as a source of the OR, for a read GenerateBindlessAccess indexes the pools for (pooled: a sampled texture other than a buffer texture): that reads the
+        // texture the handle names whatever its source. Other reads keep their candidates for those leaves (their slot arrays take c[2]'s handles only). PRAGMATA's
+        // compute shader 02e1292114121308 reads its texture with (an ID from a material record, through the pool table) | constant sampler 0x104, under the guard that loads the ID; the
+        // register held c[24] + 0x114 (a pushed buffer address's high word) on the other path, and that word alone was taken as the handle: the host had no slot for it and the dispatch ran
+        // without its shader
         private enum TableHandle { None, Set, Deferred }
+
+        // A global load GlobalToStorage served is a copy that keeps the load's storage kind, of its helper's result (or of 0 where it dropped the load): Copy.GlobalMemory(Call)
+        private static bool IsLoaded(Operand leaf) => leaf.AsgOp is Operation op && (op.Inst is Instruction.Load or Instruction.Call || (op.Inst == Instruction.Copy && op.StorageKind != StorageKind.None));
+
+        private static bool IsPooled(TextureOperation texOp) => !texOp.Inst.IsImage() && (texOp.Type & SamplerType.Mask) != SamplerType.TextureBuffer;   // as GenerateBindlessAccess
 
         private static TableHandle TryTableHandle(BasicBlock block, ResourceManager resourceManager, IGpuAccessor gpuAccessor, TextureOperation texOp, LinkedListNode<INode> node, bool deferSeveral)
         {
@@ -115,9 +254,16 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                 }
                 else if (!texOp.Inst.IsImage() && leaf.AsgOp is Operation orOp && orOp.Inst == Instruction.BitwiseOr)
                 {
-                    foreach (Operand texture in PhiLeaves(orOp.GetSource(0)))
+                    List<Operand> textures = PhiLeaves(orOp.GetSource(0)), samplers = PhiLeaves(orOp.GetSource(1));
+
+                    if (IsPooled(texOp) && (textures.Exists(IsLoaded) || samplers.Exists(IsLoaded)))
                     {
-                        foreach (Operand sampler in PhiLeaves(orOp.GetSource(1)))
+                        return TableHandle.None;   // loaded from memory on some path (above)
+                    }
+
+                    foreach (Operand texture in textures)
+                    {
+                        foreach (Operand sampler in samplers)
                         {
                             (Operand t, Operand sm) = IsSamplerWord(texture) && !IsSamplerWord(sampler) ? (sampler, texture) : (texture, sampler);   // either order, as TryConvertBindless
 
@@ -128,7 +274,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                         }
                     }
                 }
-                else if (leaf.AsgOp is Operation load && load.Inst == Instruction.Load)
+                else if (leaf.AsgOp is Operation { Inst: Instruction.Load } || (IsPooled(texOp) && IsLoaded(leaf)))
                 {
                     return TableHandle.None;   // a handle loaded from memory or an input is a real bindless access (GenerateBindlessAccess)
                 }
@@ -213,6 +359,11 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             gpuAccessor.Log(found.Count == 1
                 ? "Bindless handle taken from the one c[2] handle among its phi inputs."
                 : $"Bindless handle chosen at run time among {found.Count} c[2] handles of its phi inputs.");
+
+            if (Environment.GetEnvironmentVariable("DMSH_BINDLESS_TRACE") != null)   // nxnative: what the handle was made of, for a diagnosis (dmsh_xlate on one job)
+            {
+                Console.Error.WriteLine($"bindless handle from {found.Count} phi candidate(s): {Describe(handle, 0)}");
+            }
 
             return TableHandle.Set;
         }
@@ -350,7 +501,14 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
             Operand bindlessHandle = texOp.GetSource(0);
 
-            if (!IsBindlessHandleAllowed(bindlessHandle))
+            // nxnative: a sampled texture other than a buffer texture is indexed in the game's whole texture and sampler pools (the replay binds them by ID: dmsh_build.py pool_arrays,
+            // nvn_mtl.m pool_gpu), so its arrays take the pool lengths. Buffer textures and images keep arrays of NvnSlotArrayLength, which the replay binds slot by slot (tex_dyn_slots)
+            bool pooled = !texOp.Inst.IsImage() && (texOp.Type & SamplerType.Mask) != SamplerType.TextureBuffer;
+
+            // nxnative: a pooled read takes its handle from any source. Its texture ID indexes the pool as the GPU's does, so where the handle comes from does not matter; a handle the
+            // shader computes (RE Engine: a heap index from game memory or a uniform buffer, clamped to its range and ORed with a sampler ID) was deleted and read 0 before.
+            // The slot arrays of images and buffer textures keep Ryujinx's limit: the replay binds them only for handles from c2's tables
+            if (!pooled && !IsBindlessHandleAllowed(bindlessHandle))
             {
                 return false;
             }
@@ -361,10 +519,6 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
             block.Operations.AddBefore(node, new Operation(Instruction.BitwiseAnd, textureHandle, bindlessHandle, OperandHelper.Const(0xfffff)));
             block.Operations.AddBefore(node, new Operation(Instruction.ShiftRightU32, samplerHandle, bindlessHandle, OperandHelper.Const(20)));
-
-            // nxnative: a sampled texture other than a buffer texture is indexed in the game's whole texture and sampler pools (the replay binds them by ID: dmsh_build.py pool_arrays,
-            // nvn_mtl.m pool_gpu), so its arrays take the pool lengths. Buffer textures and images keep arrays of NvnSlotArrayLength, which the replay binds slot by slot (tex_dyn_slots)
-            bool pooled = !texOp.Inst.IsImage() && (texOp.Type & SamplerType.Mask) != SamplerType.TextureBuffer;
 
             int texturePoolLength = pooled ? Math.Max(BindlessToArray.MinimumArrayLength, gpuAccessor.QueryTextureArrayLengthFromPool()) : NvnSlotArrayLength;
 

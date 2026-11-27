@@ -43,7 +43,7 @@ class OutputsThatWent(unittest.TestCase):
     outputs before the pack step uses them, and runs again when they went (OutputsJvmTest checks Outputs.redo and the checks themselves)"""
     def test_wired(self):
         s = PACK_SERVICE.read_text(encoding='utf-8')
-        work = s[s.index('private void work()'):s.index('private void finished()')]
+        work = s[s.index('private void work()'):s.index('private void finished(')]   # finished(Thread w) since #150 (PEANUTS, 0.1.8)
         self.assertLess(work.index('dropMissing(j, "before it goes on")'), work.index('while ((i = j.next()) >= 0)'), 'checked before the steps run')
         self.assertIn('j.codeModules(Outputs.codeModules(j.pack()))', work, 'the rewrite records the modules it wrote')
         pack = s[s.index('case "pack": {'):s.index('default:\n                return "unknown step "')]
@@ -55,6 +55,23 @@ class OutputsThatWent(unittest.TestCase):
         self.assertIn('Outputs.libraryComplete(shaderCache(), BuildConfig.NX_DMSH_VK_CHAIN)', job)
         fake = (SRC.parent / 'FakeEngine.java').read_text(encoding='utf-8')
         self.assertIn('".android.key"', fake, 'the simulated rewrite writes the key the check looks for')
+
+
+
+class ShaderResultsInAppStorage(unittest.TestCase):
+    """The shaders step's results (DMSH_VK_RESULTS) are a file a shader. Beside the job on shared storage each was written, synced and renamed through FUSE,
+    the folder grew to the profile's whole count, and Mario Tennis Fever's 35,045 took over two hours on an Odin 3, its cores mostly idle. They go where
+    the split's kept scan results are, in the app's own storage (Outputs.results; OutputsJvmTest checks the rule)"""
+    def test_wired(self):
+        s = PACK_SERVICE.read_text(encoding='utf-8')
+        self.assertNotIn('new File(od, "xlate")', s)
+        self.assertNotIn('new File(j.dir(), "xlate")', s)
+        self.assertIn('xlate = j.results(this)', s)
+        self.assertIn('PackEngine.setenv("DMSH_VK_RESULTS", xlate.getPath())', s)
+        job = (SRC.parent / 'Job.java').read_text(encoding='utf-8')
+        self.assertIn('Outputs.results(dir(), c.getNoBackupFilesDir(), titleId())', job)
+        ondevice = (SRC.parent / 'Ondevice.java').read_text(encoding='utf-8')
+        self.assertIn('j.deleteResults(a)', ondevice, "Delete working files deletes them too")
 
 
 if __name__ == '__main__':

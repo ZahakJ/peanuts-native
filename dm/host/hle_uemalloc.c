@@ -48,19 +48,41 @@ static void used(int64_t d) {
     while (after > peak && !atomic_compare_exchange_weak(&g_peak, &peak, after)) {}
     if (after > peak && after >> 28 != peak >> 28) LOG("[mem] Unreal heap (host malloc zone) up to %.2f GB in use", after / 1073741824.0);
 }
-static size_t align_of(uint32_t a) { return a > 16 ? a : 16; }   // 0 = DEFAULT_ALIGNMENT, 16 bytes as Binned3 gives
+static bool ue4_page_allocations;   // PEANUTS: page alignment outside the small pools (UE 4.27, #236)
+static uint32_t align_of(size_t n, uint32_t a) {
+    // UE4 Binned3 uses virtual pages outside its small pools. SDK workspaces can depend on this stronger alignment.
+    if (ue4_page_allocations && (a > 16 || n > 128 * 1024) && a < 4096) return 4096;
+    return a > 16 ? a : 16;
+}
+// The size asked of the platform's malloc for a 16-byte-aligned block. C requires malloc's alignment only for the types that fit in the size, and jemalloc (some Android
+// builds use it instead of Scudo) keeps an 8-byte size class at 8-byte alignment; Unreal's FMemory promises 16 for every size, and PhysX's foundation allocator refuses a
+// pointer that is not 16-aligned (returns null). Every size class from 16 up is a multiple of 16 in both allocators, so a size of at least 16 gets 16-aligned memory
+static size_t malloc16_size(size_t n) { return n < 16 ? 16 : n; }   // PEANUTS(upstream-candidate): #455
 static void *alloc(size_t n, uint32_t a) {
-    void *p = align_of(a) == 16 ? plat_zone_malloc(g_zone, n ? n : 1) : plat_zone_memalign(g_zone, align_of(a), n ? n : 1);
+    a = align_of(n, a);   // PEANUTS: #236
+    void *p = a == 16 ? plat_zone_malloc(g_zone, malloc16_size(n)) : plat_zone_memalign(g_zone, a, n ? n : 1);   // PEANUTS(upstream-candidate): #455
     if (p) used((int64_t)plat_malloc_size(p));
     return p;
 }
-static void release(void *p) { if (p) { used(-(int64_t)plat_malloc_size(p)); plat_zone_free(g_zone, p); } }
+// DM_UE_FREE_CHECK=1 (diagnostic): a block freed or moved by realloc while it holds the source of a live MapMemory (a thread stack moved into the stack region) is logged with
+// [RED]: UnmapMemory copies the stack back over the source, so a block freed before that is written after its reuse
+static int free_check(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_UE_FREE_CHECK"); v = e && *e == '1'; } return v; }
+static void check_freed(void *p, const char *how) {
+    if (!p || !free_check()) return;
+    int dm_map_source_overlap(uint64_t addr, uint64_t size, uint64_t *s, uint64_t *n);   // hle_svc.c
+    uint64_t s, n, sz = plat_malloc_size(p);
+    if (dm_map_source_overlap((uint64_t)(uintptr_t)p, sz, &s, &n)) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 32)
+        LOG("[RED] Unreal heap: block %p +%#llx %s while it holds the source of a live MapMemory (%#llx +%#llx): its UnmapMemory will copy a stack over it", p, (unsigned long long)sz, how, (unsigned long long)s, (unsigned long long)n); }
+}
+static void release(void *p) { if (p) { check_freed(p, "freed"); used(-(int64_t)plat_malloc_size(p)); plat_zone_free(g_zone, p); } }
 static void *realloc_aligned(void *p, size_t n, uint32_t a) {
     if (!p) return alloc(n, a);
     if (!n) { release(p); return NULL; }
     size_t old = plat_malloc_size(p);
-    if (align_of(a) == 16) { void *q = plat_zone_realloc(g_zone, p, n); if (q) used((int64_t)plat_malloc_size(q) - (int64_t)old); return q; }
-    if (!((uintptr_t)p & (align_of(a) - 1)) && old >= n) return p;
+    if (free_check()) check_freed(p, "reallocated");
+    a = align_of(n, a);   // PEANUTS: #236
+    if (a == 16) { void *q = plat_zone_realloc(g_zone, p, malloc16_size(n)); if (q) used((int64_t)plat_malloc_size(q) - (int64_t)old); return q; }   // PEANUTS(upstream-candidate): #455
+    if (!((uintptr_t)p & (a - 1)) && old >= n) return p;
     void *q = alloc(n, a); if (!q) return NULL;
     memcpy(q, p, old < n ? old : n); release(p); return q;
 }
@@ -85,7 +107,8 @@ static void *m_Realloc32(void *self, void *p, uint32_t n, uint32_t a) { return m
 static uint32_t m_QuantizeSize32(void *self, uint32_t n, uint32_t a) { (void)self; (void)a; size_t q = plat_malloc_good_size(n); return q > UINT32_MAX ? n : (uint32_t)q; }
 static bool m_GetAllocationSize32(void *self, void *p, uint32_t *out) { (void)self; if (!p) return false; *out = (uint32_t)plat_malloc_size(p); return true; }
 static void m_Nothing(void *self) { (void)self; }   // Trim (its bool argument is ignored), the thread-local cache setup and teardown, DumpAllocatorStats
-static void *g_vt[NSLOT];
+static void *g_vt_storage[2 + NSLOT];   // PEANUTS: keep the Itanium offset-to-top and RTTI words before the address point
+static void **const g_vt = g_vt_storage + 2;
 static const char *g_what;
 
 // Observation gate OBS_UE_MALLOC, on the cut constructor call: the object in the register the gate number's upper bits name (x0), before anything calls it
@@ -99,17 +122,39 @@ static void obj_made(uint64_t *regs, int param) {
 // FRunnableThreads take theirs from inside larger allocations, so a stack is not always a block start, and malloc has no cheap lookup from an interior pointer), and
 // nn::os::CreateThread moves such a stack into the stack region with svcMapMemory, whose source must be backed memory (hle_svc.c map_source_backed): this heap lives
 // outside the guest block, so the check refused it and the SDK aborted in MapAliasStack before the game started (the caller has already checked the guest block's own regions)
+// The range may span several host mappings: Android's Scudo maps its heap in pieces that /proc/self/maps lists as separate entries (Orbitals' first thread stack, 16 KB at
+// 0x6fd233f000, lay across 0x6fd2301000+0x40000 and the next entry), so each mapping from a on is taken in turn, all of them read-write and with no gap between them
 int dm_ue_heap_owns(uint64_t a, uint64_t n) {
-    if (!g_zone || !a || !n) return 0;
+    if (!g_zone || !a || !n || n > UINT64_MAX - a) return 0;
     int dm_guest_as_contains(uintptr_t a);   // hle_svc.c
     if (dm_guest_as_contains((uintptr_t)a) || dm_guest_as_contains((uintptr_t)(a + n - 1))) return 0;   // inside the guest block: not this heap
+    for (uint64_t cur = a, end = a + n; cur < end;) {
+        uint64_t at = 0, sz = 0; int prot = 0;
+        if (plat_mem_region(cur, &at, &sz, &prot) || at > cur || !sz || (prot & (PROT_READ | PROT_WRITE)) != (PROT_READ | PROT_WRITE)) return 0;
+        cur = at + sz;
+    }
+    return 1;
+}
+
+// Why dm_ue_heap_owns refuses [a, a + n), in a sentence for MapMemory's refusal line (the host mapping the platform reports around a)
+void dm_ue_heap_why(uint64_t a, uint64_t n, char *buf, size_t len) {
+    int dm_guest_as_contains(uintptr_t a);   // hle_svc.c
     uint64_t at = 0, sz = 0; int prot = 0;
-    if (plat_mem_region(a, &at, &sz, &prot)) return 0;
-    return at <= a && a + n <= at + sz && (prot & (PROT_READ | PROT_WRITE)) == (PROT_READ | PROT_WRITE);
+    if (!g_zone) snprintf(buf, len, "no host Unreal heap");
+    else if (dm_guest_as_contains((uintptr_t)a) || dm_guest_as_contains((uintptr_t)(a + n - 1))) snprintf(buf, len, "inside the guest block");
+    else {   // the first mapping of the walk dm_ue_heap_owns makes that does not hold
+        uint64_t cur = a;
+        while (cur < a + n && !plat_mem_region(cur, &at, &sz, &prot) && at <= cur && sz && (prot & (PROT_READ | PROT_WRITE)) == (PROT_READ | PROT_WRITE)) cur = at + sz;
+        if (cur >= a + n) snprintf(buf, len, "host mappings cover it read-write");
+        else if (plat_mem_region(cur, &at, &sz, &prot)) snprintf(buf, len, "no host mapping at or after %#llx", (unsigned long long)cur);
+        else snprintf(buf, len, "at %#llx: host mapping %#llx+%#llx prot %d%s", (unsigned long long)cur, (unsigned long long)at, (unsigned long long)sz, prot,
+                      at > cur ? " (starts after it: unmapped)" : " (not read-write)");
+    }
 }
 
 // The host's vtable over the guest's (the trivial slots stay the guest's), and the zone behind it
 static void fill(const uint8_t *vtable, int L, const char *what) {
+    ue4_page_allocations = L == UE4_27;   // PEANUTS: #236
     memcpy(g_vt, vtable, sizeof g_vt[0] * k_lay[L].nslot);
     bool s32 = k_lay[L].size32;
     g_vt[k_lay[L].malloc_] = s32 ? (void *)m_Malloc32 : (void *)m_Malloc; g_vt[k_lay[L].realloc_] = s32 ? (void *)m_Realloc32 : (void *)m_Realloc;
@@ -131,6 +176,8 @@ void dm_ue_malloc_install(void) {
             if (L < 0) { LOG("[RED] main: Unreal's FMallocBinned3 has its name getter at slot %u, a layout the host does not know: Unreal's own allocator runs on cut code", m->ue_malloc_slot); return; }
             if (!gate_obs_present(OBS_UE_MALLOC)) { LOG("[RED] main: the fixups name Unreal's FMallocBinned3 but main has no allocator gate: the allocator would have no vtable"); return; }
             static char what[64]; snprintf(what, sizeof what, "main %.8s", m->build_id);
+            // PEANUTS(upstream-candidate): the rewriter verified this primary header. Preserve RTTI in the replacement.
+            memcpy(g_vt_storage, b + m->ue_malloc_vt - 2 * sizeof g_vt[0], 2 * sizeof g_vt[0]);
             fill(b + m->ue_malloc_vt, L, what);
             gate_obs_set(OBS_UE_MALLOC, obj_made);
             return;

@@ -43,6 +43,9 @@ final class DriverFetch {
         {"Weab-chan/freedreno_turnip-CI", "Weab-chan Freedreno CI"},
         {"crueter/GameHub-8Elite-Drivers", "GameHub Adreno 8xx"},
         {"StevenMXZ/Adreno-Tools-Drivers", "StevenMXZ Turnip and Qualcomm"},
+        {"Balemuni/Balemunis-Aurora", "Balemuni Turnip"},   // PEANUTS: Android driver releases
+        {"JimVulkan/mali-panvk", "PanVK for Mali"},   // PEANUTS: Android driver releases
+        {"faux123/panvk-faux123-driver-rp4pro", "PanVK faux123"},   // PEANUTS: PanVK with placed memory maps (#262)
     };
 
     private static final long MAX_ZIP = 512L << 20;
@@ -84,7 +87,7 @@ final class DriverFetch {
     static List<Asset> list(String repo) throws IOException, JSONException {
         HttpsURLConnection c = open("https://api.github.com/repos/" + repo + "/releases?per_page=30", "application/vnd.github+json");
         String body;
-        try (InputStream in = c.getInputStream()) { body = new String(in.readAllBytes(), StandardCharsets.UTF_8); }
+        try (InputStream in = c.getInputStream()) { body = new String(Streams.readAll(in), StandardCharsets.UTF_8); }   // PEANUTS: Android 12 (Streams: the same call from API 33)
         finally { c.disconnect(); }
         List<Asset> out = new ArrayList<>();
         JSONArray rel = new JSONArray(body);

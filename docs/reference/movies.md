@@ -4,6 +4,14 @@ The SDK's movie library (`movie::Decoder`, `movie::Extractor`), which the host t
 
 ## Decoder lifecycle
 
+<!-- PEANUTS: SDK 1.3.1's movie module -->
+### SDK 1.3.1's movie::Buffer getters without const
+
+- **Symptom:** `FATAL movie: missing SDK symbol _ZNK5movie6Buffer4DataEv` and an abort (`CRASH sig=6`) when the game's first movie starts.
+- **Cause:** SDK 1.3.1's movie module declares `movie::Buffer::Data`, `Capacity` and `Size` without `const` (`_ZN5movie6Buffer4DataEv`, subsdk4+0x2db30c), where later SDKs have `_ZNK…`: the same functions and calling convention under another mangled name. `hle_movie.c` looked up only the `const` names and stopped the game.
+- **Fix:** `msym2` takes the `const` name, else the older one.
+- **Found on:** [LEGO CITY UNDERCOVER](../../dm/games/010085500130A000/README.md#resolved) (SDK 1.3.1, H.264 movies in MP4): its opening movie plays.
+
 ### The SDK's hardware decoder opens nvdrv
 
 - **Symptom:** abort in NVIDIA's video path (`NvRmChannelOpen` → `NvOsDrvOpen`).
@@ -281,6 +289,15 @@ A decoder hands out as many outputs as it has slots, and while every slot is tak
 - **Check:** `t_codec_video` (the earlier blocks with `DM_CODEC_THREAD=0`; a new block on the decode thread: a picture after Submit returns, the refusal at `CV_HOLD` of pictures and packets together, a flush with packets queued, a finalize with packets queued); not yet run on a Mac for this change. On the phone, Ocarina of Time's four opening streams on `c2.qti.av1.decoder`: 300 pictures in every 5 s, 4.7-6.2 ms a packet, the game finding no picture 0-12 times a stream; the first two streams took 99.0 s for 5,947 pictures and 30.0 s for 1,800 (on time).
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) on a Galaxy S25 (Snapdragon 8 Elite, Turnip): its 1920x1080 AV1 opening movies.
 - **Open:** the long stream with the game's 3D scene behind it took 155.5 s for 9,254 pictures (1.3 s more than 60 fps): the player shows one picture a game frame and skips none, so frames the game itself misses there put the picture behind the sound; that is the game's own frame rate. A 10-bit stream on MediaCodec (P010) is not read: the host logs its colour format and gives no pictures. Each Stop / Flush closes the MediaCodec decoder and makes a new one at the next sequence header (`mav1_reset`) instead of `AMediaCodec_flush`; its cost has not been measured.
+
+### A packet refused while the decoder runs ahead of the player
+
+- **Symptom:** `[RED] nn::codec VP9: a packet refused with 8 pictures waiting for a released buffer and 4 packets for the decode thread`, four times at a movie's start, with the movie playing.
+- **Cause:** no fault by itself: the decoder ran ahead of a player that takes pictures at the movie's pace, and the full queue (`CV_HOLD`, pictures waiting and packets queued together) refused a packet with the protocol's busy result (description 3603). The SDK's movie library takes 3603 as busy, not as a failure (Super Mario Bros. Wonder's program 1, `subsdk0+0xfe00`: it becomes the library's own result `0x7a`; any other failure aborts). What does go wrong is a client that drops the refused packet (Mario Tennis Fever ignores the result): its pictures are lost, and the frames after it may decode corrupt until the next key frame. The old line could not tell the two apart.
+- **Fix:** `hle_codec_video.c` `cv_dec_submit` logs the refusal as an ordinary `[codec] … ahead of the player` line (twice a run) and remembers the refused packet (its time and size); the next packet taken is checked against it, and only a different one gives `[RED] nn::codec VP9 decoder N: a refused packet (time …, … bytes) was not sent again; the client went on with another …`. Stop / Flush forget it.
+- **The queue itself (2026-11-14):** pictures waiting and packets queued counted together against `CV_HOLD` (12), so 5 pictures and 7 packets refused every video packet, and the movie library's demuxer waited on the refused packet with the audio packets behind it in the file unread. Wonder's "playing while online" movie starved its `AudioOut` stream (`audio #1 … 1520 underruns` in 2,000 callbacks, about 1.2 blocks queued at a callback), and its player, which paces the pictures by the sound, stuttered. With the decode thread the packets now queue apart (`CV_QMAX` 64, the event down at `CV_QREADY` 56) and the thread decodes while the pictures have room (`CV_HOLD`), waiting for a release when they do not (`cv_worker`, woken by `drain_from`); without the thread (`DM_CODEC_THREAD=0`) the old count holds.
+- **Check:** on the phone (Wonder's program 1, AYN Thor, Turnip, 2026-11-14): one `ahead of the player` line at the movie's start and no `[RED]` line, so its player sends the refused packet again. `t_codec_video` passes on the Mac (the decode-thread block: 12 pictures, then 64 packets, then a refusal). The movie's sound with the separate queue is not yet checked on the phone.
+- **Found on:** [Super Mario Bros. Wonder - Nintendo Switch 2 Edition](../../dm/games/040015100B514001/README.md): a 960x540 VP9 movie early in the run (four one-picture pools).
 
 ### Green stripes at the top of a movie's first picture (Android, MediaCodec)
 

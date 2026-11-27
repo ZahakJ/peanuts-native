@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from typing import Any   # PEANUTS(upstream-candidate): exec populates this fixture namespace with functions.
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / 'dm/gfx/tools'))
@@ -44,7 +45,7 @@ def bind(n): return struct.pack('<BBHBBHhHBBhHHI', 1, 6, 4 * 64 + n, 0, 0, 1, n,
 def borrowed(*names):
     """Functions of dmsh_build.py by name (vk_android_build.py takes them the same way: borrow)"""
     src = (REPO / 'dm/gfx/tools/dmsh_build.py').read_text()
-    ns = {'os': os, 'collections': collections}
+    ns: dict[str, Any] = {'os': os, 'collections': collections}   # PEANUTS(upstream-candidate): extracted functions join these modules.
     exec(compile(ast.Module(body=[n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name in names], type_ignores=[]), 'dmsh_build.py', 'exec'), ns)
     return [ns[n] for n in names]
 
@@ -68,7 +69,11 @@ def write_lib(path, version, game=GAME, abi='', shaders=(), codec=1):
     for key, ms, c1 in sorted(shaders):
         c1o = put(c1) if c1 else 0; m0, b0 = nm, nb
         for v, s in enumerate(ms):
-            st = zstd.compress(s) if codec == 1 else s
+            # PEANUTS(upstream-candidate): compressed fixture modules require the optional codec.
+            if codec == 1:
+                assert zstd is not None
+                st = zstd.compress(s)
+            else: st = s
             mods += delta.MOD.pack(put(st), len(s), len(st), v, codec, 0); nm += 1
         binds += bind(0); nb += 1
         entries += entry(key, nmods=len(ms), c1=c1, m0=m0, b0=b0, c1_off=c1o)
@@ -107,8 +112,9 @@ class EntryHash(unittest.TestCase):
         L = delta.Library(str(self.tmp / 'A.lib')); good = L.hash_of(0, zstd)[1]
         off, size, stored, *_ = delta.MOD.unpack_from(L.m, L.mo); L.close()
         outcomes = set()
+        # PEANUTS(upstream-candidate): initialize the corruption buffer before its first loop use.
+        d = bytearray((self.tmp / 'A.lib').read_bytes())
         for at in range(stored):
-            d = bytearray((self.tmp / 'A.lib').read_bytes()) if at == 0 else d
             d0 = bytes(d); d[L.blob_off + off + at] ^= 0x5a; (self.tmp / 'B.lib').write_bytes(bytes(d)); d = bytearray(d0)
             L2 = delta.Library(str(self.tmp / 'B.lib'))
             try: outcomes.add('other hash' if L2.hash_of(0, zstd)[1] != good else 'SAME')
@@ -189,8 +195,14 @@ class Manifest(unittest.TestCase):
             self.assertEqual(delta.manifest_problems(text), [], f)
             m = delta.parse_manifest(text)
             self.assertEqual(m['game'], f.parent.name, f)
-            self.assertEqual(set(m['hashes']), profile_keys(f.parent), f'{f}: not the keys a phone builds (its shader_map.tsv, or its shader_seen.tsv with their pairs)')
             hdr = (REPO / 'dm/gfx/nvn/dmsh_chain_vk.h').read_text()
+            # only a manifest of this tree's version must hold exactly the keys a phone builds: an older one serves no phone (it is a full build until it is published again),
+            # and its profile may have gained keys since (shader_seen.tsv) that only a build of that older version could hash
+            # (an excuse-only manifest, hashes none and every row "-": it names the shaders that do not build, so the phone's REQUIRE_ALL step excuses them, and gives no entry to
+            # reuse; written for a version whose full Mac build was not made, Forgejo #339. It is not a published delta, and a phone translates everything else as before)
+            excuse_only = bool(m['hashes']) and set(m['hashes'].values()) == {'-'}
+            if f'"{m["version"]}"' in hdr and not excuse_only:
+                self.assertEqual(set(m['hashes']), profile_keys(f.parent), f'{f}: not the keys a phone builds (its shader_map.tsv, or its shader_seen.tsv with their pairs)')
             if f'"{m["version"]}"' not in hdr: print(f'\n{f} is of version {m["version"]}, older than this tree\'s: phones make a full build until it is published again', file=sys.stderr)
             self.assertNotIn(m['version'], m['from'])
 
@@ -222,9 +234,12 @@ class KeyList(unittest.TestCase):
         cand = delta.reuse_candidates(self.man, keys, set())
         self.assertEqual(cand, [self.A, self.B], 'C did not build on the Mac: translated, never taken')
         got = {k: delta.find_entry(self.man, k, [old], zstd)[0] for k in cand}
-        self.assertEqual(got[self.A].version, '111111111111')
+        reused = got[self.A]
+        assert reused is not None   # PEANUTS(upstream-candidate): unchanged A is reusable.
+        self.assertEqual(reused.version, '111111111111')
         self.assertIsNone(got[self.B], 'B changed in this version: translated')
         L, ent, errs = delta.find_entry(self.man, self.A, [old], zstd)
+        assert ent is not None   # PEANUTS(upstream-candidate): unchanged A has an entry.
         self.assertEqual((ent[0], errs), (self.A, []))
         self.assertEqual(delta.reuse_candidates(self.man, keys, {self.A}), [self.B], 'a key with a result already (an earlier run) is not taken again')
         old.close()
@@ -234,14 +249,19 @@ class KeyList(unittest.TestCase):
         new_old = self.lib('v2.lib', '111111111112', [(self.A, [spirv(9, 9)], b''), (self.B, self.mod[self.B], b'')])
         old_old = self.lib('v1.lib', '111111111111', [(self.A, self.mod[self.A], b''), (self.B, self.mod[self.B], b'')])
         libs = [new_old, old_old]
-        self.assertEqual(delta.find_entry(self.man, self.A, libs, zstd)[0].version, '111111111111', 'A changed in the newer one: the older one\'s is as the manifest has it')
-        self.assertEqual(delta.find_entry(self.man, self.B, libs, zstd)[0].version, '111111111112', 'newest first')
+        reused_a = delta.find_entry(self.man, self.A, libs, zstd)[0]
+        assert reused_a is not None   # PEANUTS(upstream-candidate): one older library holds this fixture entry.
+        self.assertEqual(reused_a.version, '111111111111', 'A changed in the newer one: the older one\'s is as the manifest has it')
+        reused_b = delta.find_entry(self.man, self.B, libs, zstd)[0]
+        assert reused_b is not None   # PEANUTS(upstream-candidate): one older library holds this fixture entry.
+        self.assertEqual(reused_b.version, '111111111112', 'newest first')
         for L in libs: L.close()
         d = bytearray((self.tmp / 'v2.lib').read_bytes()); L = delta.Library(str(self.tmp / 'v2.lib'))
         _, _, _, _, mods = L.entry(L.index[self.B]); off = delta.MOD.unpack_from(L.m, L.mo + delta.MOD.size * 1)[0]; L.close()
         d[L.blob_off + off:L.blob_off + off + 8] = b'\xff' * 8; (self.tmp / 'v2.lib').write_bytes(bytes(d))
         libs = [delta.Library(str(self.tmp / 'v2.lib')), delta.Library(str(self.tmp / 'v1.lib'))]
         L, _, errs = delta.find_entry(self.man, self.B, libs, zstd)
+        assert L is not None   # PEANUTS(upstream-candidate): the undamaged older library remains reusable.
         self.assertEqual(L.version, '111111111111', 'the damaged newest entry passed over')
         for L in libs: L.close()
 
@@ -277,6 +297,42 @@ class KeyList(unittest.TestCase):
         self.assertEqual(delta.phone_keys(mapk, seen, pairs, build_keys), {self.A, self.D}, 'A with its pixel shader D (E is no shader of the map)')
         with self.assertRaises(ValueError): delta.phone_keys(mapk, 'key\tstage\n', pairs, build_keys)
 
+    def test_version_exclusions_survive_pair_expansion(self):
+        # PEANUTS: the three one-version splits reported at the start of shader translation.
+        load_pairs, build_keys = borrowed('load_pairs', 'build_keys')
+        cases = (('010015100B514000', 'v327680', 12817),
+                 ('0100152000022000', 'v1441792', 29650),
+                 ('0100152000022000', 'v1507328', 29651))
+        for title, version, count in cases:
+            with self.subTest(title=title, version=version):
+                profile = REPO / 'dm/games' / title
+                rows = (profile / 'shader_map.tsv').read_text().splitlines()
+                locations = {c[3]: c[4] for c in (r.split('\t') for r in rows) if c[0].endswith('.bin')}
+                if version == 'v1441792':
+                    absent = {k for k, src in locations.items() if src.startswith('/v1507328/')}
+                else:
+                    optional = (profile / 'shader_optional.tsv').read_text().splitlines()
+                    absent = {r.split('\t')[0] for r in optional if r and not r.startswith('#') and version not in r}
+                game = type('Game', (), {'table': lambda self, t: profile / t})()
+                pairs = load_pairs(game, str(profile / 'shader_map.tsv'))
+                wanted = locations.keys() - absent
+                self.assertEqual(len(wanted), count)
+                self.assertTrue(set(build_keys(wanted, locations, pairs)) & absent)
+                self.assertEqual(set(delta.package_keys(wanted, locations, pairs, absent, build_keys)), wanted)
+                self.assertEqual(set(delta.package_keys(set(), locations, pairs, absent, build_keys)), wanted)
+
+    def test_selected_vertex_keeps_required_pixel(self):
+        # PEANUTS: a missing optional pixel must not suppress its required sibling.
+        build_keys, = borrowed('build_keys')
+        locations = dict.fromkeys(('vertex', 'required', 'optional', 'unrelated'))
+        pairs = {'vertex': {'optional', 'required'}}
+        self.assertEqual(delta.package_keys({'vertex'}, locations, pairs, {'optional'}, build_keys),
+                         ['required', 'vertex'])
+        self.assertEqual(delta.package_keys({'vertex'}, locations, pairs, set(), build_keys),
+                         ['optional', 'required', 'vertex'])
+        with self.assertRaises(ValueError):
+            delta.package_keys({'optional'}, locations, pairs, {'optional'}, build_keys)
+
     def test_selected_profiles(self):
         """Every profile with a selected set: its phone keys are the selection with the pixel shaders its pairs name (Pokopia: 8,161)"""
         for seen in sorted((REPO / 'dm/games').glob('*/' + delta.SELECTED)):
@@ -308,7 +364,11 @@ class Abi(unittest.TestCase):
         """dm/gfx/vk_android/vka_abi_compat.h: the older ABIs the replay and the launcher also play were checked against this tree's ABI (VKA_ABI_COMPAT_FOR), none of
         them is this ABI, and the file is not one the digest reads (a row moves no version)"""
         h = (REPO / 'dm/gfx/vk_android/vka_abi_compat.h').read_text()
-        define = lambda n: re.search(rf'#define\s+{n}\s+"([^"]*)"', h).group(1)
+        # PEANUTS(upstream-candidate): required ABI definitions must match before their values are read.
+        def define(n):
+            match = re.search(rf'#define\s+{n}\s+"([^"]*)"', h)
+            assert match is not None
+            return match.group(1)
         self.assertEqual(define('VKA_ABI_COMPAT_FOR'), delta.abi_digest(),
                          'DMSH_VK_ABI moved: check vka_abi_compat.h\'s rows against the ABI headers\' diff, then raise VKA_ABI_COMPAT_FOR (docs/reference/shaders.md)')
         rows = re.findall(r'\{"([0-9a-f]{12})",', h)
@@ -438,12 +498,17 @@ class Launcher(unittest.TestCase):
                                           'vs_0.bin\t0\tvs\t00000000000000bb\tx\nps_0.bin\t0\tps\t00000000000000aa\tx\n')
         self.assertIsNone(pack_android.selected_keys(d), 'no shader_seen.tsv: the whole map')
         (d / 'shader_seen.tsv').write_text('key\tstage\n00000000000000bb\tvertex\n00000000000000dd\tpixel\n')
-        self.assertEqual(','.join(pack_android.selected_keys(d)), self.java('selection', d))
+        selected = pack_android.selected_keys(d)
+        assert selected is not None   # PEANUTS(upstream-candidate): the fixture has shader_seen.tsv.
+        self.assertEqual(','.join(selected), self.java('selection', d))
         seen = sorted(p.parent for p in (REPO / 'dm/games').glob('*/shader_seen.tsv') if (p.parent / 'shader_map.tsv').is_file())
-        self.assertTrue(seen, 'Pokopia (0400A3A01EE4C000) has a selected set')
+        # PEANUTS: upstream asserts Pokopia (0400A3A01EE4C000) has a selected set; that Switch 2 profile is not carried and no Switch 1 profile has one yet: the
+        # fixture above is the check then, and any profile with a shader_seen.tsv is checked below
         for p in seen:
             with self.subTest(profile=p.name):
-                self.assertEqual(','.join(pack_android.selected_keys(p)), self.java('selection', p))
+                selected = pack_android.selected_keys(p)
+                assert selected is not None   # PEANUTS(upstream-candidate): these profiles have shader_seen.tsv.
+                self.assertEqual(','.join(selected), self.java('selection', p))
 
     def test_windows_wrapper_reads_a_keys_file(self):
         """vk_android_win.py "@<file>": the keys of the file, one a line (pack_android.py passes a selected set so on Windows); other arguments as they are"""
@@ -545,8 +610,12 @@ class Launcher(unittest.TestCase):
         self.assertTrue(int(lo2) < int(lo) and int(hi2) < int(hi) and int(lo2) >= 5)
         self.assertRegex(text, r'^about \d+-\d+ minutes$')
         # A whole Prepare: the rewrite and the shaders step, by the game's shader count (DKB 22,852 within the 30-45 minutes measured and estimated, MKW 11,604 less)
-        dkb = [int(x) for x in re.fullmatch(r'about (\d+)-(\d+) minutes', self.java('job', 22852)).groups()]
-        mkw = [int(x) for x in re.fullmatch(r'about (\d+)-(\d+) minutes', self.java('job', 11604)).groups()]
+        dkb_match = re.fullmatch(r'about (\d+)-(\d+) minutes', self.java('job', 22852))
+        assert dkb_match is not None   # PEANUTS(upstream-candidate): require the displayed duration range.
+        dkb = [int(x) for x in dkb_match.groups()]
+        mkw_match = re.fullmatch(r'about (\d+)-(\d+) minutes', self.java('job', 11604))
+        assert mkw_match is not None   # PEANUTS(upstream-candidate): require the displayed duration range.
+        mkw = [int(x) for x in mkw_match.groups()]
         self.assertTrue(dkb[0] >= int(lo) and 40 <= dkb[1] <= 50 and mkw[0] < dkb[0] and mkw[1] < dkb[1], (dkb, mkw))
 
 
@@ -560,6 +629,20 @@ class RequireAll(unittest.TestCase):
         self.assertEqual(delta.not_built_there(self.M, ['00000000000000aa', '00000000000000bb', '00000000000000cc']), {'00000000000000bb'},
                          'a shader the Mac built, or one the manifest lacks, still fails the step')
         self.assertEqual(delta.not_built_there(None, ['00000000000000bb']), set(), 'no manifest of this version: every shader must build')
+
+    def test_manifest_of_a_game_with_unbuilt_shaders_is_of_the_current_chain(self):
+        """Mario Kart World's compute 078997bf631992c5 does not build (Ampere 0x481). A manifest of an older version excuses nothing (load_manifest: not of this version), so
+        the phone's step stopped at 96 % with "1 of 11603 shaders did not build" once the chain moved (0.3.25, Forgejo #339). A game whose manifest has a "-" row needs one
+        of the current chain; it may hold nothing but those rows (the entries a phone can reuse need a full Mac build)"""
+        # PEANUTS(upstream-candidate): fail explicitly when the chain header has no version.
+        chain_match = re.search(r'DMSH_VK_CHAIN "([0-9a-f]{12})"', (REPO / 'dm/gfx/nvn/dmsh_chain_vk.h').read_text())
+        assert chain_match is not None
+        chain = chain_match.group(1)
+        for f in sorted((REPO / 'dm/games').glob('*/vk_delta.tsv')):
+            m = delta.parse_manifest(f.read_text())
+            if '-' in m['hashes'].values():
+                self.assertEqual(m['version'], chain, f'{f.parent.name}: has shaders that do not build, so its manifest must be of DMSH_VK_CHAIN {chain} (a build of '
+                                 'this tree excuses them only then): publish it (vk_android_build.py --publish-delta), or write the "-" rows alone')
 
     def test_entry_as_manifest(self):
         self.assertTrue(delta.entry_as_manifest('-', None), 'not built here, not built on the Mac: as the manifest has it')
@@ -582,7 +665,13 @@ class RequireAll(unittest.TestCase):
 
     def test_mkw_manifest(self):
         """Mario Kart World's manifest: its one shader that builds nowhere is "-", so a phone build of that version is complete without it"""
-        m = delta.parse_manifest((REPO / 'dm/games/0400C3F00006E000/vk_delta.tsv').read_text())
+        # PEANUTS: the profile is a Switch 2 one Peanuts Native does not carry; its manifest (six lines) as it was
+        m = delta.parse_manifest("# The Android shader library delta manifest (dm/gfx/tools/vk_android_delta.py, android/SHADERS.md#delta-updates): the hash of every shader's library entry in\n"
+                                 '# the version below, from a full Mac build; "-" for a shader that did not build. Hashes only. "from" rows: shaders a phone with that older library translates\n'
+                                 'version\tc1eff1d2d8c1\n'
+                                 'game\t0400C3F00006E000\n'
+                                 'inputs\ta2e9850bf2ce\n'
+                                 '078997bf631992c5\t-\n')
         self.assertEqual(sorted(k for k, h in m['hashes'].items() if h == '-'), ['078997bf631992c5'])
 
 

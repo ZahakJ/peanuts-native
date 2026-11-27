@@ -19,10 +19,12 @@ public final class Request {
         public Bad(String code, String message) { super(message); this.code = code; }
     }
 
-    public static final List<String> COMMANDS = Arrays.asList("status", "list", "scan", "nav", "build", "reimport", "prepare", "job", "play", "game", "screens_off", "set", "companion");
+    public static final List<String> COMMANDS = Arrays.asList("status", "list", "scan", "nav", "build", "reimport", "prepare", "job", "play", "game", "screens_off", "set", "companion", "share_build_log", "import_pack");
     static final List<String> FILTERS = Arrays.asList("all", "building", "ready", "build", "not_in_app");
     static final List<String> COMPANION_ACTIONS = Arrays.asList("list", "install", "update", "remove");
     static final List<String> TABS = Arrays.asList("performance", "game", "saves", "storage");
+    /** game's do: stop, ctl (one raw line into the game's control file), then the live controls of the running game (GameLive.ACTIONS) */
+    static final List<String> GAME_ACTIONS = Arrays.asList("stop", "ctl", "fps_cap", "console_mode", "second_screen", "controls");
     private static final Set<String> YES = new HashSet<>(Arrays.asList("true", "1", "on", "yes")), NO = new HashSet<>(Arrays.asList("false", "0", "off", "no"));
 
     public final String cmd, id;
@@ -87,10 +89,17 @@ public final class Request {
             String a = word("do", Arrays.asList("pause", "stop", "resume", "retry", "try_anyway"));
             return "stop".equals(a) ? "pause" : a;   // one button: the build card calls it Stop, the Prepare card Pause
         }
-        if (cmd.equals("game")) { need("do"); return word("do", Arrays.asList("stop", "ctl")); }
+        if (cmd.equals("game")) {
+            if (str("do") == null && str("line") != null) return "ctl";   // a raw line alone is do=ctl
+            need("do");
+            return word("do", GAME_ACTIONS);
+        }
         if (cmd.equals("companion")) { need("do"); return word("do", COMPANION_ACTIONS); }
         return null;
     }
+
+    /** job: whether do was stop (the build card's Stop: this game stops, the build queue goes on) rather than pause (the queue pauses), issue #348 */
+    public boolean stopAsked() { return cmd.equals("job") && "stop".equalsIgnoreCase(str("do")); }
 
     /** A game's companion against the catalog: none (the catalog has none and none is installed), not_installed, installed, update */
     public static String companionState(String catalog, String installed) {
@@ -114,22 +123,28 @@ public final class Request {
                 if (to.equals("game")) titleId(true);
                 break;
             }
-            case "build": case "prepare": case "play": titleId(true); break;
+            case "build": case "prepare": case "play": case "share_build_log": titleId(true); break;
             case "reimport": titleId(true); flag("confirm"); flag("delete_first"); break;   // the question itself is answered where the plan is known (CtlPort.reimport: needs_confirm)
+            case "import_pack": titleId(true); need("path"); break;
             case "job": action(); titleId(false); break;
             case "game": {
                 String a = action();
                 if (a.equals("ctl")) {
                     String line = need("line");
                     if (line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0) throw new Bad("bad_args", "line is one line");
-                } else if (!on("confirm")) throw new Bad("needs_confirm", "game stop ends the game and unsaved progress is lost: add -e confirm true");
+                } else if (a.equals("stop")) {
+                    if (!on("confirm")) throw new Bad("needs_confirm", "game stop ends the game and unsaved progress is lost: add -e confirm true");
+                } else GameLive.check(this, a);
+                titleId(false);   // the live controls: refused when another game runs
                 break;
             }
             case "screens_off": if (flag("on") == null) throw new Bad("bad_args", "screens_off needs -e on true or -e on false"); break;
             case "set": need("key"); need("value"); titleId(false); break;
             case "companion": {
                 String a = action();
-                titleId(!a.equals("list"));
+                if (str("path") != null && !a.equals("install")) throw new Bad("bad_args", "path is for do=install only: a companion from a file on the device");
+                titleId(!a.equals("list") && str("path") == null);   // a file names its game; title_id with it must be that game
+                if (str("path") != null) flag("confirm");   // an older version than the installed one wants confirm (CompanionCmd: needs_confirm)
                 if (a.equals("remove") && !on("confirm")) throw new Bad("needs_confirm", "companion remove deletes the game's companion package: add -e confirm true");
                 break;
             }
@@ -140,7 +155,7 @@ public final class Request {
     /** Whether the command works on the launcher's screen (its pages, the build sheet's choices, the Prepare card), so the launcher has to be in front */
     public boolean needsScreen() throws Bad {
         switch (cmd) {
-            case "nav": case "build": case "reimport": case "prepare": case "play": case "scan": return true;
+            case "nav": case "build": case "reimport": case "prepare": case "play": case "scan": case "import_pack": return true;
             case "screens_off": return on("on");
             case "job": return !"pause".equals(action());
             default: return false;

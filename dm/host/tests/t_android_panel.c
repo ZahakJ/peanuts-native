@@ -23,6 +23,57 @@ static uint64_t run(vkpanel *p, uint64_t t, uint64_t r, int frames, int *lost) {
     return t;
 }
 
+// PEANUTS: exercise the compositor's actual queue deadline, including a producer stall and metadata-free fallback.
+static void deadline_grid_cases(uint64_t r, uint64_t deadline, const char *mode) {
+    const uint64_t anchor = 11000000000ull, period = vkpanel_fit(33333333, r);
+    const uint64_t hold = vkpanel_hold(33333333, r);
+    uint64_t now = anchor + 1000000;
+    vkgrid old = {0}, aware = {0}; int late;
+    uint64_t target = vkgrid_next(&old, anchor, r, 33333333, now, &late);
+    CHECK(target > now && target < now + deadline, "%s: the old future target misses the compositor deadline", mode);
+    target = vkgrid_next_deadline(&aware, anchor, r, 33333333, now, deadline, &late);
+    CHECK(target >= now + deadline && !late && (target - anchor) % r == 0,
+          "%s: the first reachable target is on the measured grid", mode);
+
+    aware.last = 0;
+    uint64_t prev = 0; int wrong_hold = 0, early = 0, nlate = 0;
+    for (int i = 0; i < 2000; i++) {
+        target = vkgrid_next_deadline(&aware, anchor, r, 33333333, now, deadline, &late);
+        wrong_hold += prev && target - prev != hold * r;
+        early += target < now + deadline;
+        nlate += late; prev = target; now += period;
+    }
+    CHECK(!wrong_hold && !early && !nlate, "%s: 2000 steady frames: %d wrong holds, %d too early, %d late",
+          mode, wrong_hold, early, nlate);
+
+    aware.last = 0; prev = 0; now = anchor + 1000000;
+    wrong_hold = early = nlate = 0;
+    for (int i = 0; i < 2000; i++) {
+        // One delayed producer reaches QueuePresent just after the next target's deadline.
+        // The producer then recovers its old cadence; presentation must retain the new phase.
+        uint64_t ready = i == 1000 ? prev + hold * r - deadline + 1 : now;
+        target = vkgrid_next_deadline(&aware, anchor, r, 33333333, ready, deadline, &late);
+        if (i == 1000) CHECK(late && target - prev == (hold + 1) * r,
+                             "%s: missed deadline moves one refresh once", mode);
+        else wrong_hold += prev && target - prev != hold * r;
+        early += target < ready + deadline;
+        nlate += late; prev = target; now += period;
+    }
+    CHECK(nlate == 1 && !wrong_hold && !early, "%s: producer delay: %d late, %d short/long catch-up holds, %d too early",
+          mode, nlate, wrong_hold, early);
+
+    old.last = aware.last = 0; now = anchor + 1000000;
+    for (int i = 0; i < 2000; i++) {
+        if (i == 1000) now += 7 * r;
+        int old_late, new_late;
+        uint64_t fallback = vkgrid_next(&old, anchor, r, 33333333, now, &old_late);
+        target = vkgrid_next_deadline(&aware, anchor, r, 33333333, now, 0, &new_late);
+        CHECK(target == fallback && aware.last == old.last && new_late == old_late,
+              "%s: zero deadline preserves fallback at frame %d", mode, i);
+        now += period;
+    }
+}
+
 int main(void) {
     // ---- the estimate ----
     vkpanel p = {0}; int lost = 0;
@@ -80,7 +131,7 @@ int main(void) {
     { enum { P117 = 8492000, D120 = 8333333 }; vkpanel w = {0}; vkpanel_seed(&w, D120); uint64_t t = 1000000000; int l = 0;
       for (int i = 0; i < 40; i++) { t += 4ull * P117; l += vkpanel_sample(&w, (uint64_t)((int64_t)t + jitter(30000))); }
       CHECK(w.period && vkpn_absdiff(w.period, P117) < 5000 && !l, "4-refresh frames on a 1.9 %% fast driver figure: measured %llu, lost %d", (unsigned long long)w.period, l);
-      CHECK(vkpanel_fit_tol(33333333, w.period, 30) == 4 * w.period && vkpanel_fit(33333333, w.period) == 33333333, "30 fps: four refreshes with a 3 %% tolerance, none with 1 %%");
+      CHECK(vkpanel_fit_tol(33333333, w.period, 30) == 4 * w.period && vkpanel_fit(33333333, w.period) == 4 * w.period, "30 fps: four refreshes with a 3 %% tolerance, and with vkpanel_fit's 2 %% (upstream, 1 %% before)");
       CHECK(vkpanel_fit_tol(16666667, w.period, 30) == 2 * w.period && vkpanel_fit_tol(50000000, w.period, 30) == 6 * w.period, "60 and 20 fps: two and six refreshes");
       CHECK(vkpanel_fit_tol(22222222, w.period, 30) == 22222222 && vkpanel_fit_tol(16666667, 11111111, 30) == 16666667, "45 fps, and 60 on 90 Hz, stay");
       CHECK(vkpanel_fit_tol(16666667, 17400000, 30) == 16666667, "over 3 %% off stays"); }
@@ -91,7 +142,29 @@ int main(void) {
     CHECK(vkpanel_fit(22222222, THOR) == 22222222 && vkpanel_fit(25000000, THOR) == 25000000, "45 and 40 on 59.83 Hz stay");
     CHECK(vkpanel_fit(SIXTY, 11111111) == SIXTY && vkpanel_fit(8333333, THOR) == 8333333, "60 on 90 Hz, 120 on 60 Hz stay");
     CHECK(vkpanel_fit(SIXTY, 0) == SIXTY && vkpanel_fit(0, THOR) == 0, "nothing measured, no pacing");
-    CHECK(vkpanel_fit(SIXTY, 16400000) == SIXTY, "over 1 %% off (60.98 Hz) stays");
+    // PEANUTS: nominal display modes can differ from the measured panel by more than 1 %.
+    // Thor's 120 Hz mode measures 8.4375 ms (118.52 Hz). Producer clocks and the four-refresh
+    // present grid must share that period; 33.333 ms against 33.75 ms accumulates phase error.
+    { const uint64_t r = 8437500, nominal = 8333333;
+      vkpanel measured = {0}; vkpanel_seed(&measured, nominal);
+      uint64_t stamp = 1000000000ull;
+      for (int i = 0; i < 300; i++) { stamp += 4 * r; vkpanel_sample(&measured, stamp); }
+      CHECK(measured.period == r, "nominal 120 Hz measures 118.52 Hz: %llu", (unsigned long long)measured.period);
+      CHECK(vkpanel_fit(nominal, r) == r && vkpanel_fit(SIXTY, r) == 2 * r &&
+            vkpanel_fit(25000000, r) == 3 * r && vkpanel_fit(33333333, r) == 4 * r,
+            "120 / 60 / 40 / 30 Hz producer clocks follow measured 118.52 Hz refreshes");
+      vkgrid g = {0}; uint64_t now = stamp + 1000000, prev = 0; int late, bad = 0, nlate = 0;
+      const uint64_t producer = vkpanel_fit(33333333, measured.period);
+      for (int i = 0; i < 2000; i++) {
+          uint64_t tg = vkgrid_next(&g, stamp, r, 33333333, now, &late);
+          if (prev && tg - prev != 4 * r) bad++;
+          nlate += late; prev = tg; now += producer;
+      }
+      CHECK(!bad && !nlate, "30 Hz producer and grid keep one phase over 2000 frames: %d wrong holds, %d late", bad, nlate);
+    }
+    CHECK(vkpanel_fit(10000000, 10200000) == 10200000 && vkpanel_fit(10000000, 9800000) == 9800000, "2 %% fit boundary in both directions");
+    CHECK(vkpanel_fit(10000000, 10200001) == 10000000 && vkpanel_fit(10000000, 9799999) == 10000000, "outside 2 %% retains the requested clock");
+    CHECK(vkpanel_fit(SIXTY, 16000000) == SIXTY, "60 on a 62.5 Hz panel stays");
 
     // ---- the grid ----
     CHECK(vkpanel_near(1000, 100, 1049) == 1000 && vkpanel_near(1000, 100, 1050) == 1100 && vkpanel_near(1000, 100, 940) == 900 && vkpanel_near(1000, 100, 951) == 1000, "nearest");
@@ -105,7 +178,7 @@ int main(void) {
     { vkgrid g = {0}; uint64_t a = 7000000000ull, now = a + 3000000, prev = 0; int late, nlate = 0, bad = 0, early = 0;
       for (int i = 0; i < 2000; i++) {
           uint64_t anchor = a + (uint64_t)(i / 4) * 8 * THOR, seen = (uint64_t)((int64_t)anchor + jitter(30000));   // the newest reading, a few frames old
-          uint64_t tg = vkgrid_next(&g, seen, THOR, 33333333, now, 0, &late);
+          uint64_t tg = vkgrid_next(&g, seen, THOR, 33333333, now, &late);
           nlate += late; early += tg < now + THOR / 2;
           if (prev && vkpn_absdiff(tg - prev, 2 * THOR) > 70000) bad++;
           prev = tg; now += 2 * THOR;
@@ -115,7 +188,7 @@ int main(void) {
     { vkgrid g = {0}; uint64_t a = 9000000000ull, now = a + 2000000, prev = 0; int late, nlate = 0, bad = 0;
       for (int i = 0; i < 600; i++) {
           if (i == 300) now += THOR * 12 / 10;
-          uint64_t tg = vkgrid_next(&g, a, THOR, SIXTY, now, 0, &late);
+          uint64_t tg = vkgrid_next(&g, a, THOR, SIXTY, now, &late);
           nlate += late;
           if (i == 300) CHECK(late && tg == vkpanel_up(a, THOR, now + THOR / 2) && tg - prev >= 2 * THOR, "the late frame: %llu after the last", (unsigned long long)(tg - prev));
           else if (prev && tg - prev != THOR) bad++;
@@ -126,7 +199,7 @@ int main(void) {
     // a game slower than the panel (16.83 ms a frame on 16.714 ms): one frame in about 144 is held a refresh longer, the others one refresh
     { vkgrid g = {0}; uint64_t a = 1000000000ull, now = a + 1000000, prev = 0; int late, nlate = 0, one = 0, two = 0, other = 0;
       for (int i = 0; i < 3000; i++) {
-          uint64_t tg = vkgrid_next(&g, a, THOR, SIXTY, now, 0, &late);
+          uint64_t tg = vkgrid_next(&g, a, THOR, SIXTY, now, &late);
           nlate += late;
           if (prev) { uint64_t d = (tg - prev) / THOR; if (d == 1) one++; else if (d == 2) two++; else other++; }
           prev = tg; now += 16830000;
@@ -134,23 +207,23 @@ int main(void) {
       CHECK(!other && two >= 19 && two <= 22 && nlate == two, "a slower game: %d at one refresh, %d at two, %d other, %d late", one, two, other, nlate); }
     // a game on the host's 120 Hz tick held to 60 fps by the limiter (the caller passes the limit's period): two refreshes of a 119.66 Hz panel a frame
     { vkgrid g = {0}; uint64_t r = THOR / 2, a = 3000000000ull, now = a + 1000000, prev = 0; int late, bad = 0;
-      for (int i = 0; i < 300; i++) { uint64_t tg = vkgrid_next(&g, a, r, SIXTY, now + (uint64_t)(rnd() % 5000000), 0, &late); if (prev && tg - prev != 2 * r) bad++; prev = tg; now += 2 * r; }
+      for (int i = 0; i < 300; i++) { uint64_t tg = vkgrid_next_deadline(&g, a, r, SIXTY, now + (uint64_t)(rnd() % 5000000), 0, &late); if (prev && tg - prev != 2 * r) bad++; prev = tg; now += 2 * r; }
       CHECK(bad <= 1, "60 fps on 120 Hz, frames ready up to 5 ms apart: %d not two refreshes apart (one start over at most, then there is room)", bad); }
     // no whole hold, or no anchor: no time, and the chain ends
     { vkgrid g = {0}; int late; uint64_t a = 1000000000ull;
-      CHECK(vkgrid_next(&g, a, THOR, SIXTY, a + 1000, 0, &late) && g.last, "a start");
-      CHECK(vkgrid_next(&g, a, THOR, 22222222, a + 20000000, 0, &late) == 0 && !g.last && !late, "45 fps on 60 Hz");
-      CHECK(vkgrid_next(&g, 0, THOR, SIXTY, a, 0, &late) == 0, "no anchor");
+      CHECK(vkgrid_next_deadline(&g, a, THOR, SIXTY, a + 1000, 0, &late) && g.last, "a start");
+      CHECK(vkgrid_next_deadline(&g, a, THOR, 22222222, a + 20000000, 0, &late) == 0 && !g.last && !late, "45 fps on 60 Hz");
+      CHECK(vkgrid_next_deadline(&g, 0, THOR, SIXTY, a, 0, &late) == 0, "no anchor");
       // the clock far behind the chain (a stale chain after a long stop is over eight holds ahead of what a frame can have): starts again
-      uint64_t tg = vkgrid_next(&g, a, THOR, SIXTY, a + 1000, 0, &late); g.last = tg + 100 * THOR;
-      CHECK(vkgrid_next(&g, a, THOR, SIXTY, a + THOR, 0, &late) == vkpanel_up(a, THOR, a + THOR + THOR / 2) && late, "a chain too far ahead starts again"); }
+      uint64_t tg = vkgrid_next_deadline(&g, a, THOR, SIXTY, a + 1000, 0, &late); g.last = tg + 100 * THOR;
+      CHECK(vkgrid_next_deadline(&g, a, THOR, SIXTY, a + THOR, 0, &late) == vkpanel_up(a, THOR, a + THOR + THOR / 2) && late, "a chain too far ahead starts again"); }
     // a lead: the AYN Thor at 117.8 Hz, 30 fps (four refreshes), frames handed over 6 ms before their targets, a 14 ms lead: the chain starts again once, later, and every
     // frame after it keeps at least the lead, four refreshes apart
     { enum { R = 8486000 }; vkgrid g = {0}; uint64_t a = 1000000000, now = a, prev = 0, lead = 14000000; int late = 0, restarts = 0, bad = 0, short_ = 0;
-      uint64_t tg = vkgrid_next(&g, a, R, 33333333, now, lead, &late);
+      uint64_t tg = vkgrid_next_deadline(&g, a, R, 33333333, now, lead, &late);
       CHECK(tg >= now + lead && (tg - a) % R == 0, "the first target at least the lead ahead, on the grid");
       now = tg - 6000000;   // the producer six ms short of the lead from here on, at the panel's pace
-      for (int i = 0; i < 100; i++) { now += 4ull * R; tg = vkgrid_next(&g, a, R, 33333333, now, lead, &late); restarts += late;
+      for (int i = 0; i < 100; i++) { now += 4ull * R; tg = vkgrid_next_deadline(&g, a, R, 33333333, now, lead, &late); restarts += late;
                                       if (prev && i > 1 && tg - prev != 4ull * R) bad++; if (tg < now + lead) short_++; prev = tg; }
       CHECK(restarts == 1 && bad == 0 && short_ == 0, "lead: %d restarts, %d not four refreshes apart after it, %d under the lead", restarts, bad, short_); }
 
@@ -172,6 +245,10 @@ int main(void) {
           CHECK(late_bad == 0 && q.shifts <= (scen ? 2u : 0u) && (scen != 1 || (q.shifts >= 1 && bad > 0)), "release lock, deadline %s: %d intervals not four refreshes after frame 200 (%d in all, last at %d), %llu shifts, %llu resyncs",
                 scen == 1 ? "at the first phase" : scen == 2 ? "away, actual times jittering a refresh" : "away", late_bad, bad, from, (unsigned long long)q.shifts, (unsigned long long)q.resyncs);
       } }
+
+    // PEANUTS: the measured Thor grids and Android-reported queue deadlines at nominal 120/60 Hz.
+    deadline_grid_cases(8437500, 11333333, "Thor 118.52 Hz");
+    deadline_grid_cases(16710000, 16666666, "Thor 59.84 Hz");
 
     printf(fails ? "t_android_panel: %d FAILED\n" : "t_android_panel: all passed\n", fails);
     return fails != 0;

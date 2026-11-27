@@ -13,6 +13,7 @@
 #include <stdatomic.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include "plat_guestmap.h"
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -97,7 +98,7 @@ size_t plat_page_size(void) { return (size_t)getpagesize(); }
 #define GUEST_VA_END (1ull << 39)
 #define GUEST_ALIGN 0x200000ull
 static void *reserve_at(uint64_t at, size_t size) {
-    void *p = mmap((void *)(uintptr_t)at, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+    void *p = mmap((void *)(uintptr_t)at, size, PROT_NONE, PLAT_GUEST_MAP | MAP_FIXED_NOREPLACE, -1, 0);
     if (p == MAP_FAILED) return NULL;
     if ((uint64_t)(uintptr_t)p != at) { munmap(p, size); return NULL; }   // a kernel without MAP_FIXED_NOREPLACE takes the address as a hint only
     return p;
@@ -110,7 +111,7 @@ void *plat_mem_reserve(size_t size) {
     for (uint64_t a = want; !p && a + size <= GUEST_VA_END; a += step) if ((p = reserve_at(a, size))) at = a;
     for (uint64_t a = want & ~(step - 1); !p && a >= 2 * step; a -= step) if ((p = reserve_at(a - step, size))) at = a - step;
     if (!p) {
-        uint8_t *raw = mmap(NULL, size + GUEST_ALIGN, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        uint8_t *raw = mmap(NULL, size + GUEST_ALIGN, PROT_NONE, PLAT_GUEST_MAP, -1, 0);
         if (raw == MAP_FAILED) return NULL;
         p = (void *)(((uintptr_t)raw + GUEST_ALIGN - 1) & ~(uintptr_t)(GUEST_ALIGN - 1));
         if ((uint8_t *)p > raw) munmap(raw, (size_t)((uint8_t *)p - raw));
@@ -123,7 +124,7 @@ void *plat_mem_reserve(size_t size) {
 }
 // Its name in /proc/self/maps (fails quietly where the kernel has no anonymous VMA names). The kernel merges two neighbouring anonymous mappings only when their names are
 // the same, so a fixed map inside the block (guest_release, the Vulkan replay's give-back) is named again: unnamed, every such map stayed a mapping of its own beside the
-// named rest, and the alias region's map and unmap churn left thousands of them (vm.max_map_count, docs/reference/memory.md)
+// named rest, and the alias region's map and unmap churn left thousands of them (vm.max_map_count, docs/reference/memory.md). The flags must match as well (plat_guestmap.h)
 void plat_mem_name_guest(void *p, size_t n) { prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, p, n, "nxnative guest"); }
 // Lines of /proc/self/maps, counted in a stack buffer (no allocation: at the limit malloc may need a new mapping itself); vm.max_map_count read once
 int plat_maps_count(int *max) {
@@ -463,6 +464,18 @@ int plat_clone_tree(const char *from, const char *to) {
 }
 static int swap_rm_cb(const char *p, const struct stat *st, int f, struct FTW *w) { (void)st; (void)f; (void)w; return remove(p); }
 static int swap_rm_tree(const char *p) { return nftw(p, swap_rm_cb, 16, FTW_DEPTH | FTW_PHYS); }
+// PEANUTS begin: every file and folder of a tree on the storage (fsync). plat_clone_tree's copy leaves its data in the page cache, so a swap, or the journal marker
+// that rolls it forward, could reach the storage before the files it brings in: a phone that rebooted seconds after a save came back with that save's files empty
+// or zeroed, and the game started over (#195). An error is returned, not skipped: the caller then leaves b as it is
+static int swap_sync_cb(const char *p, const struct stat *st, int f, struct FTW *w) {
+    (void)st; (void)w; if (f != FTW_F && f != FTW_D && f != FTW_DP) return 0;
+    int fd = open(p, O_RDONLY | O_CLOEXEC | (f == FTW_F ? 0 : O_DIRECTORY)); if (fd < 0) return -1;
+    int r = fsync(fd), e = errno; close(fd);
+    if (r && (e == EINVAL || e == EROFS || e == ENOSYS || e == ENOTSUP)) r = 0;   // a filesystem without fsync for this kind of file (nothing more can be done there)
+    errno = e; return r;
+}
+static int swap_sync_tree(const char *p) { return nftw(p, swap_sync_cb, 16, FTW_DEPTH | FTW_PHYS); }
+// PEANUTS end
 // RENAME_EXCHANGE where the filesystem has it (app-private ext4/f2fs). Shared storage (/sdcard, a FUSE mount) answers EINVAL, and renaming a DIRECTORY there costs
 // about 1.2 s each (measured on the phone; a file rename is 10 ms), so three directory renames made a commit take 4 s. There b is brought to a's content by FILE
 // operations under a roll-forward journal instead: marker b.pend1 (holds a's path) is written once a is complete; stage 1 deletes what b has and a lacks; b.pend2
@@ -527,10 +540,12 @@ static int swap_apply(const char *a, const char *b, int stage1) {
     } else if (unlink(m1) && errno != ENOENT) return -1;   // recovery from .pend2: a .pend1 beside it (a stop between writing .pend2 and unlinking .pend1) goes first
     swap_dir_sync(b);
     if (swap_stage2(a, b)) return -1;
-    unlink(m2); return 0;
+    swap_sync_tree(b);   // PEANUTS: stage 2's renames on the storage before .pend2 goes (#195); b is the new version already, so a failure here is not the swap's
+    unlink(m2); swap_dir_sync(b); return 0;   // PEANUTS: and .pend2's unlink
 }
 int plat_rename_swap(const char *a, const char *b) {
-    if (!syscall(SYS_renameat2, AT_FDCWD, a, AT_FDCWD, b, 2 /* RENAME_EXCHANGE */)) return 0;
+    if (swap_sync_tree(a)) return -1;   // PEANUTS: a's files on the storage before anything points at them (#195)
+    if (!syscall(SYS_renameat2, AT_FDCWD, a, AT_FDCWD, b, 2 /* RENAME_EXCHANGE */)) { swap_dir_sync(b); return 0; }   // PEANUTS: the exchange too
     if (errno != EINVAL && errno != ENOSYS && errno != EXDEV && errno != ENOTSUP) return -1;
     char m1[4200]; if (snprintf(m1, sizeof m1, "%s.pend1", b) >= (int)sizeof m1) { errno = ENAMETOOLONG; return -1; }
     if (swap_marker(m1, a)) return -1;                                  // from here on the commit is rolled forward, also after a crash

@@ -61,6 +61,7 @@ final class Status {
         m.put("library_read", libraryAt);
         m.put("job", job);
         m.put("build", build);
+        m.put("queue", BuildPipeline.queueSnapshot());   // the build queue (issue #348): each game with its state and place, and what it waits for
         m.put("game", game);
         m.put("last_result", results.isEmpty() ? null : results.get(0));
         m.put("results", results);
@@ -103,10 +104,19 @@ final class Status {
         m.put("keys", PeanutsPrefs.hasKeys(c));
         m.put("firmware", PeanutsPrefs.hasFonts(c));
         Map<String, Object> folders = new LinkedHashMap<>();
-        folders.put("game", folder(PeanutsPrefs.gameDir(c)));
-        folders.put("update", folder(PeanutsPrefs.updateDir(c)));
-        folders.put("dlc", folder(PeanutsPrefs.dlcDir(c)));
+        folders.put("game", folder(PeanutsPrefs.gameDir(c)));   // the first of each list, as before issue #546; every folder in the lists below
+        List<String> addons = PeanutsPrefs.addonDirs(c);
+        folders.put("update", folder(addons.isEmpty() ? null : addons.get(0)));
+        folders.put("dlc", folder(addons.size() < 2 ? null : addons.get(1)));
         folders.put("build", folder(PeanutsPrefs.buildDir(c)));
+        List<Map<String, Object>> gameFolders = new ArrayList<>(), addonFolders = new ArrayList<>();
+        for (String path : PeanutsPrefs.gameDirs(c)) gameFolders.add(folder(path));
+        for (String path : addons) addonFolders.add(folder(path));
+        folders.put("game_folders", gameFolders);
+        folders.put("addon_folders", addonFolders);
+        List<Map<String, Object>> buildFolders = new ArrayList<>();
+        for (String path : PeanutsPrefs.buildDirs(c)) buildFolders.add(folder(path));
+        folders.put("build_folders", buildFolders);
         File ext = c.getExternalFilesDir(null);
         folders.put("app", ext == null ? null : folder(ext.getPath()));
         m.put("folders", folders);
@@ -168,11 +178,12 @@ final class Status {
         Object s = job == null ? null : job.get("state");
         String a = job != null && ("running".equals(s) || "paused".equals(s) || "pending".equals(s)) ? String.valueOf(job.get("title_id")) : null;
         String b = build != null && Boolean.TRUE.equals(build.get("running")) ? String.valueOf(build.get("title_id")) : null;
-        if (a == null && b == null) return rows;
+        if (a == null && b == null && BuildPipeline.queueNow() == null) return rows;
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> r : rows) {
             String id = String.valueOf(r.get("title_id"));
             if (id.equalsIgnoreCase(a) || id.equalsIgnoreCase(b)) { r = new LinkedHashMap<>(r); r.put("state", "building"); }
+            else if (BuildPipeline.queued(id) != null) { r = new LinkedHashMap<>(r); r.put("state", "queued"); }   // waits in the build queue (issue #348)
             out.add(r);
         }
         return out;

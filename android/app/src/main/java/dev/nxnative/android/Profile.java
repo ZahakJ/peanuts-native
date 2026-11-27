@@ -33,20 +33,105 @@ final class Profile {
     String presets = "";   // game.tsv res_preset rows with their windows' scene_output rows (build.gradle presetsOf): "id|label|window|mode|height|outW|outH|measured", ';' between them; Game settings › Resolution (ResPresets)
     boolean steps;   // game.tsv has fps_steps rows (build.gradle stepsOf): a framework of whole fixed steps a frame, which Hold 60 fps keeps at one (Prefs.steps)
     boolean presentOnly;   // game.tsv fps_limit_present 1 (build.gradle presentOnlyOf): the frame limit only paces the presents, the game's own logic is not known to follow it (Prefs.presentOnly)
+    boolean elapsedFrameStep; // PEANUTS: Android hooks derive game time from elapsed time.
+    boolean ownedByDefault;   // PEANUTS: game.tsv fps_owned_default 1: Game owned until the player picked a rate before 0.1.8; it starts at 60 fps now (FrameRateCaps.defaultLimit)
     int fpsLimit;   // game.tsv fps_limit (build.gradle fpsLimitOf): the host's frame limit by default, frames a second (0 = none); the launcher offers a frame limit for it (Prefs.limited)
+    String fpsLockerPlan = "";
+    String fpsModes = "";   // explicit supported numeric rates; Game owned is always available
+    String fpsPlan120 = "";   // static timing plan, selected at launch only
+    String fpsLocker = "";   // reviewed build-gated FPSLocker memory writes, serialized by build.gradle
+    int fpsLimitMin = 20;   // checked lower bound for timing correction plans
+    int fpsLimitMax = 60;   // launcher-only opt-in to higher caps; does not change the runtime profile ABI
+    int fpsTarget;   // PEANUTS: game.tsv fps_target (build.gradle fpsTargetOf), 0 without one: the host's default target, which a game without a frame limit starts at until the player picks a cap (Prefs.fpsCap)
+    boolean thermalCap;   // PEANUTS: game.tsv thermal_cap 1: the launcher passes DM_THERMAL_CAP=1 (rates above 30 hold 30 while the phone is hot; hle_nvn.c thermal_capped)
+    String fpsRates = "";   // PEANUTS: "40,45" when every Android build's main has an engine row of a rate kind (hle_fpslock.c k_locks, build.gradle fpsRatesOf): the fps_target list offers them too (FrameRateCaps.targetCaps)
     boolean drs;   // game.tsv has drs_ctl rows (build.gradle drsOf): the host can steer the game's dynamic resolution (Prefs.drsGame)
     String recommend = "";   // game.tsv recommend rows (build.gradle recommendOf): "<match>|<setting>=<value> …", ';' between them; the recommended settings per phone (Recommend, Prefs.recommended)
     String skipLayers = "";   // game.tsv skip_layers (build.gradle skipLayersOf): pixel shader keys whose draws the Speedhack setting drops (Prefs.skipLayersGame), "" = not offered
     String presetFrom = "";   // game.tsv res_preset_from rows (build.gradle presetFromOf): "<old id>=<id>", ';' between them; a stored Resolution that the profile no longer has takes the id it maps to (ResPresets.mapStored)
+    boolean cheats;   // game.tsv has cheats rows (build.gradle; Prepare puts the files into the pack): Game settings › Cheats and the in-game panel's Cheats section (Cheats.java)
+    boolean timeOfDay;   // game.tsv time_of_day 1: a day/night cycle that follows the user clock; the Game tab gets the Time of day row (TimeOfDay)
     boolean linkPlay;   // game.tsv link_play 1: offer the opt-in phone-to-PC join settings (LinkPlay); absent means no row.
     String cameraAspects = "";   // game.tsv aspect rows (build.gradle aspectsOf): "21:9,4:3", ',' between them; picture shapes the host's own 3D camera patch follows, with no module variant (Game settings › Aspect ratio)
     String variants = "";   // game.tsv variant rows (build.gradle variantsOf): "<name>=<label>", ',' between them; a native 4:3 mod is "43=4:3" (Game settings › Aspect ratio)
+
+    // PEANUTS: Leave present-only rates opt-in: fps_limit_present with no fps_limit starts at 60 fps (30 without 60: FrameRateCaps.defaultLimit; Game owned before 0.1.8) and offers the frame limits up to fps_limit_max (60 without one).
+    // Before 0.1.8 this also needed fps_limit_max above 60, so the max-60 profiles (Yoshi's Crafted World, Star Ocean The Second Story R, Trails in the Sky 1st
+    // Chapter, Hogwarts Legacy) fell to the fps_target list and lost their caps (fps cap audit B1; FrameRateCaps.legacyLimited keeps the old rule for saved values)
+    boolean optInPresentRate() { return presentOnly && fpsLimit == 0 && !decoupled; }
+
+    int[] fpsModeCaps() {
+        if (fpsModes.isEmpty()) return new int[0];
+        String[] values = fpsModes.split(",");
+        int[] caps = new int[values.length + 1]; caps[0] = -2;
+        for (int i = 0; i < values.length; i++) { int rate = Integer.parseInt(values[values.length - 1 - i]); caps[i + 1] = rate == 60 ? 0 : rate; }
+        return caps;
+    }
+    int fpsMode(int selected) {
+        int value = selected == 60 || selected == -1 ? 0 : selected;
+        if (fpsModes.isEmpty()) return value;
+        for (int cap : fpsModeCaps()) if (cap == value) return value;
+        return 0;   // an unsupported saved choice returns to the safe 60 fps default
+    }
+    // PEANUTS: game.tsv aspect_plan rows (build.gradle aspectPlanOf): "<main build>,<kind>,m0x<offset>,<expected word>", ';' between them.
+    // The host's loader makes the game's own 16:9 number the picture's shape (dm/host/aspect_plan.h); exact main build only.
+    String aspectPlan = "";
+    boolean aspectUntested;   // game.tsv aspect_plan_untested 1: the rows are candidates from a scan of the game's code, not seen on a device; Fill says so
+    boolean aspectPlanMatches(String mainBuild) {
+        if (aspectPlan.isEmpty() || mainBuild == null) return true;
+        for (String row : aspectPlan.split(";"))
+            if (row.startsWith(mainBuild + ",")) return true;
+        return false;
+    }
+    // PEANUTS: the ordinary FPSLocker code plan requires a matching main build.
+    boolean fpsLockerPlanMatches(String mainBuild) {
+        if (fpsLockerPlan.isEmpty() || mainBuild == null) return true;
+        for (String row : fpsLockerPlan.split(";"))
+            if (row.startsWith(mainBuild + ",")) return true;
+        return false;
+    }
+
+    boolean fpsRestart(int started, int selected) {
+        return (started == -2) != (selected == -2) || !fpsPlan120.isEmpty() && (started == 120) != (selected == 120);
+    }
+    // PEANUTS: native timing modes need an engine target as well as a presentation limit.
+    boolean usesFpsModeTarget() {
+        return !fpsPlan120.isEmpty() || (!fpsModes.isEmpty() && fpsLocker.isEmpty() && fpsLockerPlan.isEmpty());
+    }
+    int fpsModeTarget(int selected) { return fpsMode(selected) == 120 ? 0 : fpsMode(selected) == 30 ? 30 : 60; }
+    List<String> fpsModeEnv(int selected) {
+        List<String> env = new ArrayList<>();
+        boolean high = fpsMode(selected) == 120;
+        int rate = high ? 120 : fpsMode(selected) == 30 ? 30 : 60;
+        env.add("DM_FPSLOCKER_PLAN=" + (high ? fpsPlan120 : ""));
+        env.add("DM_FPSLOCKER=" + (high ? fpsLocker : ""));
+        env.add("DM_FPSLOCKER_INTERVAL=" + (high ? 1 : 0));
+        env.add("DM_FPS_TARGET=" + fpsModeTarget(selected));
+        env.add("DM_FPS_LIMIT=" + rate);
+        env.add("DM_PRESENT_INTERVAL=game");
+        env.add("DM_PRESENT_HZ=" + (high ? 120 : 60));
+        env.add("DM_VSYNC_HZ=" + (high ? 120 : 60));
+        return env;
+    }
 
     /** The variant whose label is w:h (a native aspect mod: "43" for "4:3"), or null when the profile has none */
     String aspectVariant(String label) {
         for (String v : variants.split(",")) { int eq = v.indexOf('='); if (eq > 0 && v.substring(eq + 1).equals(label)) return v.substring(0, eq); }
         return null;
     }
+    // PEANUTS begin: a frame rate that starts another version of the game's code (game.tsv variant row labelled "<rate>fps": Animal Crossing: New Horizons' 60 fps
+    // speed fix, dm/games/01006F8002326000/speedfix60). The frame limit list's cap of that rate starts the pack's <variant>/ modules and its RomFS overlay, display paced
+    /** The variant the frame rate cap of this rate starts (60 for the stored 0 of the frame limit list), or null when the profile has none for it */
+    String fpsVariant(int rate) {
+        for (String v : variants.split(",")) { int eq = v.indexOf('='); if (eq > 0 && v.substring(eq + 1).equals(rate + "fps")) return v.substring(0, eq); }
+        return null;
+    }
+    /** Whether any frame rate starts a variant: its cap then applies at the next start, from Game owned and back (GameActivity.settingsEnv) */
+    boolean hasFpsVariant() {
+        for (String v : variants.split(",")) if (v.matches("[^=]+=[0-9]+fps")) return true;
+        return false;
+    }
+    // PEANUTS end
     boolean dlss;   // game.tsv has dlss_standin rows (build.gradle dlssOf): the game's DLSS runs on the host's GSR2 stand-in, with its Upscaler modes and sliders (Prefs.dlssGame)
     boolean decoupled;   // game.tsv has fps_decouple rows (build.gradle decoupleOf): the game's speed follows its measured frame rate, so it gets a frame limit (Prefs.paced)
     String romfsChecks = "";   // game.tsv romfs_check rows (build.gradle romfsChecksOf): "<path>|<line>|<expected or main>", ';' between them (RomfsCheck)
@@ -58,7 +143,8 @@ final class Profile {
      * The host's environment lines for a Game resolution choice (Prefs.WINDOWS: "original", "2560x1440", "1920x1080", "1280x720", "960x540", "848x480"): DM_WINDOW_SIZE=&lt;choice&gt; for a game with
      * window_fn rows (its window size) or res_levels rows (a cap on its dynamic resolution); DM_GRAPHICS_SCALE and DM_OPMODE from the choice's graphics_scale row for a game that sizes its scenes by the graphics scale. Such a
      * game has only the few sizes its scales give, so a size choice without a row of its own takes the row of the largest size that fits in it, or the smallest row when none fits (Phone 540p on a game whose
-     * smallest is 1280x720); Original without a row sets nothing (the game's own). None for a game with neither.
+     * smallest is 1280x720); Original without a row sets nothing (the game's own). A row whose scale and mode a larger row also has is a size the scales do not give: it adds
+     * DM_GRAPHICS_SIZE=&lt;its size&gt;, which the game's size gate draws (Mario Tennis Fever's 960x540, android/mtf_size.c). None for a game with neither.
      */
     List<String> resolutionEnv(String choice) {
         List<String> env = new ArrayList<>();
@@ -66,6 +152,8 @@ final class Profile {
         else {
             int[] m = scaleRow(choice);
             if (m != null) { env.add("DM_GRAPHICS_SCALE=" + m[0]); env.add("DM_OPMODE=" + m[1]); }
+            int[] g = gateSize(scalePick(choice));
+            if (g != null) env.add("DM_GRAPHICS_SIZE=" + g[0] + "x" + g[1]);
         }
         return env;
     }
@@ -77,14 +165,20 @@ final class Profile {
         public final boolean live;   // false = restart, true = live
         public final String implies; // env var of option implied by this option, or ""
         public final String needs;   // fixup marker required by this option (e.g. "OOT_PATCHES"), or ""
+        public final String patches; // exact-build literal code words, '~' between rows
 
         public Option(String env, String label, String description, boolean live, String implies, String needs) {
+            this(env, label, description, live, implies, needs, "");
+        }
+
+        public Option(String env, String label, String description, boolean live, String implies, String needs, String patches) {
             this.env = env != null ? env : "";
             this.label = label != null ? label : "";
             this.description = description != null ? description : "";
             this.live = live;
             this.implies = implies != null ? implies : "";
             this.needs = needs != null ? needs : "";
+            this.patches = patches != null ? patches : "";
         }
 
         public Option(String env, String label, String description, boolean live) {
@@ -107,20 +201,21 @@ final class Profile {
             Option that = (Option) o;
             return live == that.live && env.equals(that.env) && label.equals(that.label)
                     && description.equals(that.description) && implies.equals(that.implies)
-                    && needs.equals(that.needs);
+                    && needs.equals(that.needs) && patches.equals(that.patches);
         }
 
         @Override public int hashCode() {
-            return java.util.Objects.hash(env, label, description, live, implies, needs);
+            return java.util.Objects.hash(env, label, description, live, implies, needs, patches);
         }
 
         @Override public String toString() {
             return env + "|" + label + "|" + description + "|" + (live ? "live" : "restart")
-                    + (hasImplies() ? "|implies=" + implies : "") + (hasNeeds() ? "|needs=" + needs : "");
+                    + (hasImplies() ? "|implies=" + implies : "") + (hasNeeds() ? "|needs=" + needs : "")
+                    + (patches.isEmpty() ? "" : "|patches=" + patches);
         }
     }
 
-    /** Parse option rows encoded as "<env>|<label>|<description>|<restart|live>[|<implies>[|<needs>]]", ';' between them */
+    /** Parse option rows encoded as "<env>|<label>|<description>|<restart|live>[|<implies>[|<needs>[|<patches>]]]", ';' between them */
     static List<Option> parseOptions(String text) {
         if (text == null || text.trim().isEmpty()) return Collections.emptyList();
         List<Option> out = new ArrayList<>();
@@ -132,7 +227,8 @@ final class Profile {
                 boolean live = f.length > 3 && "live".equalsIgnoreCase(f[3].trim());
                 String implies = f.length > 4 ? f[4].trim() : "";
                 String needs = f.length > 5 ? f[5].trim() : "";
-                out.add(new Option(f[0].trim(), f[1].trim(), f[2].trim(), live, implies, needs));
+                String patches = f.length > 6 ? f[6].trim() : "";
+                out.add(new Option(f[0].trim(), f[1].trim(), f[2].trim(), live, implies, needs, patches));
             }
         }
         return Collections.unmodifiableList(out);
@@ -153,10 +249,15 @@ final class Profile {
     static List<String> buildOptionsEnv(List<Option> options, java.util.function.Predicate<String> isOptionOn) {
         List<String> env = new ArrayList<>();
         if (options == null || options.isEmpty()) return env;
+        List<String> patches = new ArrayList<>();
         for (Option opt : options) {
             boolean on = isOptionOn.test(opt.env) || findImpliedBy(options, opt, isOptionOn) != null;
-            if (on) env.add(opt.envLine());
+            if (on) {
+                env.add(opt.envLine());
+                if (!opt.patches.isEmpty()) patches.add(opt.patches.replace('~', ';'));
+            }
         }
+        if (!patches.isEmpty()) env.add("DM_OPTION_PATCHES=" + String.join(";", patches));
         return env;
     }
 
@@ -188,19 +289,38 @@ final class Profile {
 
     /**
      * Whether Game resolution changes while the game runs (the in-game panel): only for a game with graphics_scale rows, whose host changes the graphics scale and operation mode
-     * live and posts the console's notifications (Native.graphicsModeSet). A window_fn game's window size is written into its code at load, and a res_levels game's level lists
+     * live and posts the console's notifications (Native.graphicsSet). A window_fn game's window size is written into its code at load, and a res_levels game's level lists
      * are rewritten in its read-only data at load (loader.c): both apply at the next start.
      */
     boolean resolutionLive() { return resolution.startsWith("scale:"); }
 
     /**
-     * The graphics scale and operation mode for a choice while the game runs (Native.graphicsModeSet): the row resolutionEnv takes, or {-1, -1} where it sets nothing
-     * (Original without a row: the game's own, as a start without the lines); null for a game without graphics_scale rows.
+     * The graphics scale, operation mode and graphics size for a choice while the game runs (Native.graphicsSet): {scale, mode, width, height} of the row resolutionEnv takes, the size
+     * 0x0 unless the row has DM_GRAPHICS_SIZE; {-1, -1, 0, 0} where it sets nothing (Original without a row: the game's own, as a start without the lines); null for a game without
+     * graphics_scale rows.
      */
     int[] resolutionLive(String choice) {
         if (!resolutionLive()) return null;
-        int[] m = scaleRow(choice);
-        return m != null ? m : new int[] {-1, -1};
+        int[] m = scaleRow(choice), g = gateSize(scalePick(choice));
+        return m == null ? new int[] {-1, -1, 0, 0} : new int[] {m[0], m[1], g != null ? g[0] : 0, g != null ? g[1] : 0};
+    }
+
+    /**
+     * A graphics_scale row's size when the scales do not give it: another row has the same scale and mode and is larger on both sides (Mario Tennis Fever's 960x540 beside its
+     * 1280x720, both handheld scale 2), so the host's size gate for that game draws it (DM_GRAPHICS_SIZE); null for any other row
+     */
+    private int[] gateSize(String row) {
+        if (row == null || !resolution.startsWith("scale:")) return null;
+        int eq = row.indexOf('=');
+        int[] s = size(row.substring(0, eq));
+        if (s == null) return null;
+        for (String r : resolution.substring(6).split(",")) {
+            int e = r.indexOf('=');
+            if (e <= 0 || r.equals(row) || !r.substring(e).equals(row.substring(eq))) continue;
+            int[] o = size(r.substring(0, e));
+            if (o != null && o[0] > s[0] && o[1] > s[1]) return s;
+        }
+        return null;
     }
 
     /** The choice's graphics_scale row as {scale, operation mode (0 handheld, 1 console)}: its own row, else the largest that fits in it, else the smallest; null when none applies */
@@ -485,6 +605,21 @@ final class Profile {
             p.presetFrom = c.length > 26 ? c[26] : "";
             p.linkPlay = c.length > 27 && c[27].equals("1");
             p.cameraAspects = c.length > 28 ? c[28] : "";
+            p.timeOfDay = c.length > 29 && c[29].equals("1");
+            p.cheats = c.length > 30 && c[30].equals("1");
+            try { int maximum = c.length > 31 ? Integer.parseInt(c[31]) : 60; p.fpsLimitMax = maximum == 90 || maximum == 120 ? maximum : 60; } catch (NumberFormatException e) { p.fpsLimitMax = 60; }
+            p.fpsLocker = c.length > 32 ? c[32] : "";
+            p.fpsLockerPlan = c.length > 33 ? c[33] : "";
+            p.fpsLimitMin = c.length > 34 && "30".equals(c[34]) ? 30 : 20;
+            p.fpsModes = c.length > 35 ? c[35] : "";
+            p.fpsPlan120 = c.length > 36 ? c[36] : "";
+            p.elapsedFrameStep = c.length > 37 && c[37].equals("1"); // PEANUTS: Optional trailing field for older profile tables.
+            p.ownedByDefault = c.length > 38 && c[38].equals("1");   // PEANUTS: fps_owned_default
+            p.aspectPlan = c.length > 39 ? c[39] : "";   // PEANUTS: aspect_plan
+            p.aspectUntested = c.length > 40 && c[40].equals("1");   // PEANUTS: aspect_plan_untested
+            try { p.fpsTarget = c.length > 41 && !c[41].isEmpty() ? Math.max(0, Integer.parseInt(c[41])) : 0; } catch (NumberFormatException e) { p.fpsTarget = 0; }   // PEANUTS: fps_target
+            p.fpsRates = c.length > 42 ? c[42] : "";   // PEANUTS: the rates the engine rows hold beyond 60, 30, 20 and 15
+            p.thermalCap = c.length > 43 && c[43].equals("1");   // PEANUTS: thermal_cap
             out.add(p);
         }
         return Collections.unmodifiableList(out);
@@ -514,11 +649,54 @@ final class Profile {
      */
     static String missing(String titleId, String name) {
         if (of(titleId) != null) return null;
-        return "This app version does not include " + (name == null || name.isEmpty() || name.equals(titleId) ? "this game" : name) + " (" + titleId + "). Install a build that includes it.";
+        Profile other = otherPrograms(titleId).isEmpty() ? null : otherPrograms(titleId).get(0);
+        if (other != null)   // a dump of the game alone, whose other program (a Switch 2 Edition) this APK runs: say what the dump lacks (Pack.playableIdOf)
+            return "These game files hold only the Switch game. This app version runs " + other.name + ", which they do not hold. Dump the game again with its "   // PEANUTS: build text in the player's words (0.1.8)
+                    + "Nintendo Switch 2 Edition upgrade, then add the new game files.";
+        return notIncluded(titleId, name);
+    }
+
+    /** missing's sentence for a title this APK has no profile of, whatever else it has (a dump that holds the other program says only this: DumpLayout.find) */
+    static String notIncluded(String titleId, String name) {
+        return "This app version does not include " + (name == null || name.isEmpty() || name.equals(titleId) ? "this game, " + titleId : name) + ". Install an app version that includes it.";   // PEANUTS: build text in the player's words (0.1.8)
+    }
+
+    /** A title ID without its platform byte (01 Switch, 04 Switch 2): scripts/pack_dump.py TITLE_NUMBER */
+    static final long TITLE_NUMBER = 0x00FFFFFFFFFFFFFFL;
+
+    /** The program index of a program ID: its low byte (0 for the game itself, 1 for a Switch 2 Edition's program beside it) */
+    static int program(String titleId) {
+        try { return (int) (Long.parseUnsignedLong(titleId, 16) & 0xFF); } catch (NumberFormatException e) { return 0; }
+    }
+
+    /**
+     * This APK's profiles of other programs of titleId's application, lowest program first: program n &gt; 0's ID is the application's with n in its low byte, under
+     * its own platform byte (Super Mario Bros. Wonder - Nintendo Switch 2 Edition, 040015100B514001, is program 1 of 010015100B514000). Empty for none, and for a
+     * title ID that is not a game's own program 0
+     */
+    static List<Profile> otherPrograms(String titleId) {
+        List<Profile> out = new ArrayList<>();
+        long app;
+        try { app = Long.parseUnsignedLong(titleId, 16); } catch (NumberFormatException e) { return out; }
+        if ((app & 0xFF) != 0) return out;
+        for (Profile p : all()) {
+            long id;
+            try { id = Long.parseUnsignedLong(p.titleId, 16); } catch (NumberFormatException e) { continue; }
+            if ((id & 0xFF) != 0 && (id & TITLE_NUMBER & ~0xFFL) == (app & TITLE_NUMBER)) out.add(p);
+        }
+        out.sort((x, y) -> Integer.compare(program(x.titleId), program(y.titleId)));
+        return out;
     }
 
     /** A version of a dump in words: 0 is the base game itself (no update installed; Mario Kart World 1.8.0's supported build), any other an update */
     static String versionName(long version) { return version == 0 ? "the base game" : "update " + version; }
+
+    /** A version for a card's main text: "version 1.8.0" when game.tsv names it, else "" (versionName's "update 458752" is for Details only) */   // PEANUTS: build text in the player's words (0.1.8)
+    static String shownVersion(String titleId, long version) {
+        Profile p = of(titleId);
+        String d = p == null ? null : p.display(version);
+        return d == null ? "" : "version " + d;
+    }
 
     /** Which versions of this game the APK supports, as a sentence for a dump it refuses (DumpCheck): its builds, by display version when game.tsv names one */
     String supported() {

@@ -68,6 +68,7 @@ public final class LauncherJvmTest {
         edges(new File(t, "edges"));
         review3(new File(t, "review3"));
         migrate(new File(t, "migrate"));
+        beforeNewBuild(new File(t, "before-new-build"));   // PEANUTS: issue #514
         System.out.println("ok " + n);
     }
 
@@ -105,23 +106,31 @@ public final class LauncherJvmTest {
                 && sc4.resolutionEnv("960x540").equals(List.of("DM_GRAPHICS_SCALE=2", "DM_OPMODE=0")), "four rows: " + sc4.resolutionEnv("960x540"));
         check(Profile.parse("0400C3F00006E000\tM\t0\tx\t\t\t\t\t\tscale:original=1/console").get(0).resolutionEnv("original").equals(List.of("DM_GRAPHICS_SCALE=1", "DM_OPMODE=1")), "console");
         // While the game runs (the in-game panel, Native.graphicsModeSet): the same row as {scale, mode}; Original without a row {-1, -1}, the game's own; none for window games
-        check(sc.resolutionLive() && java.util.Arrays.equals(sc.resolutionLive("1280x720"), new int[] {2, 0}) && java.util.Arrays.equals(sc.resolutionLive("2560x1440"), new int[] {0, 0})
-                && java.util.Arrays.equals(sc.resolutionLive("848x480"), new int[] {2, 0}) && java.util.Arrays.equals(sc.resolutionLive("original"), new int[] {-1, -1}),
+        check(sc.resolutionLive() && java.util.Arrays.equals(sc.resolutionLive("1280x720"), new int[] {2, 0, 0, 0}) && java.util.Arrays.equals(sc.resolutionLive("2560x1440"), new int[] {0, 0, 0, 0})
+                && java.util.Arrays.equals(sc.resolutionLive("848x480"), new int[] {2, 0, 0, 0}) && java.util.Arrays.equals(sc.resolutionLive("original"), new int[] {-1, -1, 0, 0}),
                 "live graphics_scale rows: " + java.util.Arrays.toString(sc.resolutionLive("original")));
-        check(java.util.Arrays.equals(sc4.resolutionLive("original"), new int[] {1, 1}) && java.util.Arrays.equals(sc4.resolutionLive("1920x1080"), new int[] {0, 0}), "live, four rows");
+        check(java.util.Arrays.equals(sc4.resolutionLive("original"), new int[] {1, 1, 0, 0}) && java.util.Arrays.equals(sc4.resolutionLive("1920x1080"), new int[] {0, 0, 0, 0}), "live, four rows");
+        // A row whose scale and mode a larger row also has: a size the scales do not give, passed as DM_GRAPHICS_SIZE for the game's size gate (Mario Tennis Fever's 960x540)
+        Profile mtf = Profile.parse("0400D4201C6EA000\tT\t0\tx\t\t\t\t\t\tscale:original=1/console,2560x1440=1/console,1920x1080=0/handheld,1280x720=2/handheld,960x540=2/handheld").get(0);
+        check(mtf.resolutionEnv("960x540").equals(List.of("DM_GRAPHICS_SCALE=2", "DM_OPMODE=0", "DM_GRAPHICS_SIZE=960x540"))
+                && mtf.resolutionEnv("848x480").equals(List.of("DM_GRAPHICS_SCALE=2", "DM_OPMODE=0", "DM_GRAPHICS_SIZE=960x540")), "540p's size: " + mtf.resolutionEnv("960x540"));
+        check(mtf.resolutionEnv("1280x720").equals(List.of("DM_GRAPHICS_SCALE=2", "DM_OPMODE=0")) && mtf.resolutionEnv("2560x1440").equals(List.of("DM_GRAPHICS_SCALE=1", "DM_OPMODE=1"))
+                && mtf.resolutionEnv("original").equals(List.of("DM_GRAPHICS_SCALE=1", "DM_OPMODE=1")), "the larger rows pass no size: " + mtf.resolutionEnv("1280x720"));
+        check(java.util.Arrays.equals(mtf.resolutionLive("960x540"), new int[] {2, 0, 960, 540}) && java.util.Arrays.equals(mtf.resolutionLive("1280x720"), new int[] {2, 0, 0, 0}),
+                "live 540p: " + java.util.Arrays.toString(mtf.resolutionLive("960x540")));
         // The two-choice form (Profile.modes): one console row and one handheld row, both sizes, give Docked and Handheld; any other set of rows keeps the phone sizes
         Profile fe = Profile.parse("04007EF01F8AE000\tF\t0\tx\t\t\t\t\t\tscale:2048x1152=1/console,1920x1080=0/handheld").get(0);
         check(java.util.Arrays.equals(fe.modes(), new String[] {"2048x1152", "1920x1080"}) && fe.modeLabel(0).equals("Docked (1152p)") && fe.modeLabel(1).equals("Handheld (1080p)"),
                 "two rows, docked and handheld: " + java.util.Arrays.toString(fe.modes()));
         check(fe.resolutionEnv(fe.modes()[0]).equals(List.of("DM_GRAPHICS_SCALE=1", "DM_OPMODE=1")) && fe.resolutionEnv(fe.modes()[1]).equals(List.of("DM_GRAPHICS_SCALE=0", "DM_OPMODE=0"))
-                && java.util.Arrays.equals(fe.resolutionLive(fe.modes()[0]), new int[] {1, 1}) && java.util.Arrays.equals(fe.resolutionLive(fe.modes()[1]), new int[] {0, 0}),
+                && java.util.Arrays.equals(fe.resolutionLive(fe.modes()[0]), new int[] {1, 1, 0, 0}) && java.util.Arrays.equals(fe.resolutionLive(fe.modes()[1]), new int[] {0, 0, 0, 0}),
                 "each choice takes its own row, at start and live: " + fe.resolutionEnv(fe.modes()[0]));
         check(fe.modeOf("2048x1152") == 0 && fe.modeOf("2560x1440") == 0 && fe.modeOf("1920x1080") == 1 && fe.modeOf("1280x720") == 1 && fe.modeOf("original") == 0,
                 "an older phone-size choice shows the row it takes; Original shows as Docked: " + fe.modeOf("original"));
         // Original stored, then Docked, Handheld and Docked again: each pick stores its row's size, shows as that choice and takes that row at start and live
         String stored = "original";
-        check(fe.resolutionEnv(stored).isEmpty() && java.util.Arrays.equals(fe.resolutionLive(stored), new int[] {-1, -1}), "Original itself still sets nothing (the profile's op_mode)");
-        int[][] live = {{1, 1}, {0, 0}, {1, 1}};
+        check(fe.resolutionEnv(stored).isEmpty() && java.util.Arrays.equals(fe.resolutionLive(stored), new int[] {-1, -1, 0, 0}), "Original itself still sets nothing (the profile's op_mode)");
+        int[][] live = {{1, 1, 0, 0}, {0, 0, 0, 0}, {1, 1, 0, 0}};
         int[] picks = {0, 1, 0};
         for (int k = 0; k < picks.length; k++) {
             stored = fe.modes()[picks[k]];
@@ -146,7 +155,7 @@ public final class LauncherJvmTest {
                 && !Profile.parse("04007EF01F8AE000\tF\t0\tx\t\t\t\t\t\t\t\t\t\t\t\t1\t").get(0).dlss, "dlss column");
         check(Profile.versionName(0).equals("the base game") && Profile.versionName(458752).equals("update 458752"), "versionName");
         check(Profile.of("040074A01BF12000") != null && Profile.of("0100000000010000") == null, "Profile.of over BuildConfig.NX_PROFILES");
-        check(Profile.missing("0100000000010000", "Mario").startsWith("This app version does not include Mario (0100000000010000).") && Profile.missing("040074A01BF12000", null) == null, "Profile.missing");
+        check(Profile.missing("0100000000010000", "Mario").startsWith("This app version does not include Mario.") && Profile.missing("040074A01BF12000", null) == null, "Profile.missing");   // PEANUTS: build text in the player's words (0.1.8)
     }
 
     /** The app's string resources (res/values/strings.xml, the path in the system property nx.res): string name → text, string-array name → items joined by '\n' */
@@ -273,6 +282,49 @@ public final class LauncherJvmTest {
         try { SaveStore.backup(s, new File(s, "inside"), "x"); check(false, "a backups folder inside the save is refused"); } catch (IOException e) { n++; }
         try { SaveStore.backup(new File(t, "nothing"), bk, "x"); check(false, "no save folder is refused"); } catch (IOException e) { n++; }
     }
+
+    // PEANUTS begin: the backup before the first start of a new build (issue #514: SaveStore.beforeNewBuild), taken under the save's lock as GameActivity does
+    static void beforeNewBuild(File t) throws Exception {
+        File s = save(t, "lp"), bk = new File(t, "save-backups/040074A01BF12000"), stamp = new File(t, "files/save-starts/040074A01BF12000.txt");
+        File other = new File(s.getPath() + SaveStore.USER_SUFFIX + "0123456789abcdef0123456789abcdef");
+        write(new File(other, "slot0.bin"), "other user");
+        List<File> others = java.util.Collections.singletonList(other);
+        String modded = "0.1.7 aaa\t/packs/040074A01BF12000-mod-86c06ecc5c84\t" + s.getAbsolutePath(), update = "0.1.8 bbb\t/packs/040074A01BF12000-mod-86c06ecc5c84\t" + s.getAbsolutePath(),
+                plain = "0.1.8 bbb\t/packs/040074A01BF12000\t" + s.getAbsolutePath();
+        SaveStore.Manifest lp = SaveStore.scan(s);
+        try (SaveStore.Lock l = SaveStore.lock(s)) {
+            List<SaveStore.Backup> m = SaveStore.beforeNewBuild(s, others, bk, "20261125-003000", stamp, modded);
+            check(m.size() == 2 && m.get(0).name.equals("20261125-003000" + SaveStore.BEFORE_UPDATE), "no last start known: the save and the other user's are backed up");
+            check(SaveStore.scan(new File(m.get(0).dir, "main")).diff(lp) == null && m.get(0).source.equals(s.getAbsolutePath()), "the backup holds the save as it was");
+            check(SaveStore.when(m.get(0).name).endsWith("(automatic, before the first start of a new build)"), "Restore saves says what it is");
+            check(SaveStore.beforeNewBuild(s, others, bk, "20261125-003100", stamp, modded).isEmpty(), "the same build again: no backup");
+            write(new File(s, "slot0.bin"), "slot0 lp, played on");
+            check(SaveStore.beforeNewBuild(s, others, bk, "20261125-003200", stamp, modded).isEmpty(), "played on the same build: still none");
+            SaveStore.Manifest played = SaveStore.scan(s);
+            m = SaveStore.beforeNewBuild(s, others, bk, "20261125-003408", stamp, update);
+            check(m.size() == 1 && SaveStore.scan(new File(m.get(0).dir, "main")).diff(played) == null, "the app updated: the save is backed up, the unchanged other user's is not again");
+            check(SaveStore.beforeNewBuild(s, others, bk, "20261125-003500", stamp, plain).isEmpty(), "another pack, the save as the newest backup holds it: no second copy");
+            write(new File(s, "slot0.bin"), "new game written over it");
+            check(SaveStore.beforeNewBuild(s, others, bk, "20261125-003600", stamp, modded).size() == 1, "another pack and a changed save: backed up");
+            check(SaveStore.list(bk).size() == 4, "every backup stays: none is ever removed");
+            boolean kept = false;
+            for (SaveStore.Backup b : SaveStore.list(bk)) if (b.source.equals(s.getAbsolutePath()) && SaveStore.scan(new File(b.dir, "main")).diff(played) == null) kept = true;
+            check(kept, "the save from before the update is still there after later starts");
+        }
+        File empty = new File(t, "saves/0100000000010000"), stamp2 = new File(t, "files/save-starts/0100000000010000.txt");
+        empty.mkdirs();
+        try (SaveStore.Lock l = SaveStore.lock(empty)) {
+            check(SaveStore.beforeNewBuild(empty, java.util.Collections.emptyList(), bk, "20261125-004000", stamp2, plain).isEmpty() && stamp2.isFile(), "an empty save: no backup, the start noted");
+        }
+        File bad = new File(t, "not-a-folder");
+        write(bad, "x");
+        File s3 = save(new File(t, "third"), "x"), stamp3 = new File(t, "files/save-starts/third.txt");
+        try (SaveStore.Lock l = SaveStore.lock(s3)) {
+            try { SaveStore.beforeNewBuild(s3, java.util.Collections.emptyList(), new File(bad, "bk"), "20261125-005000", stamp3, plain); check(false, "a backups folder that cannot be made fails"); }
+            catch (IOException e) { check(!stamp3.exists(), "no backup made: the start is not noted, the next start tries again"); }
+        }
+    }
+    // PEANUTS end
 
     static void restore(File t) throws Exception {
         File s = save(t, "old"), bk = new File(t, "save-backups/040074A01BF12000");
