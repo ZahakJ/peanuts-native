@@ -61,6 +61,8 @@ void vka_gp_count(char k) {
 }
 void vka_gp_tag(const char *tag) { if (vka_gp_active) g_w.tag = tag; }
 // PEANUTS: a tag made at run time (a shader key in it), kept for the run: the summary reads tags after the frame's fence. At most 512 distinct, then "(more)"
+uint64_t vka_gp_frame_id(void) { return g_frame; }   // PEANUTS: the frame being profiled (vka_memu_draw.inc mrb_copy)
+void vka_memu_gp_frame_done(uint64_t frame); void vka_memu_gp_print(const char *label, double frames);   // PEANUTS: vka_memu_draw.inc
 const char *vka_gp_intern(const char *s) {
     static char pool[512][80]; static int n;
     for (int i = 0; i < n; i++) if (!strcmp(pool[i], s)) return pool[i];
@@ -185,6 +187,7 @@ static void agg_print(const char *label, uint64_t frame, int lim) {   // lim: ro
     char xl[900]; size_t xn = 0; xl[0] = 0;
     for (int i = 0; i < VKA_GPX_N && xn < sizeof xl; i++) if (g_agg_xn[i]) xn += (size_t)snprintf(xl + xn, sizeof xl - xn, " %s %.1f a frame %.3f ms;", gpx_name[i], g_agg_xn[i] / nf, g_agg_xms[i] / nf);
     VLOG("gpu sum %s: transfers by command (a step's time shared by its commands):%s", label, xn ? xl : " none");
+    vka_memu_gp_print(label, nf);   // PEANUTS
 }
 // PEANUTS end
 static void report(void) {
@@ -201,6 +204,7 @@ static void report(void) {
         if (g_m[i - 1].kind == 1) first += ms;
     }
     agg_frame(s, ns);   // PEANUTS: the summary (above)
+    vka_memu_gp_frame_done(g_frame);   // PEANUTS: the mesh emulation's workgroups of this frame
     if (g_quiet) return;   // PEANUTS: DM_VK_GPUPROF_AUTO: the summary only
     VLOG("gpu prof: frame %llu: %d timestamps, %.2f ms GPU: passes %.2f ms (%d), dispatches %.2f ms (%d), clears / copies %.2f ms, steps with nothing recorded (barriers, uploads, writebacks) %.2f ms",
          (unsigned long long)g_frame, g_n, tot, pass, npass, disp, ndisp, xfer, bare);

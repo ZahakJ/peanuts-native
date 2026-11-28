@@ -121,6 +121,59 @@ static void memu_gp_one(const char *kind, const vka_shader *s) {
     char b[64]; snprintf(b, sizeof b, "mesh compute %s %016llx", kind, (unsigned long long)s->key);
     vka_gp_tag(vka_gp_intern(b)); vka_barrier(g_cb);
 }
+// PEANUTS: the workgroups the emulation dispatched, by shader (DM_VK_GPUPROF_MESH, profiled frames only): each batch's records are copied after its last barrier into a
+// buffer of the profile's own, and once the frame's fence is done (vka_gprof.c report) the task and mesh workgroups of each draw are added up by its task and mesh shader;
+// the summary prints them beside the shaders' GPU time ("gpu sum … mesh workgroups"), so a row's time reads per workgroup
+enum { MRB_N = 8192 };
+static struct { VkBuffer buf; VkDeviceMemory mem; uint32_t *ptr; int ok; uint64_t frame; int n; uint64_t ts[MRB_N], ms[MRB_N]; } MRB;
+typedef struct { uint64_t key; char k; uint64_t draws, groups, want; } mrb_row;
+static mrb_row g_mrr[256]; static int g_nmrr;
+uint64_t vka_gp_frame_id(void);   // vka_gprof.c
+static int mrb_ready(void) {
+    if (MRB.ok) return MRB.ok > 0;
+    MRB.ok = -1;
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = (VkDeviceSize)MRB_N * VKA_MEMU_REC_WORDS * 4, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    if (vk.vkCreateBuffer(V.dev, &bi, NULL, &MRB.buf)) return 0;
+    VkMemoryRequirements mr; vk.vkGetBufferMemoryRequirements(V.dev, MRB.buf, &mr);
+    uint32_t mt = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
+    if (mt == UINT32_MAX) mt = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = mt};
+    void *p = NULL;
+    if (mt == UINT32_MAX || vk.vkAllocateMemory(V.dev, &ai, NULL, &MRB.mem) || vk.vkBindBufferMemory(V.dev, MRB.buf, MRB.mem, 0) || vk.vkMapMemory(V.dev, MRB.mem, 0, VK_WHOLE_SIZE, 0, &p)) return 0;
+    MRB.ptr = p; MRB.ok = 1; return 1;
+}
+static void mrb_copy(void) {   // MEMU_END of a batch in a profiled frame
+    if (!memu_gp() || !MB.o.n || !mrb_ready()) return;
+    uint64_t f = vka_gp_frame_id(); if (f != MRB.frame) { MRB.frame = f; MRB.n = 0; }
+    int n = MB.o.n; if (MRB.n + n > MRB_N) return;
+    VkBufferCopy c = {MB.rec.off, (VkDeviceSize)MRB.n * VKA_MEMU_REC_WORDS * 4, (VkDeviceSize)n * VKA_MEMU_REC_WORDS * 4};
+    vk.vkCmdCopyBuffer(g_cb, MB.rec.buf, MRB.buf, 1, &c);
+    for (int i = 0; i < n; i++) { MRB.ts[MRB.n + i] = MB.e[i].ok && MB.e[i].ts ? MB.e[i].ts->key : 0; MRB.ms[MRB.n + i] = MB.e[i].ok && MB.e[i].ms ? MB.e[i].ms->key : 0; }
+    MRB.n += n;
+}
+static void mrb_add(char k, uint64_t key, uint64_t groups, uint64_t want) {
+    if (!key) return;
+    int j = 0; while (j < g_nmrr && !(g_mrr[j].key == key && g_mrr[j].k == k)) j++;
+    if (j == g_nmrr) { if (j == 256) return; g_mrr[g_nmrr++] = (mrb_row){key, k, 0, 0, 0}; }
+    g_mrr[j].draws++; g_mrr[j].groups += groups; g_mrr[j].want += want;
+}
+void vka_memu_gp_frame_done(uint64_t frame) {   // vka_gprof.c report: the profiled frame's fence is done
+    if (MRB.ok <= 0 || MRB.frame != frame) return;
+    for (int i = 0; i < MRB.n; i++) { const uint32_t *r = MRB.ptr + (size_t)i * VKA_MEMU_REC_WORDS;
+        if (MRB.ts[i]) mrb_add('t', MRB.ts[i], r[VKA_MEMU_R_NTASK], r[VKA_MEMU_R_COUNT]);
+        mrb_add('m', MRB.ms[i], r[VKA_MEMU_R_TOTAL], r[VKA_MEMU_R_WANT]); }
+    MRB.n = 0;
+}
+void vka_memu_gp_print(const char *label, double frames) {   // vka_gprof.c agg_print: the window's workgroups a frame, by shader; then a new window
+    if (!g_nmrr || frames <= 0) { g_nmrr = 0; return; }
+    for (int a = 0; a < g_nmrr; a++) for (int b = a + 1; b < g_nmrr; b++) if (g_mrr[b].groups > g_mrr[a].groups) { mrb_row t = g_mrr[a]; g_mrr[a] = g_mrr[b]; g_mrr[b] = t; }
+    char l[1400]; size_t o = 0; l[0] = 0;
+    for (int j = 0; j < g_nmrr && j < 16 && o < sizeof l; j++)
+        o += (size_t)snprintf(l + o, sizeof l - o, " %s %016llx: %.1f draws, %.0f workgroups (asked %.0f);", g_mrr[j].k == 't' ? "task" : "mesh", (unsigned long long)g_mrr[j].key,
+                              g_mrr[j].draws / frames, g_mrr[j].groups / frames, g_mrr[j].want / frames);
+    VLOG("gpu sum %s: mesh workgroups a frame by shader (task: its workgroups dispatched and the draws' count; mesh: dispatched and asked for):%s", label, l);
+    g_nmrr = 0;
+}
 // Phase MEMU_ADD returns 0 when the look-ahead stops before this draw (bars: the game barriers the look-ahead crossed before it; its shaders are not hoistable), else 1
 int vka_memu_batch(int phase, const vka_dstate *d, const p_draw *dw, const uint8_t *p, int idx, int bars) {
     if (phase == MEMU_BEGIN) { vka_memu_order_reset(&MB.o); MB.live = 0; MB.ntask = 0; MB.bars = 0; g_memu_cur = NULL; return 1; }
@@ -172,7 +225,7 @@ int vka_memu_batch(int phase, const vka_dstate *d, const p_draw *dw, const uint8
     case MEMU_TASK: if (idx < MB.o.n && MB.e[idx].ok && MB.e[idx].tcs) { memu_dispatch(d, 6, MB.e[idx].tcs, &MB.e[idx].tl, MB.e[idx].tp, idx, VKA_MEMU_R_TASK_X); memu_gp_one("task", MB.e[idx].ts); } break;
     case MEMU_DIST: if (MB.ntask) { memu_bar(0); memu_helper(1); memu_gp_tag("mesh compute: distribution helper"); memu_bar(0); } break;
     case MEMU_MESH: if (idx < MB.o.n && MB.e[idx].ok) { memu_dispatch(d, 7, MB.e[idx].mcs, &MB.e[idx].ml, MB.e[idx].mp, idx, VKA_MEMU_R_MESH_X); memu_gp_one("mesh", MB.e[idx].ms); } break;
-    case MEMU_END: memu_bar(1); vka_memu_n_batches++; vka_memu_n_draws += (uint64_t)MB.o.n; break;
+    case MEMU_END: memu_bar(1); mrb_copy(); vka_memu_n_batches++; vka_memu_n_draws += (uint64_t)MB.o.n; break;   // PEANUTS: mrb_copy (DM_VK_GPUPROF_MESH)
     }
     return 1;
 }

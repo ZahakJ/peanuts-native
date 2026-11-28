@@ -62,6 +62,17 @@ static vka_shader *derive(vka_shader *s, const dmsh_vk_entry *e, VkShaderModule 
     if (kind == 2) { v->b = NULL; v->c1_len = 0; }
     return v;
 }
+// PEANUTS(plus): DM_VK_MEMU_DUMP=<key>[,<key>...] (restart): a task or mesh shader's library module and its compute form, as SPIR-V words, written to
+// $DM_TEMP/memu-<key>-<src|cs>[-gl].spv when the form is made, for reading off the phone (spirv-dis); logged once each
+static void memu_dump(uint64_t key, int gl, const uint32_t *src, size_t nsrc, const uint32_t *cs, size_t ncs) {
+    char want[1024], hex[17]; const char *dir = getenv("DM_TEMP");
+    if (!dir || !vka_env_str("DM_VK_MEMU_DUMP", want, sizeof want)) return;
+    snprintf(hex, sizeof hex, "%016llx", (unsigned long long)key); if (!strstr(want, hex)) return;
+    for (int k = 0; k < 2; k++) { const uint32_t *w = k ? cs : src; size_t n = k ? ncs : nsrc; if (!w || !n) continue;
+        char p[512]; snprintf(p, sizeof p, "%s/memu-%s-%s%s.spv", dir, hex, k ? "cs" : "src", gl ? "-gl" : "");
+        FILE *f = fopen(p, "wb"); if (!f) { VRED("DM_VK_MEMU_DUMP: cannot write %s", p); continue; }
+        fwrite(w, 4, n, f); fclose(f); VLOG("DM_VK_MEMU_DUMP: %s (%zu words)", p, n); }
+}
 vka_shader *vka_memu_cs_of(vka_shader *s, int gl) {
     vka_memu_sh *d = vka_memu_of(s); if (!d) return NULL;
     gl = gl && (s->e->flags & DMSH_VK_F_GL_DEPTH) ? 1 : 0;
@@ -71,6 +82,7 @@ vka_shader *vka_memu_cs_of(vka_shader *s, int gl) {
     uint32_t *w = vka_shader_memu_words(s, &nb, err, sizeof err);
     uint32_t *fz = w ? vka_spv_spec_freeze(w, nb / 4, DMSH_VK_SPEC_GL_DEPTH, (uint32_t)gl, &fn) : NULL;   // (folded: Qualcomm's lanes read 0 in a compute module with a specialization constant)
     uint32_t *o = w ? vka_memu_cs(fz ? fz : w, fz ? fn : nb / 4, &on, err, sizeof err) : NULL;
+    memu_dump(s->key, gl, w, nb / 4, o, on);   // PEANUTS(plus): DM_VK_MEMU_DUMP (above)
     VkShaderModule mod = o ? make_module(o, on) : VK_NULL_HANDLE;
     free(w); free(fz); free(o);
     if (!mod) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) VRED("%s shader %016llx: its compute form not made (%s); its draws are skipped", stage_name(s->e->stage), (unsigned long long)s->key, err[0] ? err : "vkCreateShaderModule failed"); return NULL; }
