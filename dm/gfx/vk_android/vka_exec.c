@@ -50,7 +50,7 @@ static vkl_order g_ord;   // (part_submit, below; vka_lanes.h)
 static uint32_t g_parts_cut;   // parts of the submission being recorded handed to part_submit (their turns, g_ord)
 static VkCommandBuffer g_cb;   // the submission being recorded (NULL without a device)
 VkCommandBuffer vka_rp_cb(void) { return g_cb; }
-typedef struct { int kind; uint32_t mode, v, type; uint64_t addr, q0, q1; } pop;   // kind 1 event, 2 counter report, 3 frame span, 4 report marker (DM_VK_RC_LOG), 5 counted samples-passed report, 6 occlusion queries given back unread (q0..q1: their sequence numbers)
+typedef struct { int kind; uint32_t mode, v, type; uint64_t addr, q0, q1; } pop;   // kind 1 event, 2 counter report, 3 frame span, 4 report marker (DM_VK_RC_LOG), 5 counted samples-passed report, 6 occlusion queries given back unread (q0..q1: their sequence numbers), 7 a samples-passed report given its address's last count (DM_VK_OQ_REUSE)
 static pop *g_post; static int g_npost, g_postcap;
 static uint64_t g_frame, g_stat_ops, g_stat_draws, g_stat_skipped;
 static int g_origin_ll = 1, g_queue_origin_ll = 1, g_depth_zero;
@@ -267,6 +267,23 @@ static int oq_on(void) {
     VLOG("occlusion queries: counted on the GPU (%s; a ring of %d; DM_VK_OCCLUSION=0: the constant 1)", OQ.precise ? "precise counts" : "not precise: a nonzero count for any sample", OQ_N);
     return g_oq = 1;
 }
+// PEANUTS(plus) begin: DM_VK_OQ_REUSE=<n> (live; default 0 = every report counted, as before): a report address counted on the GPU once in n of its occurrences; in
+// the others its segment's draws begin no query and the report gives the count the address got last (written at the completion, as a counted report). The game
+// (Ocarina of Time: ~617 samples-passed reports a frame, 63 % of them 0 samples) then culls by a count up to n - 1 occurrences old, as occlusion culling a frame
+// behind does; an object that comes into view can show that much later. Whether a segment is reused is decided at its reset, before its address is known: the
+// address the same reset ordinal of the frame before reported (a report at another address, or one never counted, writes 1: visible). The A/B for counted
+// queries' cost: Turnip records each query's begin and end with its own events in every bin
+enum { OQR_N = 8192, OQR_ORD = 4096 };
+static struct { uint64_t addr, value; uint32_t occ; uint8_t have; } g_oqr[OQR_N];   // by report address (open addressing; value under g_oq_mu)
+static uint64_t g_oqr_ord[OQR_ORD], g_oqr_pred, g_oqr_frame; static uint32_t g_oqr_k; static int g_oqr_seg;   // the frame's reset ordinal k; this segment reused (its predicted address)
+static uint64_t g_oqrs_reused, g_oqrs_miss;
+static int oqr_slot(uint64_t a) {   // the slot of address a (taken when free); -1 when the table is full
+    if (!a) return -1;
+    size_t i = (size_t)((a * 0x9E3779B97F4A7C15ull) >> 51) & (OQR_N - 1);
+    for (int k = 0; k < OQR_N; k++, i = (i + 1) & (OQR_N - 1)) { if (g_oqr[i].addr == a) return (int)i; if (!g_oqr[i].addr) { g_oqr[i].addr = a; return (int)i; } }
+    return -1;
+}
+// PEANUTS(plus) end
 static void oq_rec(uint32_t q, uint32_t end) {   // PEANUTS: in order with the encoder's calls: its query opcodes (#263)
     if (end) vk.vkCmdEndQuery(g_cb, OQ.pool, q);
     else vk.vkCmdBeginQuery(g_cb, OQ.pool, q, OQ.precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
@@ -274,7 +291,7 @@ static void oq_rec(uint32_t q, uint32_t end) {   // PEANUTS: in order with the e
 static void oq_close(void) { if (g_oq_open) { g_oq_open = 0; oq_rec((uint32_t)((g_oq_head - 1) % OQ_N), 1); vka_draw_run_break(); } }   // (an instanced run is not extended past the query)
 void vka_oq_pass_end(void) { oq_close(); }   // vka_draw.c: the pass ends, or a clear is recorded inside it
 void vka_oq_draw(void) {   // vka_draw.c: a draw about to be recorded in the open pass; while counting, the pass's first draw (or the first after a report or a clear) begins a query
-    if (!g_oq_count || g_oq_open || !g_cb) return;
+    if (!g_oq_count || g_oq_open || !g_cb || g_oqr_seg) return;   // PEANUTS(plus): (a reused segment: DM_VK_OQ_REUSE)
     uint64_t ready = atomic_load_explicit(&g_oq_ready, memory_order_acquire);
     if (g_oq_head >= ready) { g_oq_lost++; g_oqs_full++; return; }   // the ring is full: this draw counts 1
     if (g_oq_head + 1 - (ready - OQ_N) > g_oqs_fly) g_oqs_fly = g_oq_head + 1 - (ready - OQ_N);
@@ -291,6 +308,15 @@ static void oq_reset(void) {   // OP_RESET_COUNTER(SAMPLES_PASSED)
     oq_close(); vka_draw_run_break();
     if (g_oq_head > g_oq_seg0 && g_cb) post((pop){6, 0, 0, 0, 0, g_oq_seg0, g_oq_head});   // the queries since the last report: no report reads them (after a hang they are not given back)
     g_oq_seg0 = g_oq_head; g_oq_count = 1; g_oq_fresh = 1; g_oq_lost = 0;
+    // PEANUTS(plus): DM_VK_OQ_REUSE: this segment reused when the address its ordinal reported last frame has a count and is not due to be counted
+    { int n = VKA_ENV("DM_VK_OQ_REUSE", 0); g_oqr_seg = 0; g_oqr_pred = 0;
+      if (g_oqr_frame != g_frame) { g_oqr_frame = g_frame; g_oqr_k = 0; }
+      uint32_t k = g_oqr_k++;
+      if (n >= 2 && k < OQR_ORD && g_oqr_ord[k]) {
+          pthread_mutex_lock(&g_oq_mu); int s = oqr_slot(g_oqr_ord[k]);
+          if (s >= 0 && g_oqr[s].have && g_oqr[s].occ % (uint32_t)n) { g_oqr_seg = 1; g_oqr_pred = g_oqr_ord[k]; }
+          pthread_mutex_unlock(&g_oq_mu);
+      } }
 }
 static int oq_report(uint64_t ad, uint32_t t) {   // OP_REPORT_COUNTER(SAMPLES_PASSED): 1 = counted (its segment goes to the completion thread), 0 = the constant 1
     g_oqs_rep++;
@@ -302,6 +328,17 @@ static int oq_report(uint64_t ad, uint32_t t) {   // OP_REPORT_COUNTER(SAMPLES_P
     int split = g_oq_open && vka_rp_depth(NULL, NULL) &&
                 VKA_ENV("DM_VK_OQ_SPLIT_PASS", DM_GAME_OCCLUSION_SPLIT_PASS && V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY);
     oq_close(); vka_draw_run_break();   // (draws after it begin a new query; an instanced run is not extended across the report, even with no query open)
+    // PEANUTS(plus): DM_VK_OQ_REUSE: the ordinal's address noted, its occurrences counted; a reused segment's report gives the address's last count (a mispredicted one 1)
+    { uint32_t k = g_oqr_k ? g_oqr_k - 1 : 0; if (g_oqr_frame == g_frame && k < OQR_ORD) g_oqr_ord[k] = ad;
+      pthread_mutex_lock(&g_oq_mu); int s = oqr_slot(ad); if (s >= 0) g_oqr[s].occ++; pthread_mutex_unlock(&g_oq_mu);
+      if (g_oqr_seg) {
+          g_oqr_seg = 0;
+          if (ad == g_oqr_pred && s >= 0) { post((pop){7, 0, 0, t, ad, (uint64_t)s, 0}); g_oqrs_reused++; }
+          else { post((pop){2, 0, 0, t, ad, 0}); g_oqrs_miss++; }   // (the constant 1: visible)
+          g_oq_seg0 = g_oq_head; g_oq_fresh = 0; g_oq_lost = 0;
+          if (split) vka_rp_end();
+          return 1;
+      } }
     post((pop){5, (uint32_t)g_oq_fresh, g_oq_lost, t, ad, g_oq_seg0, g_oq_head});
     g_oq_seg0 = g_oq_head; g_oq_fresh = 0; g_oq_lost = 0;
     if (split) vka_rp_end();
@@ -327,6 +364,7 @@ static void oq_done(const pop *o, uint64_t ticks) {   // post_run, after the fen
         g_oq_acc += sum;
         if (!g_oq_acc) atomic_fetch_add_explicit(&g_oqs_zero, 1, memory_order_relaxed);
         uint64_t rec[2] = {g_oq_acc, ticks}; memcpy((void *)(uintptr_t)o->addr, rec, sizeof rec);
+        { int s = oqr_slot(o->addr); if (s >= 0) { g_oqr[s].value = g_oq_acc; g_oqr[s].have = 1; } }   // PEANUTS(plus): DM_VK_OQ_REUSE's last count of the address
     }
     if (o->q1 > o->q0) {   // given back, in order
         for (uint64_t q = o->q0; q < o->q1;) { uint32_t s = (uint32_t)(q % OQ_N), k = (uint32_t)(o->q1 - q < OQ_N - s ? o->q1 - q : OQ_N - s); OQ.hreset(V.dev, OQ.pool, s, k); q += k; }
@@ -335,7 +373,7 @@ static void oq_done(const pop *o, uint64_t ticks) {   // post_run, after the fen
     pthread_mutex_unlock(&g_oq_mu);
 }
 static void oq_stats(char *b, size_t n, double frames) {   // every 300 frames with the replay statistics (no line while the game resets and reports none)
-    static uint64_t r0, p0, c0, q0, f0, s0, u0, z0;
+    static uint64_t r0, p0, c0, q0, f0, s0, u0, z0, ru0, rm0;
     uint64_t un = atomic_load(&g_oqs_unav), ze = atomic_load(&g_oqs_zero);
     b[0] = 0;
     if (frames > 0 && (g_oqs_reset != r0 || g_oqs_rep != p0)) {
@@ -343,11 +381,11 @@ static void oq_stats(char *b, size_t n, double frames) {   // every 300 frames w
                                 (g_oqs_reset - r0) / frames, (g_oqs_rep - p0) / frames);
         else snprintf(b, n, "occlusion queries per frame (counted, %s): %.1f samples-passed resets, %.1f reports (%.1f written 1: before any reset or without the GPU; %.1f counted read 0 samples), "
                       "%.1f queries begun, %.1f draws counted 1 without a query (%.1f with the ring full, %.1f skipped by the replay), %.1f results not available after their fence (counted 1); "
-                      "queries in flight up to %llu of %d",
+                      "queries in flight up to %llu of %d; reports given their address's last count %.1f, mispredicted (written 1) %.1f (DM_VK_OQ_REUSE)",
                       OQ.precise ? "precise" : "not precise", (g_oqs_reset - r0) / frames, (g_oqs_rep - p0) / frames, (g_oqs_const - c0) / frames, (ze - z0) / frames, (g_oqs_q - q0) / frames,
-                      (g_oqs_full - f0 + g_oqs_skip - s0) / frames, (g_oqs_full - f0) / frames, (g_oqs_skip - s0) / frames, (un - u0) / frames, (unsigned long long)g_oqs_fly, OQ_N);
+                      (g_oqs_full - f0 + g_oqs_skip - s0) / frames, (g_oqs_full - f0) / frames, (g_oqs_skip - s0) / frames, (un - u0) / frames, (unsigned long long)g_oqs_fly, OQ_N, (g_oqrs_reused - ru0) / frames, (g_oqrs_miss - rm0) / frames);
     }
-    r0 = g_oqs_reset; p0 = g_oqs_rep; c0 = g_oqs_const; q0 = g_oqs_q; f0 = g_oqs_full; s0 = g_oqs_skip; u0 = un; z0 = ze; g_oqs_fly = 0;
+    r0 = g_oqs_reset; p0 = g_oqs_rep; c0 = g_oqs_const; q0 = g_oqs_q; f0 = g_oqs_full; s0 = g_oqs_skip; u0 = un; z0 = ze; ru0 = g_oqrs_reused; rm0 = g_oqrs_miss; g_oqs_fly = 0;
 }
 uint64_t guest_ns(void);
 // Counter timestamps by segment (profile gpu_timestamps segment; DM_NVN_GPU_TS=segment / submission overrides it), as nvn_mtl.m's: a timestamp report also writes a GPU
@@ -406,6 +444,8 @@ static void post_run(void *ops_, int n) {   // the completion thread, in submiss
     for (int i = 0, q = 0; i < n; i++) {
         if (ops[i].kind == 4) { atomic_store(&g_rc_done, ops[i].addr); continue; }   // DM_VK_RC_LOG: this submission's reports up to here are written
         if (ops[i].kind == 5 || ops[i].kind == 6) { oq_done(&ops[i], ticks); continue; }   // a counted samples-passed report, queries given back (Occlusion queries)
+        if (ops[i].kind == 7) { pthread_mutex_lock(&g_oq_mu); uint64_t rec[2] = {g_oqr[ops[i].q0 % OQR_N].value, ticks}; pthread_mutex_unlock(&g_oq_mu);   // PEANUTS(plus): DM_VK_OQ_REUSE
+                                memcpy((void *)(uintptr_t)ops[i].addr, rec, sizeof rec); continue; }
         if (ops[i].kind == 3) {   // the frame's span to here (the adaptive GPU clock floor)
             uint64_t f = ops[i].addr; unsigned k = f % 64;
             vka_floor_done(ops[i].v);
