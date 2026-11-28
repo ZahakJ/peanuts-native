@@ -168,6 +168,11 @@ int vka_memu_vs_feeds(vka_shader *vs, vka_shader *fs) {
     uint32_t *w = vka_shader_memu_words(fs, &nb, err, sizeof err);   // (the pixel shader's base words; their inputs are every module's)
     int known = w && vka_memu_fs_input_locs(w, nb / 4, &in);
     free(w);
+    if (known && vka_acct_on()) {   // PEANUTS(plus): DM_VK_ACCT: how much of the arena's vertex words this pairing reads (the room to write only those)
+        static _Atomic int n; int rd = 0; for (int i = 0; i < d->L.nvloc; i++) if (in >> d->L.vloc[i] & 1) rd++;
+        if (atomic_fetch_add(&n, 1) < 64) VLOG("acct arena: mesh shader %016llx with pixel shader %016llx: %d of its %d per-vertex locations read: %u of %u words a vertex needed (%s)", (unsigned long long)ms->key,
+                                              (unsigned long long)fs->key, rd, d->L.nvloc, 4 + (d->L.point_size ? 1 : 0) + 4 * (uint32_t)rd, d->L.vw, d->L.indexed ? "indexed" : "expanded");
+    }
     return !known || !(in & ~vka_memu_vs_locs(&d->L));
 }
 

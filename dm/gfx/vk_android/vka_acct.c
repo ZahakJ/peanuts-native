@@ -41,6 +41,7 @@ static VkQueryPool g_pp, g_ps;   // performance query, pipeline statistics
 static uint32_t g_nc; static uint32_t g_ci[NC]; static char g_cn[NC][64]; static VkPerformanceCounterStorageKHR g_cst[NC]; static VkPerformanceCounterUnitKHR g_cu[NC];
 static PFN_vkCmdBeginQuery g_bq; static PFN_vkCmdEndQuery g_eq; static PFN_vkCmdResetQueryPool g_rq; static PFN_vkGetQueryPoolResults g_gr;
 int vka_acct_perf_on(void) { return g_ready && g_pp; }   // the replay's submissions carry VkPerformanceQuerySubmitInfoKHR (pass 0)
+static void img_hook(void); static void img_print(const char *label);   // the UBWC audit (below)
 
 static const char *const g_def_hwc[] = {
     // cycles and busy
@@ -129,6 +130,7 @@ void vka_acct_dev_ready(void) {
             free(c); free(d);
         }
     }
+    img_hook();   // the UBWC audit (below)
     g_ready = g_pp || g_ps;
     VLOG("acct: on (DM_VK_ACCT): %u hardware counters, pipeline statistics %s; a block every summary window (DM_VK_GPUPROF_SUM)", g_pp ? g_nc : 0, g_ps ? "on" : "off");
 }
@@ -416,6 +418,72 @@ static void frag_print(const char *label) {
     g_nfr = 0; g_fr_frames = 0;
 }
 
+// ---- Images and Adreno's UBWC compression (DM_VK_ACCT). Turnip keeps a compression metadata plane beside an image it compresses; an image's memory size is told by
+// vkGetDeviceImageMemoryRequirements for its create info as made and for a clean one (sampled, transfer and the attachment use it has; no storage, no mutable format,
+// no format list, no alias, no sparse): when the clean one needs more memory, the image as made lost the metadata (no UBWC), and the line says which of its flags differ.
+// Every summary window: the live images' MB with and without, by reason, and the largest without
+enum { NIMG = 1 << 14 };
+typedef struct { uint64_t h; uint64_t bytes; uint32_t fmt, w, hgt, layers, levels, usage, flags, nlist; uint8_t lost, rt; } img_t;
+static img_t *g_img; static pthread_mutex_t g_imu = PTHREAD_MUTEX_INITIALIZER;
+static PFN_vkCreateImage g_img_ci; static PFN_vkDestroyImage g_img_di; static PFN_vkGetDeviceImageMemoryRequirements g_dimr;
+static size_t islot(uint64_t h) { return (size_t)((h * 0x9E3779B97F4A7C15ull) >> 40) & (NIMG - 1); }
+static VkResult VKAPI_CALL acct_ci(VkDevice d, const VkImageCreateInfo *ci, const VkAllocationCallbacks *a, VkImage *img) {
+    VkResult r = g_img_ci(d, ci, a, img);
+    if (r || !*img || ci->tiling != VK_IMAGE_TILING_OPTIMAL) return r;
+    VkDeviceImageMemoryRequirements q = {VK_STRUCTURE_TYPE_DEVICE_IMAGE_MEMORY_REQUIREMENTS, .pCreateInfo = ci};
+    VkMemoryRequirements2 m1 = {VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2}, m2 = {VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2};
+    g_dimr(d, &q, &m1);
+    VkImageCreateInfo c = *ci; c.pNext = NULL;
+    c.flags &= ~(VkImageCreateFlags)(VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT | VK_IMAGE_CREATE_ALIAS_BIT | VK_IMAGE_CREATE_SPARSE_BINDING_BIT |
+                                      VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT | VK_IMAGE_CREATE_SPARSE_ALIASED_BIT);
+    c.usage &= ~(VkImageUsageFlags)VK_IMAGE_USAGE_STORAGE_BIT; if (!c.usage) c.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+    q.pCreateInfo = &c; g_dimr(d, &q, &m2);
+    uint32_t nl = 0; for (const VkBaseInStructure *p = ci->pNext; p; p = p->pNext) if (p->sType == VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO) nl = ((const VkImageFormatListCreateInfo *)p)->viewFormatCount;
+    img_t e = {(uint64_t)(uintptr_t)*img, m1.memoryRequirements.size, (uint32_t)ci->format, ci->extent.width, ci->extent.height, ci->arrayLayers, ci->mipLevels, ci->usage, ci->flags, nl,
+               (uint8_t)(m2.memoryRequirements.size > m1.memoryRequirements.size), (uint8_t)((ci->usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) != 0)};
+    pthread_mutex_lock(&g_imu);
+    if (g_img) { size_t i = islot(e.h); for (size_t k = 0; k < NIMG && g_img[i].h && g_img[i].h != ~0ull; k++) i = (i + 1) & (NIMG - 1); g_img[i] = e; }
+    pthread_mutex_unlock(&g_imu);
+    return r;
+}
+static void VKAPI_CALL acct_di(VkDevice d, VkImage img, const VkAllocationCallbacks *a) {
+    uint64_t h = (uint64_t)(uintptr_t)img;
+    pthread_mutex_lock(&g_imu);
+    if (g_img && h) for (size_t i = islot(h), k = 0; k < NIMG && g_img[i].h; i = (i + 1) & (NIMG - 1), k++) if (g_img[i].h == h) { g_img[i].h = ~0ull; break; }
+    pthread_mutex_unlock(&g_imu);
+    g_img_di(d, img, a);
+}
+static void img_hook(void) {
+    g_dimr = (PFN_vkGetDeviceImageMemoryRequirements)vk.vkGetDeviceProcAddr(V.dev, "vkGetDeviceImageMemoryRequirements");
+    if (!g_dimr) g_dimr = (PFN_vkGetDeviceImageMemoryRequirements)vk.vkGetDeviceProcAddr(V.dev, "vkGetDeviceImageMemoryRequirementsKHR");
+    if (!g_dimr || !vk.vkCreateImage || !vk.vkDestroyImage || !(g_img = calloc(NIMG, sizeof *g_img))) { VLOG("acct: no image audit (no vkGetDeviceImageMemoryRequirements)"); return; }
+    g_img_ci = vk.vkCreateImage; vk.vkCreateImage = acct_ci; g_img_di = vk.vkDestroyImage; vk.vkDestroyImage = acct_di;
+}
+static int img_by(const void *x, const void *y) { const img_t *a = x, *b = y; return a->bytes < b->bytes ? 1 : a->bytes > b->bytes ? -1 : 0; }
+static void img_print(const char *label) {
+    if (!g_img) return;
+    static img_t lost[NIMG]; int nl = 0; double mb_ok = 0, mb_lost = 0, rt_ok = 0, rt_lost = 0; uint64_t n_ok = 0, n_lost = 0, why[6] = {0}; double whymb[6] = {0};
+    pthread_mutex_lock(&g_imu);
+    for (size_t i = 0; i < NIMG; i++) { const img_t *e = &g_img[i]; if (!e->h || e->h == ~0ull) continue;
+        double mb = e->bytes / 1048576.0;
+        if (!e->lost) { mb_ok += mb; n_ok++; if (e->rt) rt_ok += mb; continue; }
+        mb_lost += mb; n_lost++; if (e->rt) rt_lost += mb; lost[nl++] = *e;
+        int w = (e->usage & VK_IMAGE_USAGE_STORAGE_BIT) ? 0 : (e->flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) && !e->nlist ? 1 : (e->flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) ? 2 :
+                (e->flags & VK_IMAGE_CREATE_ALIAS_BIT) ? 3 : (e->flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT) ? 4 : 5;
+        why[w]++; whymb[w] += mb; }
+    pthread_mutex_unlock(&g_imu);
+    VLOG("acct ubwc %s: live optimal-tiling images: %llu with the compression metadata (%.0f MB, %.0f MB of them attachments), %llu without it where a clean create info has it (%.0f MB, %.0f MB attachments); "
+         "without, by first differing flag: storage use %llu (%.0f MB), mutable format without a list %llu (%.0f MB), a format list %llu (%.0f MB), alias %llu (%.0f MB), sparse %llu (%.0f MB), other %llu (%.0f MB)",
+         label, (unsigned long long)n_ok, mb_ok, rt_ok, (unsigned long long)n_lost, mb_lost, rt_lost, (unsigned long long)why[0], whymb[0], (unsigned long long)why[1], whymb[1],
+         (unsigned long long)why[2], whymb[2], (unsigned long long)why[3], whymb[3], (unsigned long long)why[4], whymb[4], (unsigned long long)why[5], whymb[5]);
+    qsort(lost, (size_t)nl, sizeof *lost, img_by);
+    char l[1600]; size_t o = 0; l[0] = 0;
+    for (int i = 0; i < nl && i < 14 && o < sizeof l; i++)
+        o += (size_t)snprintf(l + o, sizeof l - o, " VkFormat %u %ux%u x%u l%u %.1f MB usage %#x flags %#x list %u;", lost[i].fmt, lost[i].w, lost[i].hgt, lost[i].layers, lost[i].levels,
+                              lost[i].bytes / 1048576.0, lost[i].usage, lost[i].flags, lost[i].nlist);
+    if (nl) VLOG("acct ubwc %s: largest without:%s", label, l);
+}
+
 // ---- KGSL's own counters: when the driver has no VK_KHR_performance_query (Turnip on KGSL: not even with TU_DEBUG=perfc), the kernel's perfcounter ioctls
 // reserve hardware counters for this process and read them from the CPU: whole-GPU counts over each summary window (not per step). DM_VK_ACCT_KGSL=<group>:<countable>[:<name>],...
 // (default below: a6xx-layout countable numbers, not verified on a7xx; the line says "unverified") or 0 = off. Group IDs: msm_kgsl.h KGSL_PERFCOUNTER_GROUP_*
@@ -607,6 +675,7 @@ void vka_acct_print(const char *label, double nf, int nrows, const int *row, con
     }
     pthread_mutex_unlock(&g_kmu);
     frag_print(label);   // (the split frames' fragments by pixel shader)
+    img_print(label);
     // (4) the table
     double mesh = 0, disp = 0, host = 0, xfer = 0, bare = 0, pass = 0;
     for (int i = 0; i < nrows; i++) { double m = ms[i] / nf;
