@@ -200,3 +200,21 @@ This changes what the game culls (every query reads visible), so it stays off. T
 #### Mesh-emulation arena
 
 Every mesh/pixel pairing seen reads every per-vertex location the mesh shader writes (64 pairings logged), so writing only the read outputs saves nothing. The arena reserves about 40 MB a frame.
+
+### Occupancy and half precision (plus56)
+
+The shader lab compiled the hot pixel shaders in three precision variants: `relaxall` (every 32-bit float arithmetic result RelaxedPrecision), `halfconv` (the translator's PackHalf2x16 / UnpackHalf2x16 as 16-bit vectors converted to and from 32-bit), and both together. These are the driver's statistics:
+
+| Shader | Original | relaxall |
+|---|---|---|
+| 1e4d2630 | 32 regs, 6 waves, 2,452 instr, 32 COV | 24 regs, **4 waves**, 2,685 instr, 259 COV |
+| 560bba8a | 32 regs, 6 waves, 2,066 instr | 24 regs, **4 waves**, 2,212 instr |
+| 5684f5e6 | 32 regs, 6 waves, 2,124 instr | 24 regs, **4 waves**, 2,259 instr |
+| 5ad65c0e | 48 regs, 4 waves, 8,169 instr, 668 COV | 48 regs, **2 waves**, 8,298 instr, 1,137 COV |
+| 178b4138 | 48 regs, 4 waves, 5,661 instr | 48 regs, **2 waves**, 6,692 instr |
+
+- **Turnip does take RelaxedPrecision.** Full registers drop from 32 to 24, so the values do go to 16 bits.
+- **That costs waves instead of gaining them.** Waves fall from 6 to 4 (and from 4 to 2), with more instructions and many more conversions. The driver still reports "Half-registers used=0", although the half registers evidently take room in the file.
+- **`halfconv` changes nothing.** In 1e4d2630, 560bba8a and 5684f5e6 the instruction counts are identical. 5ad65c0e and 178b4138 have no PackHalf2x16 at all, so their COV count comes from something else.
+
+Wider fp16 on this driver lowers occupancy, so `DM_VK_SH_RELAX` stays at mode 1 and fp16 is no route to more waves here.
