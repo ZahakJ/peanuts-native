@@ -124,6 +124,9 @@ public final class GameStatsJvmTest {
         check(GameStats.cause(1, 60, 0.95f, 60f, 55f, 20f, 0, 0f) == GameStats.WARM, "cause: on pace is no bottleneck");
         check(GameStats.cause(0, -1, 0.5f, Float.NaN, -1f, -1f, -1, -1f) == GameStats.COOL, "cause: nothing read");
         check(GameStats.causeName(GameStats.CPU_BOUND).equals("CPU-BOUND"), "cause name");
+        check(GameStats.framesJson(1700000000000L, 17.44f, 34.8f, 30, 6.12f, 0.14f, 11.8f, GameStats.GPU_BOUND).equals("{\"schema\":1,\"written\":1700000000000,\"game_fps\":17.4,\"display_fps\":34.8,\"target_fps\":30,\"judder_ms\":6.1,\"off_cadence\":0.14,\"one_low_fps\":11.8,\"bottleneck\":\"GPU-BOUND\"}"), "frames.json: every figure");
+        check(GameStats.framesJson(5L, Float.NaN, -1f, 0, Float.NaN, Float.NaN, Float.NaN, -1).equals("{\"schema\":1,\"written\":5}"), "frames.json: only written");
+        check(GameStats.framesJson(5L, 20f, Float.NaN, 0, 0f, 0f, Float.NaN, GameStats.COOL).equals("{\"schema\":1,\"written\":5,\"game_fps\":20.0,\"judder_ms\":0.0,\"off_cadence\":0.00,\"bottleneck\":\"COOL\"}"), "frames.json: an even cadence");
         System.out.println("ok");
     }
 }

@@ -1721,10 +1721,12 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         Native.lifecycle(3);
         rotationWatch.resume();   // PEANUTS: told again, then every turn while resumed (#811: a half turn between the landscape sides changes no configuration)
         if (!paused) { Native.motionStart(); if (padMotion != null) padMotion.resume(); }   // paused: the sensors stay off (they would wake the host at their rate for a frozen game); unpause starts them
+        dev.peanuts.overlay.FramesFile.start(this);   // PEANUTS(plus): ctl/frames.json once a second while the game is up (a monitor app reads it)
     }
     private boolean resumedNow;
     @Override protected void onPause() {
         runningDisplayMode.clear(this);   // PEANUTS: a background activity keeps no display request
+        dev.peanuts.overlay.FramesFile.stop();   // PEANUTS(plus)
         resumedNow = false;
         rotationWatch.pause();   // PEANUTS: #811
         if (started) { Native.motionStop(); if (padMotion != null) padMotion.pause(); Native.lifecycle(0); }

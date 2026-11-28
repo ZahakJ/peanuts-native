@@ -169,6 +169,25 @@ public final class GameStats {
         return cause(thermal, gpuBusy, pace);
     }
 
+    /** PEANUTS(plus): ctl/frames.json's text (overlay/FramesFile): every figure NaN or not above 0 is left out; judder NaN leaves judder_ms and off_cadence out */
+    public static String framesJson(long written, float gameFps, float displayFps, int targetFps, float judderMs, float offCadence, float oneLowFps, int cause) {
+        StringBuilder b = new StringBuilder(200);
+        b.append("{\"schema\":1,\"written\":").append(written);
+        jnum(b, "game_fps", gameFps, 1);
+        jnum(b, "display_fps", displayFps, 1);
+        if (targetFps > 0) b.append(",\"target_fps\":").append(targetFps);
+        if (!Float.isNaN(judderMs)) { b.append(",\"judder_ms\":").append(String.format(Locale.ROOT, "%.1f", judderMs)); if (!Float.isNaN(offCadence)) b.append(",\"off_cadence\":").append(String.format(Locale.ROOT, "%.2f", offCadence)); }
+        jnum(b, "one_low_fps", oneLowFps, 1);
+        String name = causeName(cause);
+        if (!name.isEmpty()) b.append(",\"bottleneck\":\"").append(name).append('"');
+        return b.append('}').toString();
+    }
+
+    private static void jnum(StringBuilder b, String key, float v, int digits) {
+        if (!(v > 0f) || Float.isInfinite(v)) return;
+        b.append(",\"").append(key).append("\":").append(String.format(Locale.ROOT, "%." + digits + "f", v));
+    }
+
     /** A state's pill text */
     public static String causeName(int c) {
         switch (c) {

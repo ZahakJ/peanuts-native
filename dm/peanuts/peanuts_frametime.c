@@ -110,3 +110,14 @@ JNIEXPORT jint JNICALL Java_dev_peanuts_Bridge_paceStats(JNIEnv *env, jclass cls
     return (jint)n;
 }
 #endif
+#if defined(__ANDROID__)
+#include <stdio.h>
+// PEANUTS(plus): overlay/FramesFile's frames.json into the game's log every 30 s ("[frames] {...}"), to check it against the pace lines
+JNIEXPORT void JNICALL Java_dev_peanuts_Bridge_frameLog(JNIEnv *env, jclass cls, jstring s) {
+    (void)cls;
+    if (!s) return;
+    const char *c = (*env)->GetStringUTFChars(env, s, NULL); if (!c) return;
+    flockfile(stderr); fprintf(stderr, "[dm] [frames] %s\n", c); funlockfile(stderr);
+    (*env)->ReleaseStringUTFChars(env, s, c);
+}
+#endif
