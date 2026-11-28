@@ -65,9 +65,56 @@ These numbers come from four Thor runs on 2026-11-28, with the AYN Thor's GPU at
 | Passes we split | ≈0.7 | 36 openings a frame over the previous pass's targets, at about 0.019 ms each. That cost per opening comes from the split phase: 1,703 more openings cost 32 ms more |
 | Translation of the pixel shaders | ≈1–3 | the top pixel shaders (5684f5e6 8.4 ms, 560bba8a 3.8, 1e4d2630 2.6) are 1.33–1.40× the guest's instructions, and 1.13× without NOPs. Two exceptions are 5ad65c0e (volumetric, 4.9×: bitcasts, COV) and 178b4138 (5.7×) |
 
-Hardware counters are not available on this device and driver, and the log says so:
+### Hardware counters
 
-- Turnip T30 (PurpleVK 26.3.0) does not expose `VK_KHR_performance_query`, even with `TU_DEBUG=perfc`.
-- The KGSL kernel lets the app reserve counters (`IOCTL_KGSL_PERFCOUNTER_GET` succeeds for all 24), but `IOCTL_KGSL_PERFCOUNTER_READ` returns `-EPERM`.
+Turnip T30 (PurpleVK 26.3.0) does not expose `VK_KHR_performance_query`, even with `TU_DEBUG=perfc`.
 
-The stall breakdown inside the scene pass (ALU, texture, memory, LRZ) therefore stays unmeasured.
+KGSL lets the app reserve counters (`IOCTL_KGSL_PERFCOUNTER_GET`). Whether the app can then read them (`IOCTL_KGSL_PERFCOUNTER_READ`) depends on `/sys/class/kgsl/kgsl-3d0/perfcounter`:
+- **At 0 (the default):** every read returns `-EPERM`.
+- **At 1 (written as root; it resets at reboot):** the reads work. `acct kgsl` lines then give whole-GPU counts for each window, not counts per step.
+
+The countable numbers are in the a6xx layout and are not verified on the a7xx. SP countable 9 reads the same as SP countable 0, so at least that one is a different countable.
+
+With that caveat, a gameplay window read:
+
+| Counter | Value |
+|---|---|
+| GPU busy | 94 % of cycles |
+| ALU working | 31 % of SP busy |
+| Non-execution | 37 % of SP busy |
+| Memory (UCHE) stall | 16 % of SP busy |
+| Texture stall | 3 % of SP busy |
+| Texture L1 miss | 37 % |
+
+The shaders are latency-bound, not ALU-bound. The driver's statistics agree: about half of the mesh emulation's instructions are NOPs, with long (sy) stalls.
+
+### Shader lab: what the mesh emulation's instructions come from (plus52)
+
+`DM_VK_SH_LAB=<key>,...` compiles each listed compute pipeline again with one kind of operation taken out. It never runs these variants; it only logs the driver's statistics for each.
+
+The mesh emulation's compute forms behave as follows on Turnip:
+- **Each subgroup shuffle of a computed lane becomes a loop over the lanes.** Without shuffles, 65a079a2 drops from 49 hardware loops to 1, and 99280b7b drops from 49 to 17.
+- **Each ballot becomes a macro sequence.** Without ballots, 65a079a2 has 31 % fewer instructions, and 99280b7b goes from 6 waves to 10 and from 32 registers to 19.
+
+### The fix: `vk_opt mesh_sg_lds` (`DM_VK_MESH_SG_LDS`)
+
+The compute form's workgroup is one subgroup and one hardware wave. Its ballots and 32-bit shuffles become stores and loads of workgroup words, with workgroup-scope memory barriers between them (`vka_memu_spv.c` `vka_memu_sg_lds`).
+
+A/B over 4 rounds, standing in Kokiri Forest, on the AYN Thor:
+
+| | Before | After |
+|---|---|---|
+| GPU busy | 63.8 ms | 45.3 ms (−29 %) |
+| Frame rate | 14.0 fps | 18.9 fps |
+| Mesh-emulation dispatches | 35.7 ms | 16.9 ms |
+| Task 99280b7b | 12.5 ms | 1.0 ms |
+| Mesh eb021183 | 7.1 ms | 2.5 ms |
+| Mesh 65a079a2 | 3.1 ms | 0.7 ms |
+
+The screenshots match.
+
+It is on in Ocarina of Time's profile. It is a candidate to become default-on for every game that draws mesh shaders through compute.
+
+### Submission parts
+
+Cutting parts by recording time (`DM_VK_CHUNK_US=0`, `_FIRST=0`) was also tested. Standing, over 4 rounds, it changes nothing: GPU ±0.1 %.

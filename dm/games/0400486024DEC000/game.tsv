@@ -46,7 +46,9 @@ pso_prep_mem_mb	1048576
 pso_prep_max	1000
 # Vulkan replay mechanisms this profile turns on (dm/games/README.md vk_opt; plus29): the mesh look-ahead past render conditions and same-target SET_RT (21 stops,
 # 31 batches of 2.2 draws and 17 render passes split a frame in Kokiri Forest on the AYN Thor, Turnip T30), no in-pass part split while the GPU is busy, the GPU summary
-vk_opt	mesh_rc mesh_rt mesh_rtx mesh_pack pass_split_busy gpu_summary
+# plus52: mesh_sg_lds, the mesh emulation's subgroup ballots and shuffles through workgroup memory (DM_VK_MESH_SG_LDS; Turnip expands each shuffle into a loop over
+# lanes): standing in Kokiri Forest on the AYN Thor (Turnip T30), 4-round A/B GPU busy 63.8 -> 45.3 ms (-29 %), 14.0 -> 18.9 fps; task 99280b7b 12.5 -> 1.0 ms, mesh eb021183 7.1 -> 2.5 ms
+vk_opt	mesh_rc mesh_rt mesh_rtx mesh_pack pass_split_busy gpu_summary mesh_sg_lds
 # Shader code tuning this profile turns on (dm/games/README.md vk_tune; plus32, not yet measured on the phone): pixel shaders' colour math from texels at reduced
 # precision (DM_VK_SH_RELAX=1: 4.5 % of the float results of 5,739 of its pixel shaders, the rest stays 32-bit) and the library's NaN-exact min / max / clamp as the
 # plain forms (DM_VK_SH_FMINMAX=1: 74 a pixel shader on average). Either at 0 brings back the earlier code and its pipeline cache file
