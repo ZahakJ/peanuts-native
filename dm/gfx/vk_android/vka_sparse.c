@@ -238,9 +238,17 @@ static int cmp_img(const void *a, const void *b) {
 static int cmp_opq(const void *a, const void *b) { const popq *p = a, *q = b; CMPK((uintptr_t)p->s, (uintptr_t)q->s); CMPK(p->seq, q->seq); return 0; }
 void vks_queue_locked(uint32_t *nw, VkSemaphore *ws, uint64_t *wv, VkPipelineStageFlags *wst) {
     pthread_mutex_lock(&g_ks);
+    if (!g_stl && vka_gdelta_on()) {   // PEANUTS(plus): the guest-delta sparse buffer's binds go in these batches too (vka_gdelta.c)
+        VkSemaphoreTypeCreateInfo st = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE};
+        VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &st};
+        if (vk.vkCreateSemaphore(V.dev, &sci, NULL, &g_stl)) { g_stl = VK_NULL_HANDLE; VRED_ONCE("sparse timeline not made: the guest delta's binds wait"); }
+    }
     if (!g_stl) { pthread_mutex_unlock(&g_ks); return; }   // no sparse image yet
-    if (vka_hung()) { g_npi = g_npo = g_nrel = 0; pthread_mutex_unlock(&g_ks); return; }   // nothing runs any more: the binds dropped (their slots are not reused either)
-    if (g_npi || g_npo) {
+    vka_gdelta_reap(stl_now());   // PEANUTS(plus): memory whose unbind has run
+    VkBuffer gd_buf = VK_NULL_HANDLE; VkSparseMemoryBind *gd_b = NULL; uint32_t gd_n = 0; int gd_held = vka_gdelta_prepare(&gd_buf, &gd_b, &gd_n);   // PEANUTS(plus)
+    VkSparseBufferMemoryBindInfo gd_bi = {gd_buf, gd_n, gd_b};
+    if (vka_hung()) { if (gd_held) vka_gdelta_abort(); g_npi = g_npo = g_nrel = 0; pthread_mutex_unlock(&g_ks); return; }   // nothing runs any more: the binds dropped (their slots are not reused either)
+    if (g_npi || g_npo || gd_n) {
         qsort(g_pi, g_npi, sizeof *g_pi, cmp_img); qsort(g_po, g_npo, sizeof *g_po, cmp_opq);
         { uint32_t j = 0; for (uint32_t i = 0; i < g_npi; i++) {
               const pimg *p = &g_pi[i], *q = i + 1 < g_npi ? &g_pi[i + 1] : NULL;
@@ -269,7 +277,8 @@ void vks_queue_locked(uint32_t *nw, VkSemaphore *ws, uint64_t *wv, VkPipelineSta
                 no = 0; for (uint32_t i = 0; i < g_npo; i++) { ob[i] = g_po[i].b; if (!i || g_po[i].s != g_po[i - 1].s) { oi[no].image = g_po[i].s->img; oi[no].pBinds = &ob[i]; no++; } oi[no - 1].bindCount++; }
                 VkTimelineSemaphoreSubmitInfo ti = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, .waitSemaphoreValueCount = 1, .pWaitSemaphoreValues = &pre, .signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &n};
                 VkBindSparseInfo bi = {VK_STRUCTURE_TYPE_BIND_SPARSE_INFO, .pNext = &ti, .waitSemaphoreCount = 1, .pWaitSemaphores = &g_stl, .imageOpaqueBindCount = no, .pImageOpaqueBinds = oi,
-                                       .imageBindCount = ni, .pImageBinds = ii, .signalSemaphoreCount = 1, .pSignalSemaphores = &g_stl};
+                                       .imageBindCount = ni, .pImageBinds = ii, .signalSemaphoreCount = 1, .pSignalSemaphores = &g_stl,
+                                       .bufferBindCount = gd_n ? 1 : 0, .pBufferBinds = &gd_bi};   // PEANUTS(plus): the guest delta's
                 r = vk.vkQueueBindSparse(V.q, 1, &bi, VK_NULL_HANDLE);
             }
             if (r == VK_ERROR_DEVICE_LOST) vka_device_lost("a sparse bind batch");   // (it takes neither lock)
@@ -277,6 +286,7 @@ void vks_queue_locked(uint32_t *nw, VkSemaphore *ws, uint64_t *wv, VkPipelineSta
                                                                                   g_npi, g_npo, g_sig == pre ? "vkQueueBindSparse" : "the submission before it", r); }
             else {
                 g_sig = g_sval = n; g_nbatch++; g_nbinds += g_npi + g_npo;
+                if (gd_held) { vka_gdelta_commit(n); gd_held = 0; }   // PEANUTS(plus)
                 for (uint32_t i = 0; i < g_npi; i++) g_pi[i].s->last = n;
                 for (uint32_t i = 0; i < g_npo; i++) g_po[i].s->last = n;
                 for (uint32_t i = 0; i < g_nrel; i++) slot_give(g_rel[i], n);   // reused only by a later batch, which runs after this one
@@ -285,6 +295,7 @@ void vks_queue_locked(uint32_t *nw, VkSemaphore *ws, uint64_t *wv, VkPipelineSta
             }
         } else VRED_ONCE("sparse bind batch not built (no memory): the binds wait for the next submission");
         free(ii); free(oi); free(ib); free(ob);
+        if (gd_held) { vka_gdelta_abort(); gd_held = 0; }   // PEANUTS(plus): kept for the next batch
     }
     if (g_sval) { ws[*nw] = g_stl; wv[*nw] = g_sval; wst[*nw] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT; (*nw)++; }
     pthread_mutex_unlock(&g_ks);

@@ -495,7 +495,7 @@ static const tp_ent *tabpool_of(const vka_shlib *L, const dmsh_vk_entry *e) {
 // FClamp (vka_spv_fminmax): the same results where the driver's own min / max return the other operand of a NaN, as the Adreno's are expected to; for measuring
 // what the N forms cost (DM_VK_SH_STATS) and for an A/B run. A NaN may then come out where Maxwell gives the other operand: look for black or white pixels
 enum { RX_KEYS = 128 };
-static struct { int mode, all, n, fmm, gm, ngk; uint64_t key[RX_KEYS], gkey[RX_KEYS]; uint8_t m[RX_KEYS]; char tag[24]; } g_rx;
+static struct { int mode, all, n, fmm, gm, ngk, gd; uint64_t key[RX_KEYS], gkey[RX_KEYS]; uint8_t m[RX_KEYS]; char tag[24]; } g_rx;
 static pthread_once_t g_rx_once = PTHREAD_ONCE_INIT;
 static _Atomic uint64_t g_rx_mods, g_rx_arith, g_rx_floats;
 static void rx_init(void) {
@@ -518,10 +518,12 @@ static void rx_init(void) {
             if (g_rx.n < RX_KEYS) { g_rx.key[g_rx.n] = strtoull(t, NULL, 16); g_rx.m[g_rx.n++] = (uint8_t)m; }
         }
     }
-    if (g_rx.mode || g_rx.fmm || g_rx.gm) {
+    g_rx.gd = vka_gdelta_on();   // PEANUTS(plus): DM_VK_GDELTA (vka_gdelta.c; decided at the device, before any module)
+    if (g_rx.mode || g_rx.fmm || g_rx.gm || g_rx.gd) {
         uLong crc = crc32(0L, Z_NULL, 0); crc = crc32(crc, (const Bytef *)&g_rx.mode, sizeof g_rx.mode); crc = crc32(crc, (const Bytef *)&g_rx.all, sizeof g_rx.all);
         if (g_rx.fmm) crc = crc32(crc, (const Bytef *)&g_rx.fmm, sizeof g_rx.fmm);   // (a tag of the relax mode alone stays what it was)
         if (g_rx.gm) { crc = crc32(crc, (const Bytef *)"gmem", 4); if (g_rx.gm == 2) crc = crc32(crc, (const Bytef *)"2", 1); crc = crc32(crc, (const Bytef *)g_rx.gkey, (uInt)(g_rx.ngk * sizeof *g_rx.gkey)); }
+        if (g_rx.gd) crc = crc32(crc, (const Bytef *)"gdelta", 6);   // PEANUTS(plus)
         crc = crc32(crc, (const Bytef *)g_rx.key, (uInt)(g_rx.n * sizeof *g_rx.key)); crc = crc32(crc, g_rx.m, (uInt)g_rx.n);
         snprintf(g_rx.tag, sizeof g_rx.tag, "-sr%08lx", (unsigned long)crc);
         VLOG("shader tuning: pixel shaders at reduced precision mode %d for %s%s%d listed (DM_VK_SH_RELAX, DM_VK_SH_RELAX_KEYS), min / max as FMin / FMax %s (DM_VK_SH_FMINMAX), vertex shaders' raw loads by base pointer %s (DM_VK_GMEM_FAST, %d keys listed); pipeline cache file tag %s",
@@ -561,6 +563,17 @@ static void relax_words(const dmsh_vk_entry *e, uint32_t **w, size_t *nb) {
 __thread int vka_gmem_skip;   // PEANUTS(plus): set by vka_memu.c cs_of for a compute form from the library's own words
 static void gmem_words(const vka_shlib *L, const dmsh_vk_entry *e, uint32_t **w, size_t *nb) {
     pthread_once(&g_rx_once, rx_init);
+    if (g_rx.gd && !vka_gmem_skip && e && L) {   // PEANUTS(plus): DM_VK_GDELTA: every load helper at guest + delta (vka_spv_gdelta), any stage; DM_VK_GMEM_FAST not with it
+        const dmsh_vk_bind *b = vka_shlib_binds(L, e); int t = -1;
+        for (int i = 0; i < e->bind_count; i++) if (b[i].kind == DMSH_VK_KIND_GMEM_MAP) { t = i; break; }
+        if (t < 0) return;
+        size_t on = 0; uint32_t nr = 0; char er[160];
+        uint32_t *o = vka_spv_gdelta(*w, *nb / 4, b[t].set, b[t].binding, &on, &nr, er, sizeof er);
+        if (!o) { if (er[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("shader %016llx: raw loads not made guest + delta: %s", (unsigned long long)e->key, er); } return; }
+        static _Atomic uint64_t mods, helpers; uint64_t k = atomic_fetch_add(&mods, 1) + 1, hn = atomic_fetch_add(&helpers, nr) + nr;
+        if (k <= 16 || !(k & (k - 1))) VLOG("shader %016llx (stage %d): %u raw load helpers at guest + delta (DM_VK_GDELTA); %llu modules, %llu helpers so far", (unsigned long long)e->key, e->stage, nr, (unsigned long long)k, (unsigned long long)hn);
+        free(*w); *w = o; *nb = on * 4; return;
+    }
     if (!g_rx.gm || vka_gmem_skip || !e || !L) return;
     if (e->stage != DMSH_VK_STAGE_VS && (g_rx.gm != 2 || (e->stage != DMSH_VK_STAGE_FS && e->stage != DMSH_VK_STAGE_CS && e->stage != DMSH_VK_STAGE_TS && e->stage != DMSH_VK_STAGE_MS))) return;   // (one copy: pixel and compute shaders too; PEANUTS(plus): task and mesh shaders, whose compute forms vka_memu.c makes from these words)
     if (g_rx.ngk) { int in = 0; for (int i = 0; i < g_rx.ngk; i++) if (g_rx.gkey[i] == e->key) in = 1; if (!in) return; }

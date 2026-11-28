@@ -427,6 +427,7 @@ static int init_once(void) {
     V.upload_type = V.guest_type;
     vka_bda_probe(bda_cr);   // PEANUTS(plus): DM_VK_BDA_PROBE (the guest memory type known)
     { void vka_sparse_probe(void); vka_sparse_probe(); }   // PEANUTS(plus): DM_VK_SPARSE_PROBE (vka_sparseprobe.c: one sparse buffer over the guest block, before the game loads)
+    vka_gdelta_init();   // PEANUTS(plus): DM_VK_GDELTA (vka_gdelta.c), before any shader module is made
     V.local_type = vka_mem_type(~0u, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
 
     VkSemaphoreTypeCreateInfo st = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE};

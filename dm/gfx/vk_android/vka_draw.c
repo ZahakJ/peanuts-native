@@ -1259,7 +1259,7 @@ static void gmem_reach(uint64_t key, const sb_peek *p) {
     if (span <= 0) return;
     static uint64_t lo[DMSH_GMEM_MAP_ENTRIES], hi[DMSH_GMEM_MAP_ENTRIES], bda[DMSH_GMEM_MAP_ENTRIES];
     static uint32_t slot[DMSH_GMEM_MAP_ENTRIES];   // the hint each slot holds as gmem_map writes it: chunk << 13 | entry
-    int k = vka_mem_chunks(lo, hi, bda, DMSH_GMEM_MAP_ENTRIES - 1);
+    int k = vka_mem_chunks(lo, hi, bda, DMSH_GMEM_MAP_ENTRIES - (vka_gdelta_on() ? 2 : 1));   // PEANUTS(plus): the last entry is the guest delta's (vka_gdelta.c)
     memset(slot, 0, sizeof slot);
     for (int i = 0; i < k; i++) {
         uint64_t sz = 1ull << DMSH_GMEM_HINT_SHIFT, first = (lo[i] + sz - 1) >> DMSH_GMEM_HINT_SHIFT, last = hi[i] >> DMSH_GMEM_HINT_SHIFT;
@@ -1428,8 +1428,9 @@ static int gmem_map(VkDescriptorBufferInfo *bi) {
     memset(s.ptr, 0xff, n); memset(s.ptr, 0, DMSH_GMEM_MAP_ENTRY);
     { uint64_t sink = vka_mem_sink(); memcpy(s.ptr + 24, &sink, 8); }   // entry 0's last words: where an access in no pool goes (vk_android_spv.py gmem_sink)
     static uint64_t lo[DMSH_GMEM_MAP_ENTRIES], hi[DMSH_GMEM_MAP_ENTRIES], bda[DMSH_GMEM_MAP_ENTRIES];
-    int k = vka_mem_chunks(lo, hi, bda, DMSH_GMEM_MAP_ENTRIES - 1);
+    int k = vka_mem_chunks(lo, hi, bda, DMSH_GMEM_MAP_ENTRIES - (vka_gdelta_on() ? 2 : 1));   // PEANUTS(plus): the last entry is the guest delta's (vka_gdelta.c)
     for (int i = 0; i < k && i + 1 < DMSH_GMEM_MAP_ENTRIES; i++) { uint64_t e[4] = {lo[i], hi[i], bda[i] - lo[i], 0}; memcpy(s.ptr + (size_t)(i + 1) * DMSH_GMEM_MAP_ENTRY, e, sizeof e); }
+    if (vka_gdelta_on()) vka_gdelta_table(s.ptr);   // PEANUTS(plus): G, D and the span (the load helpers of DM_VK_GDELTA read them)
     vka_gmem_hints(s.ptr, lo, hi, k);   // the 2 MiB chunks' lookup hints, none at entry 0 (the sink's words: vka_gmem.h)
     g_gm.valid = 1; g_gm.gen = gen; g_gm.s = s;   // (a segment that came between the read of gen and the table: the next draw sees a new gen and builds it again)
     *bi = (VkDescriptorBufferInfo){s.buf, s.off, n}; return 1;

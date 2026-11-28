@@ -810,3 +810,13 @@ memtrim: $(B)/t_android_memtrim
 run: memtrim
 $(B)/t_android_memtrim: t_android_memtrim.c $(VKA)/vka_memtrim.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_memtrim.c
+# PEANUTS(plus): DM_VK_GDELTA's helper rewrite (vka_spvgmem.c vka_spv_gdelta) on a module shaped as the translator's; spirv-as builds the fixture, spirv-val checks the
+# result (the target is skipped without spirv-as)
+.PHONY: gdelta
+gdelta: | $(B)
+	@if command -v spirv-as >/dev/null; then spirv-as --target-env vulkan1.2 t_android_gdelta.spvasm -o $(B)/t_android_gdelta.spv && \
+	  $(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -Wno-misleading-indentation -fsanitize=address,undefined -I.. -o $(B)/t_android_gdelta t_android_gdelta.c && \
+	  $(B)/t_android_gdelta $(B)/t_android_gdelta.spv $(B)/t_android_gdelta_out.spv && \
+	  { ! command -v spirv-val >/dev/null || spirv-val --target-env vulkan1.2 $(B)/t_android_gdelta_out.spv; } && echo "t_android_gdelta: valid"; \
+	else echo "t_android_gdelta: skipped (no spirv-as)"; fi
+run: gdelta

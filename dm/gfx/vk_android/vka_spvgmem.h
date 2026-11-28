@@ -17,3 +17,6 @@ typedef struct {
 // words up by itself in a branch (the table's search unrolled, no loop), so no second copy holds registers. NULL when the module is not one it rewrites (err says why;
 // empty: nothing to do)
 uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t binding, int mode, size_t *out_nw, vka_gmem_stats *st, char *err, size_t errn);
+// PEANUTS(plus): every raw global memory load helper of module w rewritten to load at guest address + D, D and the guest block read from the pool table's last entry
+// (vka_gdelta.c, DM_VK_GDELTA): no lookup. Stores keep the table. NULL when the module has no load helper (err empty) or cannot be rewritten (err says why)
+uint32_t *vka_spv_gdelta(const uint32_t *w, size_t nw, uint32_t set, uint32_t binding, size_t *out_nw, uint32_t *nrew, char *err, size_t errn);

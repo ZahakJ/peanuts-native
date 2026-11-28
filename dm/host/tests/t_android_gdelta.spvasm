@@ -1,0 +1,126 @@
+; PEANUTS(plus): a module shaped as the translator's raw load helper (t_android_gdelta.c): the pool table at set 0 binding 7, a helper (low, high) -> word 0 of a
+; 16-byte load that leaves words 1-3 in a Private array main reads, with a loop over the table as the search, and a store helper that must stay as it is
+OpCapability Shader
+OpCapability Int64
+OpCapability PhysicalStorageBufferAddresses
+OpExtension "SPV_KHR_physical_storage_buffer"
+OpMemoryModel PhysicalStorageBuffer64 GLSL450
+OpEntryPoint GLCompute %main "main" %tab %out %words %cache
+OpExecutionMode %main LocalSize 1 1 1
+OpName %helper "gmem_load"
+OpName %tmp "helper_tmp"
+OpDecorate %rarr ArrayStride 4
+OpDecorate %Tab Block
+OpMemberDecorate %Tab 0 Offset 0
+OpDecorate %tab DescriptorSet 0
+OpDecorate %tab Binding 7
+OpDecorate %Out Block
+OpMemberDecorate %Out 0 Offset 0
+OpDecorate %out DescriptorSet 0
+OpDecorate %out Binding 1
+%void = OpTypeVoid
+%fnv = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%ulong = OpTypeInt 64 0
+%bool = OpTypeBool
+%v2 = OpTypeVector %uint 2
+%v4 = OpTypeVector %uint 4
+%rarr = OpTypeRuntimeArray %uint
+%Tab = OpTypeStruct %rarr
+%ptab = OpTypePointer StorageBuffer %Tab
+%tab = OpVariable %ptab StorageBuffer
+%Out = OpTypeStruct %rarr
+%pout = OpTypePointer StorageBuffer %Out
+%out = OpVariable %pout StorageBuffer
+%psu = OpTypePointer StorageBuffer %uint
+%c0 = OpConstant %uint 0
+%c1 = OpConstant %uint 1
+%c2 = OpConstant %uint 2
+%c3 = OpConstant %uint 3
+%c4 = OpConstant %uint 4
+%c8 = OpConstant %uint 8
+%c13 = OpConstant %uint 13
+%a4 = OpTypeArray %uint %c4
+%pa4 = OpTypePointer Private %a4
+%words = OpVariable %pa4 Private
+%ppu = OpTypePointer Private %uint
+%cache = OpVariable %ppu Private
+%pv4 = OpTypePointer PhysicalStorageBuffer %v4
+%ppsu = OpTypePointer PhysicalStorageBuffer %uint
+%pfu = OpTypePointer Function %uint
+%fnh = OpTypeFunction %uint %uint %uint
+%fns = OpTypeFunction %void %uint %uint %uint
+%helper = OpFunction %uint None %fnh
+%lo = OpFunctionParameter %uint
+%hi = OpFunctionParameter %uint
+%h0 = OpLabel
+%tmp = OpVariable %pfu Function
+%av = OpCompositeConstruct %v2 %lo %hi
+%a = OpBitcast %ulong %av
+OpBranch %hd
+%hd = OpLabel
+%i = OpPhi %uint %c0 %h0 %in %hc
+OpLoopMerge %hm %hc None
+OpBranch %hb
+%hb = OpLabel
+%ix = OpIMul %uint %i %c8
+%ep = OpAccessChain %psu %tab %c0 %ix
+%ev = OpLoad %uint %ep
+%found = OpULessThan %bool %ev %lo
+OpBranchConditional %found %hm %hc
+%hc = OpLabel
+%in = OpIAdd %uint %i %c1
+%more = OpULessThan %bool %in %c13
+OpBranchConditional %more %hd %hm
+%hm = OpLabel
+OpStore %cache %i
+%ix4 = OpIAdd %uint %ix %c4
+%dp = OpAccessChain %psu %tab %c0 %ix4
+%dl = OpLoad %uint %dp
+%dl64 = OpUConvert %ulong %dl
+%ga = OpIAdd %ulong %a %dl64
+%p = OpConvertUToPtr %pv4 %ga
+%v = OpLoad %v4 %p Aligned 16
+%w0 = OpCompositeExtract %uint %v 0
+%w1 = OpCompositeExtract %uint %v 1
+%w2 = OpCompositeExtract %uint %v 2
+%w3 = OpCompositeExtract %uint %v 3
+%q1 = OpAccessChain %ppu %words %c1
+OpStore %q1 %w1
+%q2 = OpAccessChain %ppu %words %c2
+OpStore %q2 %w2
+%q3 = OpAccessChain %ppu %words %c3
+OpStore %q3 %w3
+OpStore %tmp %w0
+%r = OpLoad %uint %tmp
+OpReturnValue %r
+OpFunctionEnd
+%store = OpFunction %void None %fns
+%slo = OpFunctionParameter %uint
+%shi = OpFunctionParameter %uint
+%sval = OpFunctionParameter %uint
+%s0 = OpLabel
+%sav = OpCompositeConstruct %v2 %slo %shi
+%sa = OpBitcast %ulong %sav
+%sep = OpAccessChain %psu %tab %c0 %c4
+%sdl = OpLoad %uint %sep
+%sdl64 = OpUConvert %ulong %sdl
+%sga = OpIAdd %ulong %sa %sdl64
+%sp = OpConvertUToPtr %ppsu %sga
+OpStore %sp %sval Aligned 4
+OpReturn
+OpFunctionEnd
+%main = OpFunction %void None %fnv
+%m0 = OpLabel
+%x = OpFunctionCall %uint %helper %c4 %c1
+%y1p = OpAccessChain %ppu %words %c1
+%y1 = OpLoad %uint %y1p
+%y3p = OpAccessChain %ppu %words %c3
+%y3 = OpLoad %uint %y3p
+%s = OpIAdd %uint %x %y1
+%t = OpIAdd %uint %s %y3
+%z = OpFunctionCall %void %store %c4 %c1 %t
+%o0 = OpAccessChain %psu %out %c0 %c0
+OpStore %o0 %t
+OpReturn
+OpFunctionEnd

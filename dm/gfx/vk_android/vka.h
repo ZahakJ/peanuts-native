@@ -746,3 +746,14 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
                  double acq_s, double game_wait_s, vka_img **gen, double *hold, double *out_period);   // PEANUTS(upstream-candidate): acq_s, game_wait_s
 uint64_t vka_refresh_ns(void);   // vka_present.c: the panel's refresh period in ns from display timing, 0 when not known (present thread)
 #include "vka_tf.h"   // PEANUTS: NVN transform feedback (vka_tf.c)
+// PEANUTS(plus): the guest-delta sparse buffer (vka_gdelta.c, DM_VK_GDELTA): raw global memory loads at guest address + one delta
+typedef struct { uint64_t lo, hi; VkDeviceMemory mem; uint64_t moff, bda; } vka_gd_ent;
+int vka_mem_bindset(vka_gd_ent *out, int max, uint64_t *gen);   // vka_mem.c: placed memory as the sparse buffer should hold it
+int vka_gdelta_on(void);
+void vka_gdelta_init(void);
+void vka_gdelta_free(VkDeviceMemory m);
+void vka_gdelta_table(uint8_t *table);   // vka_draw.c gmem_map: the last entry's G, D, P
+int vka_gdelta_prepare(VkBuffer *buf, VkSparseMemoryBind **b, uint32_t *n);   // vka_sparse.c, under V.qmu: 1 = binds to queue (then commit or abort)
+void vka_gdelta_commit(uint64_t value);
+void vka_gdelta_abort(void);
+void vka_gdelta_reap(uint64_t done);

@@ -624,7 +624,9 @@ static void detach(int i, segvec *v) {   // caller holds g_pl, and g_rw for writ
 _Atomic uint32_t vka_seg_gen;   // bumped whenever a segment's buffer is destroyed: views made over segment buffers (vka_tbuf.c) are made again
 static void seg_free(const seg_t *s, int waited, uint64_t fence) {
     atomic_fetch_add(&vka_seg_gen, 1);
-    if (waited) { if (s->fd_alias) vk.vkUnmapMemory(V.dev, s->mem); vk.vkDestroyBuffer(V.dev, s->buf, NULL); vk.vkFreeMemory(V.dev, s->mem, NULL); return; }
+    // PEANUTS(plus): with the guest-delta sparse buffer (DM_VK_GDELTA) the memory may still be bound in it: unmapped now (its range reserved, as the driver keeps it at a free)
+    // and freed once the bind batch that takes it out has run (vka_gdelta_free; at once when it was never bound)
+    if (waited) { if (s->fd_alias) vk.vkUnmapMemory(V.dev, s->mem); else if (vka_gdelta_on()) unmap_placed(s->mem); vk.vkDestroyBuffer(V.dev, s->buf, NULL); vka_gdelta_free(s->mem); return; }
     static _Atomic int nk; if (atomic_fetch_add(&nk, 1) < 8) VRED("giving back pool memory %#lx+%#zx: the GPU is not known to be done with it (fence %llu%s): its Vulkan memory is kept, not freed",
                                                                (unsigned long)s->lo, (size_t)(s->hi - s->lo), (unsigned long long)fence, vka_hung() ? ", GPU hang" : " not reached in the hang time");
 }
@@ -982,6 +984,22 @@ int vka_mem_chunks(uint64_t *lo, uint64_t *hi, uint64_t *bda, int max) {
     return n;
 }
 
+// PEANUTS(plus): the placed memory the guest-delta sparse buffer holds (vka_gdelta.c, DM_VK_GDELTA): each segment's pieces between its holes, with its memory and the
+// offset in it, and the GPU address the table path gives (for the check). The table's generation in *gen (read under the same lock). -1 = more than max
+int vka_mem_bindset(vka_gd_ent *out, int max, uint64_t *gen) {
+    pthread_rwlock_rdlock(&g_rw);
+    *gen = atomic_load(&g_sg_gen);
+    int n = 0;
+    for (int i = 0; i < g_nsg && n >= 0; i++) if (g_sg[i].bda && g_sg[i].mem) {
+        if (!g_hole.n || !vkh_over(&g_hole, g_sg[i].lo, g_sg[i].hi)) { if (n == max) { n = -1; break; } out[n++] = (vka_gd_ent){g_sg[i].lo, g_sg[i].hi, g_sg[i].mem, 0, g_sg[i].bda}; continue; }
+        for (uint64_t at = g_sg[i].lo, a, e; vkh_next_piece(&g_hole, g_sg[i].lo, g_sg[i].hi, &at, &a, &e);) {
+            if (n == max) { n = -1; break; }
+            out[n++] = (vka_gd_ent){a, e, g_sg[i].mem, a - g_sg[i].lo, g_sg[i].bda + (a - g_sg[i].lo)};
+        }
+    }
+    pthread_rwlock_unlock(&g_rw);
+    return n;
+}
 // ---------- Pools ----------
 // A pool becomes placed memory when the GPU is first given an address in it (mtl_pool_need: a buffer made on it, its buffer address, a texture's address, a linear texture,
 // whose GPU content is copied back into the storage), not when the game makes it. Until then it stays anonymous guest memory, committed page by page as the CPU writes it:
@@ -1270,7 +1288,7 @@ static int join(int k0, int k1, seglist *l) {
     // The old memory freed before the new is mapped over its range: the Adreno driver's vkFreeMemory takes the placed range down even after an unmap with
     // VK_MEMORY_UNMAP_RESERVE_BIT_EXT (unplace), so freed later it would take the new map down. The queue is idle: nothing on the GPU uses it
     atomic_fetch_add(&vka_seg_gen, 1);   // (views over the old buffers are made again, vka_tbuf.c)
-    for (int i = 0; i < cnt; i++) { unmap_placed(old[i].mem); vk.vkDestroyBuffer(V.dev, old[i].buf, NULL); vk.vkFreeMemory(V.dev, old[i].mem, NULL); }
+    for (int i = 0; i < cnt; i++) { unmap_placed(old[i].mem); vk.vkDestroyBuffer(V.dev, old[i].buf, NULL); vka_gdelta_free(old[i].mem); }   // PEANUTS(plus): vka_gdelta_free
     sw_hole_check(lo, n, 1, "joining pool memory");
     int ok = 0;
     for (int t = 0; t < 2 && !ok; t++) {
