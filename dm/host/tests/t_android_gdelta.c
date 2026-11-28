@@ -21,16 +21,17 @@ int main(int argc, char **argv) {
     CHECK(w && n > 5, "fixture %s not read", argv[1]);
     if (!w) return 1;
     size_t on = 0; uint32_t nr = 0; char er[160];
-    CHECK(!vka_spv_gdelta(w, n, 0, 9, &on, &nr, er, sizeof er) && !er[0], "no table at that binding: nothing, no error");
-    uint32_t *o = vka_spv_gdelta(w, n, 0, 7, &on, &nr, er, sizeof er);
-    CHECK(o && nr == 1, "one helper rewritten (%u; %s)", nr, er);
+    CHECK(!vka_spv_gdelta(w, n, 0, 9, &on, &nr, NULL, er, sizeof er) && !er[0], "no table at that binding: nothing, no error");
+    vka_gdelta_stats gs; uint32_t *o = vka_spv_gdelta(w, n, 0, 7, &on, &nr, &gs, er, sizeof er);
+    CHECK(gs.raw == 3 && gs.loads == 2 && gs.rejected == 0 && gs.calls_delta == 2 && gs.calls_table == 1, "stats: raw %u loads %u rejected %u calls %u delta %u table", gs.raw, gs.loads, gs.rejected, gs.calls_delta, gs.calls_table);
+    CHECK(o && nr == 2, "both load helpers rewritten (%u; %s)", nr, er);
     if (o) {
-        size_t h = fn_at(o, on, 0), s = fn_at(o, on, 1), m = fn_at(o, on, 2), e = on;
+        size_t h = fn_at(o, on, 0), s = fn_at(o, on, 1), m = fn_at(o, on, 3), e = on;
         CHECK(count(o, on, OpLoopMerge, h, s) == 0 && count(w, n, OpLoopMerge, fn_at(w, n, 0), fn_at(w, n, 1)) == 1, "the helper's search loop is gone");
         CHECK(count(o, on, OpConvertUToPtr, h, s) == 4 && count(o, on, OpStore, h, s) == 3, "four word loads, the three Private words stored (%d, %d)", count(o, on, OpConvertUToPtr, h, s), count(o, on, OpStore, h, s));
         CHECK(count(o, on, OpSelect, h, s) == 5, "the in-range selects (%d)", count(o, on, OpSelect, h, s));
-        CHECK(m - s == fn_at(w, n, 2) - fn_at(w, n, 1) && !memcmp(o + s, w + fn_at(w, n, 1), (m - s) * 4), "the store helper word for word");
-        CHECK(e - m == n - fn_at(w, n, 2) && !memcmp(o + m, w + fn_at(w, n, 2), (e - m) * 4), "main word for word");
+        CHECK(fn_at(o, on, 2) - s == fn_at(w, n, 2) - fn_at(w, n, 1) && !memcmp(o + s, w + fn_at(w, n, 1), (fn_at(o, on, 2) - s) * 4), "the store helper word for word");
+        CHECK(e - m == n - fn_at(w, n, 3) && !memcmp(o + m, w + fn_at(w, n, 3), (e - m) * 4), "main word for word");
         int names = 0; for (size_t i = 5; i < h; i += o[i] >> 16) if ((o[i] & 0xffff) == OpName) names++;
         CHECK(names == 1, "the old body's names left out, the helper's kept (%d)", names);
         FILE *f = fopen(argv[2], "wb"); if (f) { fwrite(o, 4, on, f); fclose(f); }
