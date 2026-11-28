@@ -392,6 +392,7 @@ DM_RESOURCE_TITLE	developer	Game			text			both
 DM_RESOURCE_VERSION	developer	Game			text			both						
 DM_RES_CHECK	developer	Diagnostics			text			both						
 DM_RES_SCALE	developer	Game			text			both						
+DM_RES_SCALE_MIN	developer	Game			text			both						
 DM_RES_SCALE_POT	developer	Diagnostics			text			both						
 DM_REWRITE_J	developer	Game			text			both						
 DM_ROMFS	internal	Diagnostics			text			both						Mac or iOS only
@@ -576,6 +577,7 @@ DM_VK_FSR3_RESET	developer	Diagnostics			text			both
 DM_VK_FSR3_SHARP	developer	Graphics			text			both						
 DM_VK_FSR3_WAVE	developer	Diagnostics			text		1 (quad shuffles) with Turnip, 0 with other drivers	both						
 DM_VK_FSR_SHARP	developer	Graphics			text			both						
+DM_VK_FSTEP_GPU_SLOW_MAX	developer	Graphics			text			both						
 DM_VK_GATE_EVENT	developer	Graphics			text			both						
 DM_VK_GDELTA	developer	Graphics			text			both						
 DM_VK_GDELTA_CHECK	developer	Diagnostics			text			both						
@@ -661,6 +663,7 @@ DM_VK_MEMU_GATE	developer	Memory			text			both
 DM_VK_MEMU_LIB	internal	Diagnostics			text			both						test harness
 DM_VK_MEMU_OUT	internal	Diagnostics			text			both						test harness
 DM_VK_MEM_LOCK_WHOLE	developer	Diagnostics			text			both						
+DM_VK_MEM_TRIM_COMFORT_PCT	developer	Memory			text			both						
 DM_VK_MESH	developer	Graphics			text		On; off with Qualcomm's driver, where mesh draws go through compute	both						
 DM_VK_MESH_EMU	developer	Graphics			text			both						
 DM_VK_MESH_EMU_BAR	developer	Graphics			text			both						

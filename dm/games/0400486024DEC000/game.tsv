@@ -59,7 +59,10 @@ vk_opt	mesh_rc mesh_rt mesh_rtx mesh_pack pass_split_busy gpu_summary mesh_sg_ld
 # about 300 ns a vertex against 75 without it, 27,393 instructions against 14,887, still 48 registers and 4 waves); docs/reference/shaders.md "Raw global memory
 # loads one block each on Turnip"
 # PEANUTS(plus) plus44: raw global memory loads at guest + delta through one sparse buffer over the guest block (DM_VK_GDELTA, vka_gdelta.c; Turnip only, off elsewhere)
-vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_OQ_REUSE=2 DM_VK_GDELTA=1
+# plus59: DM_VK_FSTEP_GPU_SLOW_MAX=3, a GPU time over 3x its hold-1 reference starts no frame-step probe (the reference came from the menus: Kokiri Forest probed hold 1 every few
+# seconds, 33 late frames each, all failed); DM_VK_MEM_TRIM_COMFORT_PCT=40, no paging while MemAvailable is at least 40 % (the pager paged 962 MiB out while loading with 8.6 GB
+# available and the forest's first frames took it back as major faults, 400-600 ms frames)
+vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_OQ_REUSE=2 DM_VK_GDELTA=1 DM_VK_FSTEP_GPU_SLOW_MAX=3 DM_VK_MEM_TRIM_COMFORT_PCT=40
 
 # ---- Shader split (shader_split.py) ----
 shader_groups	/Shader/=shader /Effect/=effect /Lib/=lib /UI/=layout

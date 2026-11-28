@@ -1282,6 +1282,13 @@ void vka_panel_line(unsigned long long frame, const double *iv_ms, unsigned n, u
          atomic_load_explicit(&g_ql_on, memory_order_relaxed) ? "on" : VKA_ENV("DM_VK_PRESENT_LOCK", 1) ? "waiting (no whole hold or no measured refresh)" : "off (DM_VK_PRESENT_LOCK=0)", g_ql.off / 1e6,
          (unsigned long long)g_ql.shifts, (unsigned long long)g_ql.resyncs, (unsigned long long)g_ql.hist[0], (unsigned long long)g_ql.hist[1], (unsigned long long)g_ql.hist[2], (unsigned long long)g_ql.hist[3], comp);
     memset(g_ql.hist, 0, sizeof g_ql.hist);   // (per line; the present thread's counters, read here at a moment they may be bumped: a count may be off by one)
+    {   // PEANUTS(plus): judder: the spread of the on-screen intervals and how often the refresh count changes from one frame to the next (an even cadence has 0)
+        double sum = 0, sq = 0; unsigned m = 0, chg = 0, pairs = 0; int prevk = -1;
+        for (unsigned i = 0; i < n; i++) { if (!(iv_ms[i] > 0)) { prevk = -1; continue; } sum += iv_ms[i]; sq += iv_ms[i] * iv_ms[i]; m++;
+            int k = (int)floor(iv_ms[i] / ref + 0.5); if (prevk >= 0) { pairs++; if (k != prevk) chg++; } prevk = k; }
+        if (m > 1) { double mean = sum / m, var = sq / m - mean * mean;
+            VLOG("judder up to frame %llu: on-screen interval mean %.1f ms, stdev %.1f ms over %u frames; the refresh count changed between %u of %u frame pairs (%.0f %%)", frame, mean, var > 0 ? sqrt(var) : 0, m, chg, pairs, pairs ? 100.0 * chg / pairs : 0); }
+    }
 }
 // PEANUTS end
 int mtl_snap_on(void) { return 0; }

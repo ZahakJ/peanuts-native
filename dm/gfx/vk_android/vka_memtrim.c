@@ -248,6 +248,7 @@ static void *mt_main(void *arg) {
         vkmt_cfg c = vkmt_cfg_default(s.mem_total);
         c.avail_pct = VKA_ENV("DM_MEM_TRIM_AVAIL_PCT", c.avail_pct); c.urgent_pct = VKA_ENV("DM_MEM_TRIM_URGENT_PCT", c.urgent_pct);
         c.swap_keep_pct = VKA_ENV("DM_MEM_TRIM_SWAP_PCT", c.swap_keep_pct);
+        c.comfort_pct = VKA_ENV("DM_VK_MEM_TRIM_COMFORT_PCT", 0);   // PEANUTS(plus): vka_memtrim.h vkmt_level
         { int r = VKA_ENV("DM_MEM_TRIM_RSS_MB", 0); if (r > 0) c.rss_target = (uint64_t)r << 20; }
         c.gentle_mb = (uint32_t)VKA_ENV("DM_MEM_TRIM_MB", (int)c.gentle_mb); c.urgent_mb = (uint32_t)VKA_ENV("DM_MEM_TRIM_URGENT_MB", (int)c.urgent_mb);
         uint64_t now = mt_now();

@@ -2356,6 +2356,9 @@ static int fps_present_cap(void) {
 }
 static nvn_fstep g_fs;   // present thread only
 static nvn_fgpu g_fg;   // the GPU time at kmin and at the current hold (nvn_fstep_gpu_slowed)
+static uint64_t g_fs_gcap;   // PEANUTS(plus): frames whose slowed-GPU report DM_VK_FSTEP_GPU_SLOW_MAX overruled
+__attribute__((weak)) int vka_env_str(const char *key, char *out, size_t n);   // PEANUTS(plus): vk_android/vka_ctl.c (live control, env.txt, the profile's vk_tune); absent elsewhere
+static double env_num(const char *k, double def) { char b[64]; if (vka_env_str) return vka_env_str(k, b, sizeof b) ? strtod(b, NULL) : def; const char *e = getenv(k); return e && *e ? strtod(e, NULL) : def; }
 static _Atomic int g_fs_k;   // the hold presentation follows (0 = not decided yet)
 // The display link runs at 30 Hz at a 30 cap, except while the game fixes its own step at 1 (BotW's VFR override)
 int nvn_game_fps(void) { int c = fps_present_cap(); if (c) return c == 30 && atomic_load(&g_fs_k) == 1 && fstep_on() ? 60 : c; uint64_t s = atomic_load(&g_itv2_since); return g_hz > 0 && !g_display_mode && s && now_ns() - s >= 1000000000ull ? 30 : 60; }
@@ -2466,6 +2469,10 @@ static void fstep_tick(const win_t *o, int c) {
     // refresh more than its hold: a cheap 50 ms frame shows 54.5 ms at 165 Hz, which counted as late kept the hold at 20 fps for good
     int hz = front_screen_max_fps(); g_fs.shown_slack = hz > 60 && hz % 60 && mtl_link_active() ? 60.0 / hz : 0;
     int cslow = fstep_cpu_slowed(o->presents), gslow = nvn_fstep_gpu_slowed(&g_fg, gpu, k0 ? k0 : kmin, kmin, probe0) && dm_thermal_now() <= 1 && !dm_low_power_now();   // same gates as the CPU's
+    // PEANUTS(plus): DM_VK_FSTEP_GPU_SLOW_MAX=<x> (live; default 0 = no bound; the profile's vk_tune may set it): a GPU time more than x times its reference at kmin is a heavier scene,
+    // not a lowered clock (a phone's GPU clock spans about 2-3x; the Adreno 740 here runs at its top 680 MHz throughout), so it starts no probe. Ocarina of Time took its hold-1
+    // reference in the menus (0.5 vsyncs) and in Kokiri Forest (GPU 2.5-4 vsyncs at hold 3, 6-12x) probed hold 1 every few seconds: 33 late frames at a time, each probe failed
+    { double gmax = env_num("DM_VK_FSTEP_GPU_SLOW_MAX", 0); if (gslow && gmax > 0 && g_fg.ref > 0 && g_fg.cur > gmax * g_fg.ref) { gslow = 0; g_fs_gcap++; } }
     // Present snapshots (nvn_mtl.m snap_take): the game runs up to a frame ahead of the screen, so a frame whose work runs long is absorbed instead of shown late, and its cost is
     // no evidence against the hold (Breath of the Wild in Zora's Domain stepped to 30 at a GPU time of 0.75 vsyncs: the frame's CPU time held its waits on its own GPU work).
     // Lateness is then what the screen shows: the on-screen interval of the frame 8 presents back against its hold (pres_expect_ms), late by a quarter or dropped
@@ -2500,9 +2507,9 @@ static void fstep_tick(const win_t *o, int c) {
         LOG("[nvn] frame step: the run at hold %d after the probe lasted under %.0f s, counted as a failed probe (CPU %d%% on performance cores)%s", kmin, FSTEP_HOLD_MAX / 60, g_fs_pshare, ++nlog == 40 ? "; further changes only counted below" : "");
     if (o->presents % 1800 == 0) {   // game time against real time (1.000 = normal speed; lower when a device cannot hold 20 fps or after long stalls)
         uint64_t vs = __atomic_load_n((uint64_t *)(dm_fps_state + 0x30), __ATOMIC_RELAXED) + fixed_sum, t = now_ns();
-        if (t0) LOG("[nvn] frame step: game time %.2f s in %.2f s (%.3f of real time); held 1 / 2 / 3 vsyncs %llu / %llu / %llu frames, %llu late, %llu vsyncs paid back, %.0f dropped, %llu up / %llu down (%llu probes, %llu failed trials)",
+        if (t0) LOG("[nvn] frame step: game time %.2f s in %.2f s (%.3f of real time); held 1 / 2 / 3 vsyncs %llu / %llu / %llu frames, %llu late, %llu vsyncs paid back, %.0f dropped, %llu up / %llu down (%llu probes, %llu failed trials; %llu frames a slowed-GPU probe was not started for: DM_VK_FSTEP_GPU_SLOW_MAX)",
                     (vs - v0) / 60.0, (t - t0) / 1e9, (vs - v0) / 60.0 / ((t - t0) / 1e9), (unsigned long long)held[1], (unsigned long long)held[2], (unsigned long long)held[3],
-                    (unsigned long long)g_fs.late, (unsigned long long)g_fs.paid, g_fs.dropped, (unsigned long long)g_fs.ups, (unsigned long long)g_fs.downs, (unsigned long long)g_fs.probes, (unsigned long long)g_fs.failed);
+                    (unsigned long long)g_fs.late, (unsigned long long)g_fs.paid, g_fs.dropped, (unsigned long long)g_fs.ups, (unsigned long long)g_fs.downs, (unsigned long long)g_fs.probes, (unsigned long long)g_fs.failed, (unsigned long long)g_fs_gcap);
         t0 = t; v0 = vs; memset(held, 0, sizeof held);
     }
 }
