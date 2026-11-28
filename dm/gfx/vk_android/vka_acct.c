@@ -30,7 +30,7 @@ static int g_x;   // VK_KHR_performance_query asked for
 static VkPhysicalDevicePerformanceQueryFeaturesKHR g_f = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PERFORMANCE_QUERY_FEATURES_KHR};
 void vka_acct_dev_ext(int has, const char **dext, uint32_t *ndext, uint32_t room) {
     if (!vka_acct_on()) return;
-    if (!has) { VLOG("acct: the driver has no VK_KHR_performance_query: no hardware counters (pipeline statistics and the rest still taken)"); return; }
+    if (!has) { VLOG("acct: the driver has no VK_KHR_performance_query (Turnip offers it only with TU_DEBUG=perfc in env.txt): no hardware counters (pipeline statistics and the rest still taken)"); return; }
     if (*ndext >= room) { VRED("acct: no room for VK_KHR_performance_query in the device's extensions"); return; }
     dext[(*ndext)++] = VK_KHR_PERFORMANCE_QUERY_EXTENSION_NAME; g_x = 1;
 }
@@ -206,6 +206,7 @@ void vka_acct_rows_reset(void) {
     if (g_row) memset(g_row, 0, NROW * sizeof *g_row);
     memset(&g_tot, 0, sizeof g_tot); g_gap_ms = g_reopen_ms = 0; g_reopen = g_openings = g_frames = 0;
     void vka_acct_keys_reset(void); vka_acct_keys_reset();
+    void vka_acct_kgsl_start(void); vka_acct_kgsl_start();   // the window's start for the KGSL counters
 }
 void vka_acct_frame_begin(void) { g_prev_pass[0] = 0; g_prev_kind = 0; g_frames++; }
 void vka_acct_gap(double ms) { g_gap_ms += ms; }
@@ -378,6 +379,93 @@ void vka_acct_key_ms(char k, uint64_t key, double ms, double over) {
     pthread_mutex_unlock(&g_kmu);
 }
 
+// ---- KGSL's own counters: when the driver has no VK_KHR_performance_query (Turnip on KGSL: not even with TU_DEBUG=perfc), the kernel's perfcounter ioctls
+// reserve hardware counters for this process and read them from the CPU: whole-GPU counts over each summary window (not per step). DM_VK_ACCT_KGSL=<group>:<countable>[:<name>],...
+// (default below: a6xx-layout countable numbers, not verified on a7xx; the line says "unverified") or 0 = off. Group IDs: msm_kgsl.h KGSL_PERFCOUNTER_GROUP_*
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+#include <sys/ioctl.h>
+struct acct_kpc_get { unsigned int groupid, countable, offset, offset_hi, pad; };
+struct acct_kpc_query { unsigned int groupid; unsigned int *countables; unsigned int count, max_counters, pad[2]; };
+struct acct_kpc_rg { unsigned int groupid, countable; unsigned long long value; };
+struct acct_kpc_read { struct acct_kpc_rg *reads; unsigned int count, pad[2]; };
+#define ACCT_KPC_GET _IOWR(0x09, 0x38, struct acct_kpc_get)
+#define ACCT_KPC_QUERY _IOWR(0x09, 0x3A, struct acct_kpc_query)
+#define ACCT_KPC_READ _IOWR(0x09, 0x3B, struct acct_kpc_read)
+enum { NK_ = 32 };
+static int g_kfd = -2; static int g_nk; static struct acct_kpc_rg g_kr[NK_]; static char g_kn[NK_][40]; static unsigned long long g_k0[NK_]; static uint64_t g_kt0;
+static const char *const g_def_kgsl =
+    "0:0:CP_ALWAYS_COUNT,1:0:RBBM_ALWAYS_COUNT,1:6:RBBM_STATUS_MASKED,0:2:CP_BUSY_CYCLES,"
+    "10:0:SP_BUSY_CYCLES,10:1:SP_ALU_WORKING_CYCLES,10:2:SP_EFU_WORKING_CYCLES,10:3:SP_STALL_CYCLES_VPC,10:4:SP_STALL_CYCLES_TP,10:5:SP_STALL_CYCLES_UCHE,"
+    "10:6:SP_STALL_CYCLES_RB,10:7:SP_NON_EXECUTION_CYCLES,10:8:SP_WAVE_CONTEXTS,10:9:SP_WAVE_CONTEXT_CYCLES,"
+    "9:0:TP_BUSY_CYCLES,9:6:TP_L1_CACHELINE_REQUESTS,9:7:TP_L1_CACHELINE_MISSES,8:0:UCHE_BUSY_CYCLES,8:1:UCHE_STALL_CYCLES_ARBITER,"
+    "3:0:VFD_BUSY_CYCLES,11:0:RB_BUSY_CYCLES,25:0:LRZ_BUSY_CYCLES,2:0:PC_BUSY_CYCLES,7:0:RAS_BUSY_CYCLES";
+static int kioc(unsigned long req, void *arg) { int r; do r = ioctl(g_kfd, req, arg); while (r < 0 && (errno == EINTR || errno == EAGAIN)); return r < 0 ? -errno : 0; }
+static void kgsl_init(void) {
+    if (g_kfd != -2) return;
+    g_kfd = -1;
+    char *lst = calloc(1, 2048); if (!lst) return;
+    if (!vka_env_str("DM_VK_ACCT_KGSL", lst, 2048) || !strcmp(lst, "1")) snprintf(lst, 2048, "%s", g_def_kgsl);
+    if (!strcmp(lst, "0")) { free(lst); return; }
+    g_kfd = open("/dev/kgsl-3d0", O_RDWR | O_CLOEXEC);
+    if (g_kfd < 0) { VLOG("acct kgsl: /dev/kgsl-3d0 not opened (%d)", errno); free(lst); return; }
+    // the groups' counters (how many there are, which countables are taken now)
+    char ql[900]; size_t qn = 0; ql[0] = 0;
+    for (unsigned g = 0; g < 0x2c && qn < sizeof ql; g++) {
+        struct acct_kpc_query q = {g, NULL, 0, 0, {0}};
+        if (kioc(ACCT_KPC_QUERY, &q)) continue;
+        qn += (size_t)snprintf(ql + qn, sizeof ql - qn, " %u:%u", g, q.max_counters);
+    }
+    VLOG("acct kgsl: counters a group (group:counters):%s", qn ? ql : " none (the query is refused)");
+    char bad[900]; size_t bn = 0; bad[0] = 0;
+    for (char *t = strtok(lst, ","); t && g_nk < NK_; t = strtok(NULL, ",")) {
+        unsigned g, c; char nm[40] = ""; if (sscanf(t, "%u:%u:%39s", &g, &c, nm) < 2) continue;
+        struct acct_kpc_get gt = {g, c, 0, 0, 0}; int r = kioc(ACCT_KPC_GET, &gt);
+        if (r) { if (bn < sizeof bad) bn += (size_t)snprintf(bad + bn, sizeof bad - bn, " %u:%u %s (%d);", g, c, nm, r); continue; }
+        g_kr[g_nk] = (struct acct_kpc_rg){g, c, 0}; snprintf(g_kn[g_nk], sizeof g_kn[0], "%s", nm[0] ? nm : t); g_nk++;
+    }
+    free(lst);
+    VLOG("acct kgsl: %d counters reserved (countable numbers in the a6xx layout: unverified on this GPU)%s%s", g_nk, bn ? "; refused:" : "", bad);
+    if (!g_nk) { close(g_kfd); g_kfd = -1; }
+}
+static int g_kerr[NK_];   // per counter: the last read's error (a read of all at once fails when one is refused: read one by one then)
+static int kgsl_read(unsigned long long *v) {
+    struct acct_kpc_rg r[NK_]; memcpy(r, g_kr, sizeof r);
+    struct acct_kpc_read rd = {r, (unsigned)g_nk, {0}};
+    if (!kioc(ACCT_KPC_READ, &rd)) { for (int i = 0; i < g_nk; i++) { v[i] = r[i].value; g_kerr[i] = 0; } return 1; }
+    int ok = 0;
+    for (int i = 0; i < g_nk; i++) { struct acct_kpc_rg one = g_kr[i]; struct acct_kpc_read r1 = {&one, 1, {0}}; g_kerr[i] = kioc(ACCT_KPC_READ, &r1); v[i] = g_kerr[i] ? 0 : one.value; ok += !g_kerr[i]; }
+    return ok;
+}
+uint64_t now_ns(void);
+static void kgsl_window(const char *label, double wall_ms) {   // the window's deltas, then a new window
+    kgsl_init();
+    if (g_kfd < 0 || !g_nk) return;
+    unsigned long long v[NK_]; uint64_t t = now_ns();
+    if (!kgsl_read(v)) { static int once; if (!once++) { char e[300]; size_t en = 0; for (int i = 0; i < g_nk && en < sizeof e; i++) en += (size_t)snprintf(e + en, sizeof e - en, " %d", g_kerr[i]); VLOG("acct kgsl: every read refused (errors by counter:%s)", e); } for (int i = 0; i < g_nk; i++) g_kerr[i] = 0; close(g_kfd); g_kfd = -1; g_nk = 0; VLOG("acct kgsl: counters given back (the kernel lets this process reserve them but not read them)"); return; }
+    if (g_kt0 && wall_ms > 0) {
+        double s = (t - g_kt0) / 1e9, frames = s * 1000 / wall_ms; char line[1800]; size_t n = 0; line[0] = 0;
+        double d[NK_]; for (int i = 0; i < g_nk; i++) d[i] = (double)(v[i] - g_k0[i]);
+        for (int i = 0; i < g_nk && n < sizeof line; i++) n += g_kerr[i] ? (size_t)snprintf(line + n, sizeof line - n, " %s refused (%d);", g_kn[i], g_kerr[i]) : (size_t)snprintf(line + n, sizeof line - n, " %s %.4g/frame (%.4g/s);", g_kn[i], d[i] / frames, d[i] / s);
+        VLOG("acct kgsl %s: %.1f s, %.0f frames (whole GPU, all work in the window):%s", label, s, frames, line);
+        int al = -1, sb = -1, alu = -1, tp = -1, uc = -1, ne = -1, rbm = -1, l1r = -1, l1m = -1, wc = -1, wcc = -1;
+        for (int i = 0; i < g_nk; i++) { const char *x = g_kn[i];
+            if (!strcmp(x, "RBBM_ALWAYS_COUNT") || (al < 0 && !strcmp(x, "CP_ALWAYS_COUNT"))) al = i; else if (!strcmp(x, "SP_BUSY_CYCLES")) sb = i; else if (!strcmp(x, "SP_ALU_WORKING_CYCLES")) alu = i;
+            else if (!strcmp(x, "SP_STALL_CYCLES_TP")) tp = i; else if (!strcmp(x, "SP_STALL_CYCLES_UCHE")) uc = i; else if (!strcmp(x, "SP_NON_EXECUTION_CYCLES")) ne = i;
+            else if (!strcmp(x, "RBBM_STATUS_MASKED")) rbm = i; else if (!strcmp(x, "TP_L1_CACHELINE_REQUESTS")) l1r = i; else if (!strcmp(x, "TP_L1_CACHELINE_MISSES")) l1m = i;
+            else if (!strcmp(x, "SP_WAVE_CONTEXTS")) wc = i; else if (!strcmp(x, "SP_WAVE_CONTEXT_CYCLES")) wcc = i; }
+#define PCT(a, b) ((a) >= 0 && (b) >= 0 && d[b] > 0 ? 100.0 * d[a] / d[b] : -1)
+        VLOG("acct kgsl %s: ratios: always-count clock %.0f MHz; GPU busy (RBBM_STATUS_MASKED) %.1f %% of cycles; SP busy %.1f %% of cycles; of SP busy: ALU working %.1f %%, texture stall %.1f %%, memory stall %.1f %%, "
+             "non-execution %.1f %%; texture L1 miss %.1f %%; average wave contexts resident %.2f", label, al >= 0 ? d[al] / s / 1e6 : -1, PCT(rbm, al), PCT(sb, al), PCT(alu, sb), PCT(tp, sb), PCT(uc, sb), PCT(ne, sb),
+             PCT(l1m, l1r), wcc >= 0 && sb >= 0 && d[sb] > 0 ? d[wcc] / d[sb] : -1);
+#undef PCT
+        (void)wc;
+    }
+    memcpy(g_k0, v, sizeof g_k0); g_kt0 = t;
+}
+
+void vka_acct_kgsl_start(void) { kgsl_window("", 0); }
 // ---- The blocks
 static int hw_idx(const char *name) { for (uint32_t k = 0; k < g_nc; k++) if (ci_eq(g_cn[k], name)) return (int)k; for (uint32_t k = 0; k < g_nc; k++) if (ci_has(g_cn[k], name)) return (int)k; return -1; }
 static const char *short_name(const char *n) { return !strncasecmp(n, "PERF_", 5) ? n + 5 : n; }
@@ -410,14 +498,16 @@ static int key_by_ms(const void *a, const void *b) {
     double fx = (g_split_frames ? x->over_split / g_split_frames : 0) + (g_frames ? x->ms_c / g_frames : 0), fy = (g_split_frames ? y->over_split / g_split_frames : 0) + (g_frames ? y->ms_c / g_frames : 0);
     return fy > fx ? 1 : fy < fx ? -1 : 0;
 }
+static int is_mesh(char k, const char *key) { return (k == 'c' && !strncmp(key, "mesh draws", 10)) || (k == 'h' && !strncmp(key, "mesh compute", 12)); }   // the mesh emulation's rows (its dispatches are tagged by shader)
 // gprof's summary block (agg_print): its rows sorted by time, the window's frame interval (wall ms) and GPU time a frame
 void vka_acct_print(const char *label, double nf, int nrows, const int *row, const char *const *key, const char *kind, const double *ms, double wall_ms, double gpu_ms) {
     if (!vka_acct_on() || !g_row || nf <= 0) return;
+    kgsl_window(label, wall_ms);
     // (1) counters: the 10 costliest passes, the mesh emulation's steps, the 4 costliest other dispatches
-    int np = 0, nd = 0;
+    int np = 0, nd = 0, nm = 0;
     for (int i = 0; i < nrows; i++) {
-        int mesh = kind[i] == 'c' && !strncmp(key[i], "mesh draws", 10);
-        if ((kind[i] == 'p' && np < 10) || mesh || (kind[i] == 'c' && !mesh && nd < 4)) {
+        int mesh = is_mesh(kind[i], key[i]);
+        if ((kind[i] == 'p' && np < 10) || (mesh && nm++ < 6) || (kind[i] == 'c' && !mesh && nd < 4)) {
             char what[300]; snprintf(what, sizeof what, "%s %s", kind[i] == 'p' ? "pass" : "dispatch", key[i]);
             hw_line(label, what, &g_row[row[i]], nf, ms[i] / nf);
             if (kind[i] == 'p') np++; else if (!mesh) nd++;
@@ -435,11 +525,12 @@ void vka_acct_print(const char *label, double nf, int nrows, const int *row, con
          label, g_openings / nf, g_tot.area / nf, g_tot.area > 0 && g_tot.stn ? (double)g_tot.st[5] / g_tot.area : 0, g_reopen / nf, g_reopen_ms / nf);
     for (int i = 0, n = 0; i < nrows && n < 10; i++) {
         if (kind[i] != 'p') continue; n++;
+        unsigned sw = 0, shh = 0, sl = 0; double sa = sscanf(key[i], "%ux%ux%u", &sw, &shh, &sl) == 3 ? (double)sw * shh * (sl ? sl : 1) : 0;   // the target once: overdraw
         const row_t *r = &g_row[row[i]]; char s2[400]; st_str(r, nf, s2, sizeof s2);
-        VLOG("acct work %s: pass %s: %.2f ms a frame; asked %.0f draws, %.0f vertices, %.0f mesh draws; %s; %.2f fragments a target pixel; %.1f of its openings over the pass before's targets",
-             label, key[i], ms[i] / nf, r->a.gdraw / nf, r->a.gvert / nf, r->a.mdraw / nf, s2, r->area > 0 && r->stn ? (double)r->st[5] / r->area : 0, r->reopen / nf);
+        VLOG("acct work %s: pass %s: %.2f ms a frame; asked %.0f draws, %.0f vertices, %.0f mesh draws; %s; %.2f fragments a target pixel; %.2f fragments a target pixel over the frame (overdraw); %.1f of its openings over the pass before's targets",
+             label, key[i], ms[i] / nf, r->a.gdraw / nf, r->a.gvert / nf, r->a.mdraw / nf, s2, r->area > 0 && r->stn ? (double)r->st[5] / r->area : 0, sa > 0 && r->stn ? (double)r->st[5] / nf / sa : 0, r->reopen / nf);
     }
-    for (int i = 0; i < nrows; i++) if (kind[i] == 'c' && !strncmp(key[i], "mesh draws", 10)) {
+    for (int i = 0; i < nrows; i++) if (is_mesh(kind[i], key[i])) {
         const row_t *r = &g_row[row[i]]; char s2[400]; st_str(r, nf, s2, sizeof s2);
         VLOG("acct work %s: %s: %.2f ms a frame; %s", label, key[i], ms[i] / nf, s2);
     }
@@ -458,10 +549,10 @@ void vka_acct_print(const char *label, double nf, int nrows, const int *row, con
         uint32_t ord[C_N]; for (int c = 0; c < C_N; c++) ord[c] = (uint32_t)c;
         for (int x = 0; x < C_N; x++) for (int y = x + 1; y < C_N; y++) if (k->cat[ord[y]] > k->cat[ord[x]]) { uint32_t tq = ord[x]; ord[x] = ord[y]; ord[y] = tq; }
         for (int c = 0; c < C_N && k->cat[ord[c]] && cn < sizeof cats; c++) cn += (size_t)snprintf(cats + cn, sizeof cats - cn, " %s %u (%.0f%%);", g_cname[ord[c]], k->cat[ord[c]], k->spv ? 100.0 * k->cat[ord[c]] / k->spv : 0);
-        VLOG("acct expansion %s: #%d %s %016llx: %.2f ms a frame%s; guest %u (of %u slots, %u NOP/empty, %u EXIT), SPIR-V %u (x%.2f, %u modules), driver %d (x%.2f of guest; NOP %d, MOV %d, COV %d, "
+        VLOG("acct expansion %s: #%d %s %016llx: %.2f ms a frame%s; guest %u (of %u slots, %u NOP/empty, %u EXIT), SPIR-V %u (x%.2f, %u modules), driver %d (x%.2f of guest, x%.2f without its NOPs; NOP %d, MOV %d, COV %d, "
              "(ss) %d, (sy) %d, registers %d, max waves %d, est. cycles %d); SPIR-V by kind:%s",
              label, j + 1, fs ? "pixel" : "compute", (unsigned long long)k->key, t, fs ? " above the split floor" : "", k->guest, k->guest_slots, k->guest_nops, k->guest_exits,
-             k->spv, k->guest ? (double)k->spv / k->guest : 0, k->nmod, drv, k->guest && drv > 0 ? (double)drv / k->guest : 0, k->ir3_nop[slot], k->ir3_mov[slot], k->ir3_cov[slot],
+             k->spv, k->guest ? (double)k->spv / k->guest : 0, k->nmod, drv, k->guest && drv > 0 ? (double)drv / k->guest : 0, k->guest && drv > 0 && k->ir3_nop[slot] >= 0 ? (double)(drv - k->ir3_nop[slot]) / k->guest : 0, k->ir3_nop[slot], k->ir3_mov[slot], k->ir3_cov[slot],
              k->ir3_ss[slot], k->ir3_sy[slot], k->ir3_regs[slot], k->ir3_waves[slot], k->ir3_cyc[slot], cats);
         if (k->guest && drv > (int)k->guest) est += t * (1.0 - (double)k->guest / drv);
     }
@@ -469,15 +560,15 @@ void vka_acct_print(const char *label, double nf, int nrows, const int *row, con
     // (4) the table
     double mesh = 0, disp = 0, host = 0, xfer = 0, bare = 0, pass = 0;
     for (int i = 0; i < nrows; i++) { double m = ms[i] / nf;
-        if (kind[i] == 'p') pass += m; else if (kind[i] == 'c') { if (!strncmp(key[i], "mesh draws", 10)) mesh += m; else disp += m; }
+        if (kind[i] == 'p') pass += m; else if (is_mesh(kind[i], key[i])) mesh += m; else if (kind[i] == 'c') disp += m;
         else if (kind[i] == 'h') host += m; else if (kind[i] == 'x') xfer += m; else bare += m; }
     double off = wall_ms - gpu_ms; if (off < 0) off = 0;
     VLOG("acct table %s: where a frame's time goes (%.0f frames profiled; console reference: about 16.7 ms a frame at the same raw throughput)", label, nf);
     VLOG("acct table %s:  frame interval (wall)                       %7.2f ms   %.1f fps", label, wall_ms, wall_ms > 0 ? 1000 / wall_ms : 0);
-    VLOG("acct table %s:  not on the GPU (CPU / recording / pacing)   %7.2f ms   of which inside submissions waiting for recording %.2f ms (timestamp gaps)", label, off, g_gap_ms / nf);
+    VLOG("acct table %s:  not on the GPU (CPU / recording / pacing)   %7.2f ms   of which inside the frame's submissions, the GPU waiting for recording %.2f ms (timestamp gaps; profiled frames record without the encoder thread, so this is high)", label, off, g_gap_ms / nf);
     VLOG("acct table %s:  GPU busy                                    %7.2f ms   sum of profiled steps", label, gpu_ms);
     VLOG("acct table %s:   render passes                              %7.2f ms   %.1f openings; %.2f ms in %.1f openings over the pass before's targets (passes we split)", label, pass, g_openings / nf, g_reopen_ms / nf, g_reopen / nf);
-    VLOG("acct table %s:   mesh shading emulated through compute      %7.2f ms   'mesh draws through compute' rows (the console runs mesh shaders natively)", label, mesh);
+    VLOG("acct table %s:   mesh shading emulated through compute      %7.2f ms   the mesh emulation's steps (task, mesh, setup and distribution dispatches; the console runs mesh shaders natively)", label, mesh);
     VLOG("acct table %s:   the game's own dispatches                  %7.2f ms", label, disp);
     VLOG("acct table %s:   clears / copies / uploads                  %7.2f ms   transfer rows", label, xfer);
     VLOG("acct table %s:   upscalers and host passes                  %7.2f ms", label, host);

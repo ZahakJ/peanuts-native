@@ -158,6 +158,7 @@ static void agg_frame(const step *s, int ns) {   // the steps of one profiled fr
         agg_t *g = agg_get(kind, key);
         vka_acct_step(g ? (int)(g - g_agg) : -1, (uint32_t)s[k].i, kind, key, ms);   // PEANUTS(plus): DM_VK_ACCT
         if (kind == 'c' && w->nk == 1 && strncmp(b->file, "vka_memu_draw.inc", 17)) vka_acct_key_ms('c', w->key[0].key, ms, 0);
+        if (kind == 'h' && !strncmp(key, "mesh compute ", 13)) { const char *sp = strrchr(key, ' '); if (sp && strlen(sp + 1) == 16) vka_acct_key_ms('c', strtoull(sp + 1, NULL, 16), ms, 0); }   // the mesh emulation's dispatches, by task / mesh shader
         if (!g) continue;
         g->ms += ms; if (ms > g->ms_max) g->ms_max = ms; g->n++; g->draws += b->draws - a->draws; g->nq += w->nq; g->nfb += w->nfb; g->nclr += w->nclr; g->ntess += w->ntess;
     }
