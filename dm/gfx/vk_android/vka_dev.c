@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <math.h>   // PEANUTS: fabs (ts_calibrate)
+static void ts_calibrate(void);   // PEANUTS: (below, before tl_host_init)
 #include "vka_fd_alias.h"
 #include "../../peanuts/peanuts_memory_probe.h"   // PEANUTS: guest-buffer remap probe (#47)
 #include "vka_tlsig.h"
@@ -341,6 +343,11 @@ static int init_once(void) {
     V.driver_id = (int)pdr.driverID;
     // PEANUTS: DM_VK_TU_FLUSHALL=1 (a game option) has the launcher put TU_DEBUG=flushall in the environment (GameActivity.settingsEnv): say what Turnip got
     if (getenv("DM_VK_TU_FLUSHALL") && V.driver_id == VK_DRIVER_ID_MESA_TURNIP) VLOG("DM_VK_TU_FLUSHALL: TU_DEBUG=%s", getenv("TU_DEBUG") ? getenv("TU_DEBUG") : "(unset)");
+    // PEANUTS: Mesa's own switches the driver was started with (TU_DEBUG, MESA_LOG, MESA_GPU_TRACES, FD_*, IR3_*: set in env.txt or env-<title ID>.txt, read when the first device
+    // is made, which the readiness check does in this process), so a log says what Turnip ran with; MESA_LOG=file sends Mesa's messages (TU_DEBUG=perf) to stderr, the log
+    if (V.driver_id == VK_DRIVER_ID_MESA_TURNIP) { extern char **environ; char b[600]; size_t o = 0; b[0] = 0;
+        for (char **e = environ; e && *e && o < sizeof b; e++) if (!strncmp(*e, "TU_", 3) || !strncmp(*e, "FD_", 3) || !strncmp(*e, "IR3_", 4) || !strncmp(*e, "MESA_", 5)) o += (size_t)snprintf(b + o, sizeof b - o, " %s", *e);
+        if (o) VLOG("Turnip's environment:%s", b); }
     // PEANUTS (PR #164): PurpleVK T30 reports 30.2 MHz on this A650, but its timestamp queries read the 19.2 MHz always-on counter (measured against CLOCK_MONOTONIC).
     if (V.driver_id == VK_DRIVER_ID_MESA_TURNIP && V.props.driverVersion == 0x06802063 &&
         strstr(pdr.driverInfo, "git-62ac221a33") && strstr(V.props.deviceName, "Adreno (TM) 650") &&
@@ -415,6 +422,7 @@ static int init_once(void) {
     VkSemaphoreTypeCreateInfo st = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE};
     VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &st};
     if ((r = vk.vkCreateSemaphore(V.dev, &sci, NULL, &V.tl))) { VRED("timeline semaphore %d", r); return 0; }
+    ts_calibrate();   // PEANUTS: before anything reads the period (vka_exec.c ts_init, vka_gprof.c)
     tl_host_init();
     pthread_t th; if (pthread_create(&th, NULL, completion_main, NULL)) { VRED("cannot start the completion thread"); return 0; }
     pthread_detach(th);
@@ -510,6 +518,59 @@ static void *tls_main(void *arg) {
     }
     return NULL;
 }
+// PEANUTS begin: the GPU timestamp period measured (DM_VK_TS_CAL, default 1; 0 = the driver's). Two timestamps written by two small submissions DM_VK_TS_CAL_MS apart
+// (default 100) against CLOCK_MONOTONIC: each submission's host time is the middle of its submit and its fence, so the error is at most half a round trip each (well under
+// 1 % over 100 ms). A period more than 10 % off the reported one is replaced, logged. PurpleVK T30 (git-62ac221a33) reports 33.11 ns (30.2 MHz) while its queries count the
+// 19.2 MHz always-on counter: on the Adreno 650 (the fix above) and, by the frame statistics, on the Adreno 740 too (Ocarina of Time on the AYN Thor: GPU busy 47-49 ms at
+// 12.6-13 fps, 62 % of a GPU-bound frame), which scales every GPU time the host logs and gives the frame step (dm_fps_step_fold) a wrong cost
+static void ts_calibrate(void) {
+    if (!VKA_ENV("DM_VK_TS_CAL", 1) || V.props.limits.timestampPeriod <= 0) return;
+    PFN_vkCreateQueryPool cqp = (PFN_vkCreateQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCreateQueryPool");
+    PFN_vkDestroyQueryPool dqp = (PFN_vkDestroyQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkDestroyQueryPool");
+    PFN_vkCmdResetQueryPool rqp = (PFN_vkCmdResetQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCmdResetQueryPool");
+    PFN_vkCmdWriteTimestamp wts = (PFN_vkCmdWriteTimestamp)vk.vkGetDeviceProcAddr(V.dev, "vkCmdWriteTimestamp");
+    PFN_vkGetQueryPoolResults gqr = (PFN_vkGetQueryPoolResults)vk.vkGetDeviceProcAddr(V.dev, "vkGetQueryPoolResults");
+    if (!cqp || !dqp || !rqp || !wts || !gqr || !vk.vkDestroyCommandPool) return;
+    VkQueryPool qp = VK_NULL_HANDLE; VkCommandPool pool = VK_NULL_HANDLE; VkCommandBuffer cb[2] = {0}; VkFence f = VK_NULL_HANDLE;
+    VkQueryPoolCreateInfo qi = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2};
+    VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, .queueFamilyIndex = V.qf};
+    VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    double host[2] = {0}, rt[2] = {0}; int ok = 0;
+    if (cqp(V.dev, &qi, NULL, &qp)) { qp = VK_NULL_HANDLE; goto out; }
+    if (vk.vkCreateCommandPool(V.dev, &pi, NULL, &pool)) { pool = VK_NULL_HANDLE; goto out; }
+    VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 2};
+    if (vk.vkAllocateCommandBuffers(V.dev, &ai, cb) || vk.vkCreateFence(V.dev, &fi, NULL, &f)) { f = VK_NULL_HANDLE; goto out; }
+    for (int i = 0; i < 2; i++) {
+        VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+        if (vk.vkBeginCommandBuffer(cb[i], &bi)) goto out;
+        rqp(cb[i], qp, (uint32_t)i, 1); wts(cb[i], VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qp, (uint32_t)i);
+        if (vk.vkEndCommandBuffer(cb[i])) goto out;
+    }
+    for (int i = 0; i < 2; i++) {
+        if (i) { int ms = VKA_ENV("DM_VK_TS_CAL_MS", 100); struct timespec ts = {ms / 1000, (long)(ms % 1000) * 1000000L}; nanosleep(&ts, NULL); }
+        VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb[i]};
+        uint64_t t0 = now_ns();
+        pthread_mutex_lock(&V.qmu); VkResult r = vk.vkQueueSubmit(V.q, 1, &si, f); pthread_mutex_unlock(&V.qmu);
+        if (r || vk.vkWaitForFences(V.dev, 1, &f, VK_TRUE, 2000000000ull)) goto out;
+        uint64_t t1 = now_ns(); host[i] = (t0 + t1) / 2.0; rt[i] = (t1 - t0) / 1e6;
+        vk.vkResetFences(V.dev, 1, &f);
+    }
+    uint64_t t[2];
+    if (gqr(V.dev, qp, 0, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) || t[1] <= t[0]) goto out;
+    double meas = (host[1] - host[0]) / (double)(t[1] - t[0]), rep = V.props.limits.timestampPeriod;
+    ok = 1;
+    if (fabs(meas / rep - 1) > 0.10) {
+        V.props.limits.timestampPeriod = (float)meas;
+        VLOG("GPU timestamps: the driver reports %.2f ns a tick (%.1f MHz), its counter runs at %.2f ns (%.1f MHz) against CLOCK_MONOTONIC over %.0f ms (round trips %.2f / %.2f ms): "
+             "the measured period is used (DM_VK_TS_CAL=0: the driver's)", rep, 1e3 / rep, meas, 1e3 / meas, (host[1] - host[0]) / 1e6, rt[0], rt[1]);
+    } else VLOG("GPU timestamps: %.2f ns a tick, as the driver reports (measured %.2f over %.0f ms against CLOCK_MONOTONIC)", rep, meas, (host[1] - host[0]) / 1e6);
+out:
+    if (!ok) VLOG("GPU timestamps: the period could not be measured: the driver's %.2f ns a tick", V.props.limits.timestampPeriod);
+    if (f) vk.vkDestroyFence(V.dev, f, NULL);
+    if (pool) vk.vkDestroyCommandPool(V.dev, pool, NULL);
+    if (qp) dqp(V.dev, qp, NULL);
+}
+// PEANUTS end
 static void tl_host_init(void) {
     const char *e = getenv("DM_VK_TL_HOST"); double ms = 0;
     int probed = !(e && *e), waits = probed ? tl_zero_query_waits(&ms) : 0;

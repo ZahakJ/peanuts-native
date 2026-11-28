@@ -444,6 +444,12 @@ void vka_gp_part(VkCommandBuffer cb);
 void vka_gp_sub_begin(VkCommandBuffer cb, uint64_t frame);
 void vka_gp_commit(VkCommandBuffer cb, uint64_t fence);
 void vka_gp_sub_frame(uint64_t f);
+// PEANUTS begin: the profile's own notes, its summary and the A/B phases (vka_gprof.c "Summary", "A/B phases")
+enum { VKA_GPX_COPY_BUF, VKA_GPX_UPDATE_BUF, VKA_GPX_FILL_BUF, VKA_GPX_BUF2IMG, VKA_GPX_IMG2BUF, VKA_GPX_COPY_IMG, VKA_GPX_BLIT, VKA_GPX_RESOLVE, VKA_GPX_CLEAR_COLOR, VKA_GPX_CLEAR_DS, VKA_GPX_N };
+void vka_gp_xfer(VkCommandBuffer cb, int kind);   // a transfer command recorded into the profiled command buffer (vka_gbar.c's wrappers)
+void vka_gp_count(char k);                         // in the open step: 'q' an occlusion query begun, 'f' a draw announcing a feedback loop, 'k' a clear inside a pass, 't' a tessellated draw
+void vka_gp_tag(const char *tag);                  // the open step is the host's own work of this name (the upscalers): the summary's rows by name
+// PEANUTS end
 void vka_img_barrier(VkCommandBuffer cb, VkImage img, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to);
 // NVN2's DLSS stand-in upscalers (vka_dlss.c): mode 2 = FSR 1 with the jitter taken out, 3 = Snapdragon GSR2 3-pass; writes the output rectangle of d (level dl) from
 // the input rectangle of s (level sl), outside any render pass. Returns the mode done (3, or 2 when GSR2 lacks depth / motion), 0 = not done (the caller blits).
@@ -638,6 +644,9 @@ void vka_rp_zstats(char *b, size_t n);   // DM_VK_PARTLOG: the depth state of th
 void vka_rp_note_ts(void);                 // a timestamp recorded (inside the open pass or not: counted when one is open)
 int vka_rp_game_barrier(uint32_t bits);                // a game barrier (OP_BARRIER): 1 = taken inside the open pass (DM_VK_BAR_KEEP), 0 = the caller ends the pass and records a full barrier
 void vka_rp_bar_stats(char *b, size_t n, double frames);
+void vka_rp_discard(const p_set_rt *rt, int has_rt, uint32_t mask);   // PEANUTS: OP_DISCARD (vka_draw.c)
+void vka_rp_discard_forget(void);                                   // PEANUTS: work that may write a discarded target before its pass
+void vka_rp_disc_stats(char *b, size_t n, double frames);           // PEANUTS: the discards line of the replay statistics
 void vka_rp_prep_clear(const p_set_rt *rt, int has_rt); // before a clear of these targets: a pass or pending clears of other targets end
 // A clear of a bound target: everything the clear outside a pass needs (vka_clear_outside, vka_exec.c), and the value for the attachment inside one
 typedef struct { int ci; vka_img *im; VkFormat fmt; VkImageAspectFlags asp; uint32_t lv, l0, nl; VkRect2D rc; int whole; VkClearValue out, in; } vka_pclear;

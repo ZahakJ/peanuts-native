@@ -3482,10 +3482,27 @@ NVN(nvnCommandBufferSetPrimitiveRestart, void, NVNcommandBuffer *c, uint32_t en,
 NVN(nvnCommandBufferSetRasterizerDiscard, void, NVNcommandBuffer *c, uint32_t en) { REC(c, OP_RAST_DISCARD, p_rast_discard)->on = (en & 0xff) != 0; }
 NVN(nvnCommandBufferSetSampleMask, void, NVNcommandBuffer *c, int m) { (void)c; if ((m & 0xffff) != 0xffff) ONCE_LOG("SetSampleMask %#x: ignored by the host for now", m); }
 NVN(nvnCommandBufferSetConservativeRasterEnable, void, NVNcommandBuffer *c, uint32_t en) { (void)c; if (en & 0xff) ONCE_LOG("SetConservativeRasterEnable on: ignored by the host for now"); }
-NVN(nvnCommandBufferSetTiledCacheAction, void, NVNcommandBuffer *c, NVNtiledCacheAction a) { (void)c; (void)a; }        // Tegra tiled cache hint, no Metal equivalent
-// A bound target's contents may be discarded: they are undefined afterwards, so keeping them is correct (The Great Ace Attorney Chronicles discards colour target 0)
-NVN(nvnCommandBufferDiscardColor, void, NVNcommandBuffer *c, int i) { (void)c; (void)i; }
-NVN(nvnCommandBufferDiscardDepthStencil, void, NVNcommandBuffer *c) { (void)c; }
+NVN(nvnCommandBufferSetTiledCacheAction, void, NVNcommandBuffer *c, NVNtiledCacheAction a) { (void)c; (void)a; extern _Atomic uint64_t nvn_discard_n[3]; atomic_fetch_add_explicit(&nvn_discard_n[2], 1, memory_order_relaxed); }   // PEANUTS: counted (nvn_discard_n)        // Tegra tiled cache hint, no Metal equivalent
+// A bound target's contents may be discarded: they are undefined afterwards, so keeping them is correct (The Great Ace Attorney Chronicles discards colour target 0).
+// PEANUTS: on Android they are recorded (OP_DISCARD): the Vulkan replay loads a discarded attachment with DONT_CARE (vka_draw.c vka_rp_discard: a tiler skips the load);
+// the calls are counted for the replay statistics either way (nvn_discard_n: colour, depth / stencil, tiled cache actions)
+_Atomic uint64_t nvn_discard_n[3];
+NVN(nvnCommandBufferDiscardColor, void, NVNcommandBuffer *c, int i) {
+    atomic_fetch_add_explicit(&nvn_discard_n[0], 1, memory_order_relaxed);
+#if defined(__ANDROID__)
+    if (i >= 0 && i < 8) REC(c, OP_DISCARD, p_discard)->mask = 1u << i;
+#else
+    (void)c; (void)i;
+#endif
+}
+NVN(nvnCommandBufferDiscardDepthStencil, void, NVNcommandBuffer *c) {
+    atomic_fetch_add_explicit(&nvn_discard_n[1], 1, memory_order_relaxed);
+#if defined(__ANDROID__)
+    REC(c, OP_DISCARD, p_discard)->mask = 1u << 8;
+#else
+    (void)c;
+#endif
+}
 NVN(nvnCommandBufferSetTiledCacheTileSize, void, NVNcommandBuffer *c, int w, int h) { (void)c; (void)w; (void)h; }
 NVN_NOPROTO(nvnCommandBufferSetColorReductionEnable, void, NVNcommandBuffer *c, uint32_t en) { (void)c; (void)en; }   // color compression hints
 NVN_NOPROTO(nvnCommandBufferSetColorReductionThresholds, void, NVNcommandBuffer *c, int cls, const int *t) { (void)c; (void)cls; (void)t; }

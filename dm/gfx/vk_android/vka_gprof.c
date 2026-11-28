@@ -11,21 +11,23 @@
 // inside on a tiler (its draws run bin by bin), so this is the per-draw split. Each split adds the pass's load and store (and on a tiler a binning pass) to its step: the
 // report takes the cheapest step of each pass shape as that overhead (the floor) and gives each draw key its time above it ("gpu prof split:" lines, by vertex / pixel
 // key pair and by pixel key). The profiled frame then costs far more than the others (thousands of passes); its relative split is what counts
+// PEANUTS: every profiled frame also feeds a summary over a window ("Summary" below: a "gpu sum" block every DM_VK_GPUPROF_SUM seconds, with one frame in DM_VK_GPUPROF_AUTO
+// profiled when DM_VK_GPUPROF is unset), and DM_VK_AB runs switch variants in timed phases with a block each ("A/B phases" below)
 #if defined(__ANDROID__)
 #include "vka.h"
 #include <stdlib.h>
 #include <string.h>
 
-enum { NQ = 8192, DESC = 96 };   // NQ: room for DM_VK_GPUPROF_SPLIT=1 over a frame of ~4,000 draws
+enum { NQ = 8192, DESC = 160 };   // NQ: room for DM_VK_GPUPROF_SPLIT=1 over a frame of ~4,000 draws
 enum { NK = 4 };
 typedef struct { char k; uint64_t key, pkey; uint32_t n; uint64_t work; } gp_key;   // k: 'v' vertex draw, 'm' mesh draw, 'c' dispatch
-typedef struct { uint32_t nv, nm, nc, nk; gp_key key[NK]; } gp_what;
+typedef struct { uint32_t nv, nm, nc, nk; gp_key key[NK]; uint32_t nq, nfb, nclr, ntess; uint16_t nx[VKA_GPX_N]; const char *tag; } gp_what;   // PEANUTS: nq..tag (vka_gp_count, vka_gp_xfer, vka_gp_tag)
 typedef struct { const char *file; int line; int kind; uint64_t draws, passes, ops; char desc[DESC]; gp_what w; } gp_mark;   // kind: 0 barrier, 1 submission start, 2 part start, 3 commit
 static gp_mark g_m[NQ]; static int g_n;
 static VkQueryPool g_qp; static int g_ok = -1; static double g_tick_ns;
 static PFN_vkCmdWriteTimestamp g_write; static PFN_vkCmdResetQueryPool g_reset; static PFN_vkGetQueryPoolResults g_get;
 static int g_state;                     // 0 idle, 1 recording the profiled frame, 2 waiting for its last fence
-static uint64_t g_frame, g_last_frame, g_fence; static VkCommandBuffer g_cb;
+static uint64_t g_frame, g_last_frame, g_fence;   // (g_cb: above, with the notes)
 static char g_pass[DESC]; static int g_pass_new;   // the last pass opened (vka_gp_pass), taken by the next mark
 static uint64_t g_sub_frame; static int g_sub_frame_set;
 int vka_gp_active;                      // marks are taken (read by vka_barrier)
@@ -48,6 +50,25 @@ static void what_str(const gp_what *w, char *o, size_t on) {
                               (unsigned long long)k[a].work, k[a].k == 'v' ? "vertices" : "workgroups");
     if (w->nk == NK && n < on) snprintf(o + n, on - n, " +more");
 }
+// PEANUTS begin: what else the open step recorded (vka.h): transfers by command, occlusion queries, feedback-loop draws, clears in a pass, tessellated draws, the host's own work
+static const char *const gpx_name[VKA_GPX_N] = {"copy buffer", "update buffer", "fill buffer", "buffer to image", "image to buffer", "copy image", "blit", "resolve", "clear colour image", "clear depth image"};
+static VkCommandBuffer g_cb;
+void vka_gp_xfer(VkCommandBuffer cb, int kind) { if (vka_gp_active && cb == g_cb && kind >= 0 && kind < VKA_GPX_N && g_w.nx[kind] < 0xffff) g_w.nx[kind]++; }
+void vka_gp_count(char k) {
+    if (!vka_gp_active) return;
+    if (k == 'q') g_w.nq++; else if (k == 'f') g_w.nfb++; else if (k == 'k') g_w.nclr++; else if (k == 't') g_w.ntess++;
+}
+void vka_gp_tag(const char *tag) { if (vka_gp_active) g_w.tag = tag; }
+static void extra_str(const gp_what *w, char *o, size_t on) {   // the step's notes past what_str's, for the step lines
+    size_t n = 0; o[0] = 0;
+    if (w->tag && n < on) n += (size_t)snprintf(o + n, on - n, "; host %s", w->tag);
+    if (w->nq && n < on) n += (size_t)snprintf(o + n, on - n, "; %u occlusion queries", w->nq);
+    if (w->nfb && n < on) n += (size_t)snprintf(o + n, on - n, "; %u feedback-loop draws (system memory on a tiler)", w->nfb);
+    if (w->nclr && n < on) n += (size_t)snprintf(o + n, on - n, "; %u clears in the pass", w->nclr);
+    if (w->ntess && n < on) n += (size_t)snprintf(o + n, on - n, "; %u tessellated draws", w->ntess);
+    for (int i = 0; i < VKA_GPX_N && n < on; i++) if (w->nx[i]) n += (size_t)snprintf(o + n, on - n, "; %s x%u", gpx_name[i], w->nx[i]);
+}
+// PEANUTS end
 
 void vka_gp_sub_frame(uint64_t f) { g_sub_frame = f; g_sub_frame_set = 1; }   // the replay worker: the game frame of the submission it replays next
 static int init(void) {
@@ -82,6 +103,81 @@ typedef struct { char k; uint64_t key, pkey; uint32_t n; uint64_t work; double m
 static int sp_by_over(const void *a, const void *b) { double d = ((const sp_key *)b)->over - ((const sp_key *)a)->over; return d > 0 ? 1 : d < 0 ? -1 : 0; }
 static void split_report(const struct step_ *s, int ns);
 static int by_ms(const void *a, const void *b) { double d = ((const step *)b)->ms - ((const step *)a)->ms; return d > 0 ? 1 : d < 0 ? -1 : 0; }
+// PEANUTS begin: Summary. Every profiled frame's steps also go into a table kept across frames (agg_frame), and every DM_VK_GPUPROF_SUM seconds (live; default 30, 0 = off)
+// the log gets one "gpu sum" block over the frames profiled in that window: the frame's GPU time by kind (render passes, dispatches, clears / copies, steps with nothing
+// recorded), then the costliest rows by GPU ms a frame: render passes by shape (size and layers, each attachment's VkFormat with its load and store: C clear, L load,
+// D don't care; S store, - don't care; x<n> samples), with their draws, occlusion queries and feedback-loop draws (Turnip renders those passes in system memory);
+// dispatches by compute shader; the host's own work by name (the upscalers: vka_gp_tag); transfers by Vulkan command. Unset, DM_VK_GPUPROF profiles one frame in
+// DM_VK_GPUPROF_AUTO (live; default 120, 0 = none) for the summary only, without the per-frame lines: one stall-free set of timestamps after barriers the replay records
+// anyway, and the command encoder thread off for that frame's recording
+enum { NAGG = 768, AKEY = DESC + 48 };
+typedef struct { uint64_t h; char key[AKEY]; char kind; double ms, ms_max; uint64_t n, draws, nq, nfb, nclr, ntess; } agg_t;   // kind: 'p' pass, 'c' dispatch, 'h' host, 'x' transfer, 'b' other
+static agg_t g_agg[NAGG]; static int g_nagg; static uint64_t g_agg_frames, g_agg_drop, g_agg_t0, g_agg_f0;
+static double g_agg_tot, g_agg_kind[5], g_agg_fmin = 1e9, g_agg_fmax; static uint64_t g_agg_npass, g_agg_draws, g_agg_xn[VKA_GPX_N]; static double g_agg_xms[VKA_GPX_N];
+static int g_quiet;   // the profiled frame is the summary's only (DM_VK_GPUPROF unset): no per-frame lines
+static uint64_t agg_hash(const char *s) { uint64_t h = 1469598103934665603ull; for (; *s; s++) { h ^= (uint8_t)*s; h *= 1099511628211ull; } return h; }
+static agg_t *agg_get(char kind, const char *key) {
+    uint64_t h = agg_hash(key) ^ (uint64_t)kind;
+    for (int i = 0; i < g_nagg; i++) if (g_agg[i].h == h && g_agg[i].kind == kind && !strcmp(g_agg[i].key, key)) return &g_agg[i];
+    if (g_nagg == NAGG) { g_agg_drop++; return NULL; }
+    agg_t *a = &g_agg[g_nagg++]; memset(a, 0, sizeof *a); a->h = h; a->kind = kind; snprintf(a->key, AKEY, "%s", key);
+    return a;
+}
+static void agg_frame(const step *s, int ns) {   // the steps of one profiled frame, in GPU order
+    double tot = 0;
+    for (int k = 0; k < ns; k++) {
+        const gp_mark *a = &g_m[s[k].i - 1], *b = &g_m[s[k].i]; const gp_what *w = &b->w; double ms = s[k].ms;
+        char key[AKEY]; char kind; int ki;
+        uint32_t nx = 0; for (int i = 0; i < VKA_GPX_N; i++) nx += w->nx[i];
+        if (w->tag) { kind = 'h'; ki = 1; snprintf(key, sizeof key, "%s", w->tag); }
+        else if (b->passes > a->passes) { kind = 'p'; ki = 0; snprintf(key, sizeof key, "%s", b->desc[0] ? b->desc : "(a pass begun in an earlier step)"); g_agg_npass += b->passes - a->passes; }
+        else if (w->nc) { kind = 'c'; ki = 1; if (w->nk == 1) snprintf(key, sizeof key, "%016llx", (unsigned long long)w->key[0].key); else snprintf(key, sizeof key, "%u dispatches, most %016llx", w->nc, (unsigned long long)w->key[0].key); }
+        else if (nx || b->ops > a->ops || b->draws > a->draws) {
+            kind = 'x'; ki = 2; size_t n = (size_t)snprintf(key, sizeof key, "%s:%d", b->file, b->line);
+            for (int i = 0; i < VKA_GPX_N && n < sizeof key; i++) if (w->nx[i]) n += (size_t)snprintf(key + n, sizeof key - n, " %s", gpx_name[i]);
+            if (nx) { double per = ms / nx; for (int i = 0; i < VKA_GPX_N; i++) if (w->nx[i]) { g_agg_xn[i] += w->nx[i]; g_agg_xms[i] += per * w->nx[i]; } }
+        } else { kind = 'b'; ki = 3; snprintf(key, sizeof key, "%s:%d", b->file, b->line); }
+        g_agg_kind[ki] += ms; tot += ms;
+        g_agg_draws += b->draws - a->draws;
+        agg_t *g = agg_get(kind, key); if (!g) continue;
+        g->ms += ms; if (ms > g->ms_max) g->ms_max = ms; g->n++; g->draws += b->draws - a->draws; g->nq += w->nq; g->nfb += w->nfb; g->nclr += w->nclr; g->ntess += w->ntess;
+    }
+    g_agg_tot += tot; g_agg_frames++; if (tot < g_agg_fmin) g_agg_fmin = tot; if (tot > g_agg_fmax) g_agg_fmax = tot;
+}
+static int agg_by_ms(const void *x, const void *y) { double d = (*(const agg_t *const *)y)->ms - (*(const agg_t *const *)x)->ms; return d > 0 ? 1 : d < 0 ? -1 : 0; }
+static void agg_reset(uint64_t now, uint64_t frame) {
+    g_nagg = 0; g_agg_frames = g_agg_drop = 0; g_agg_tot = 0; memset(g_agg_kind, 0, sizeof g_agg_kind); g_agg_fmin = 1e9; g_agg_fmax = 0; g_agg_npass = g_agg_draws = 0;
+    memset(g_agg_xn, 0, sizeof g_agg_xn); memset(g_agg_xms, 0, sizeof g_agg_xms); g_agg_t0 = now; g_agg_f0 = frame;
+}
+// One summary block (label: the window, or an A/B phase)
+static void agg_print(const char *label, uint64_t frame, int lim) {   // lim: rows at most
+    if (!g_agg_frames) return;
+    double nf = (double)g_agg_frames;
+    VLOG("gpu sum %s: frames %llu-%llu, %llu profiled: GPU %.2f ms a frame (min %.2f, max %.2f): render passes %.2f (%.1f a frame), dispatches and host work (upscalers) %.2f, clears / copies %.2f, "
+         "steps with nothing recorded %.2f; %.0f draws a frame%s", label, (unsigned long long)g_agg_f0, (unsigned long long)frame, (unsigned long long)g_agg_frames, g_agg_tot / nf, g_agg_fmin, g_agg_fmax,
+         g_agg_kind[0] / nf, g_agg_npass / nf, g_agg_kind[1] / nf, g_agg_kind[2] / nf, g_agg_kind[3] / nf, g_agg_draws / nf, g_agg_drop ? " (rows past the table's room dropped)" : "");
+    static agg_t *o[NAGG]; int n = 0;
+    for (int i = 0; i < g_nagg; i++) o[n++] = &g_agg[i];
+    qsort(o, (size_t)n, sizeof *o, agg_by_ms);
+    int shown = 0; double cum = 0;
+    for (int k = 0; k < n && shown < lim; k++) {
+        const agg_t *g = o[k]; cum += g->ms;
+        const char *kn = g->kind == 'p' ? "pass" : g->kind == 'c' ? "dispatch" : g->kind == 'h' ? "host" : g->kind == 'x' ? "transfer" : "other";
+        char ex[200]; size_t en = 0; ex[0] = 0;
+        if (g->draws && en < sizeof ex) en += (size_t)snprintf(ex + en, sizeof ex - en, ", %.0f draws each", (double)g->draws / g->n);
+        if (g->nq && en < sizeof ex) en += (size_t)snprintf(ex + en, sizeof ex - en, ", %.0f occlusion queries each", (double)g->nq / g->n);
+        if (g->nfb && en < sizeof ex) en += (size_t)snprintf(ex + en, sizeof ex - en, ", %.0f feedback-loop draws each (system memory on a tiler)", (double)g->nfb / g->n);
+        if (g->nclr && en < sizeof ex) en += (size_t)snprintf(ex + en, sizeof ex - en, ", %.1f clears in the pass each", (double)g->nclr / g->n);
+        if (g->ntess && en < sizeof ex) en += (size_t)snprintf(ex + en, sizeof ex - en, ", %.0f tessellated draws each", (double)g->ntess / g->n);
+        VLOG("gpu sum %s: #%d %.2f ms a frame (%.0f %%, %.0f %% cumulative), %.1f a frame, %.3f ms each (max %.3f): %s %s%s", label, k + 1, g->ms / nf, 100 * g->ms / g_agg_tot, 100 * cum / g_agg_tot,
+             g->n / nf, g->ms / g->n, g->ms_max, kn, g->key, ex);
+        shown++;
+    }
+    char xl[900]; size_t xn = 0; xl[0] = 0;
+    for (int i = 0; i < VKA_GPX_N && xn < sizeof xl; i++) if (g_agg_xn[i]) xn += (size_t)snprintf(xl + xn, sizeof xl - xn, " %s %.1f a frame %.3f ms;", gpx_name[i], g_agg_xn[i] / nf, g_agg_xms[i] / nf);
+    VLOG("gpu sum %s: transfers by command (a step's time shared by its commands):%s", label, xn ? xl : " none");
+}
+// PEANUTS end
 static void report(void) {
     static uint64_t t[NQ];
     if (g_get(V.dev, g_qp, 0, (uint32_t)g_n, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT)) { VLOG("gpu prof: frame %llu: results not ready", (unsigned long long)g_frame); return; }
@@ -95,20 +191,22 @@ static void report(void) {
         else if (g_m[i].ops > g_m[i - 1].ops || g_m[i].draws > g_m[i - 1].draws) xfer += ms; else bare += ms;
         if (g_m[i - 1].kind == 1) first += ms;
     }
+    agg_frame(s, ns);   // PEANUTS: the summary (above)
+    if (g_quiet) return;   // PEANUTS: DM_VK_GPUPROF_AUTO: the summary only
     VLOG("gpu prof: frame %llu: %d timestamps, %.2f ms GPU: passes %.2f ms (%d), dispatches %.2f ms (%d), clears / copies %.2f ms, steps with nothing recorded (barriers, uploads, writebacks) %.2f ms",
          (unsigned long long)g_frame, g_n, tot, pass, npass, disp, ndisp, xfer, bare);
     if (VKA_ENV("DM_VK_GPUPROF_LIST", 0))   // every step in order
         for (int k = 0; k < ns; k++) { const gp_mark *a = &g_m[s[k].i - 1], *b = &g_m[s[k].i];
-            char ws[200]; what_str(&b->w, ws, sizeof ws);
-            VLOG("gpu prof: step #%d %.3f ms: %s:%d, %llu draws, %llu ops%s%s%s", s[k].i, s[k].ms, b->file, b->line, (unsigned long long)(b->draws - a->draws),
-                 (unsigned long long)(b->ops - a->ops), b->desc[0] ? "; pass " : "", b->desc, ws); }
+            char ws[200], xs[300]; what_str(&b->w, ws, sizeof ws); extra_str(&b->w, xs, sizeof xs);
+            VLOG("gpu prof: step #%d %.3f ms: %s:%d, %llu draws, %llu ops%s%s%s%s", s[k].i, s[k].ms, b->file, b->line, (unsigned long long)(b->draws - a->draws),
+                 (unsigned long long)(b->ops - a->ops), b->desc[0] ? "; pass " : "", b->desc, ws, xs); }
     if (g_split) split_report(s, ns);   // the steps still in GPU order
     qsort(s, (size_t)ns, sizeof *s, by_ms);
     for (int k = 0; k < ns && k < 16; k++) {
         const gp_mark *a = &g_m[s[k].i - 1], *b = &g_m[s[k].i];
-        char ws[200]; what_str(&b->w, ws, sizeof ws);
-        VLOG("gpu prof:  #%d %.3f ms: %s:%d, %llu draws, %llu passes, %llu ops%s%s%s", s[k].i, s[k].ms, b->file, b->line, (unsigned long long)(b->draws - a->draws),
-             (unsigned long long)(b->passes - a->passes), (unsigned long long)(b->ops - a->ops), b->desc[0] ? "; pass " : "", b->desc, ws);
+        char ws[200], xs[300]; what_str(&b->w, ws, sizeof ws); extra_str(&b->w, xs, sizeof xs);
+        VLOG("gpu prof:  #%d %.3f ms: %s:%d, %llu draws, %llu passes, %llu ops%s%s%s%s", s[k].i, s[k].ms, b->file, b->line, (unsigned long long)(b->draws - a->draws),
+             (unsigned long long)(b->passes - a->passes), (unsigned long long)(b->ops - a->ops), b->desc[0] ? "; pass " : "", b->desc, ws, xs);
     }
     {   // the dispatch steps by compute shader, and the draw steps by kind (vertex only, with mesh draws)
         struct { uint64_t key; int n; double ms; uint64_t wg; } cs[48]; int ncs = 0; double vms = 0, mms = 0, cms = 0; int nvs = 0, nms = 0;
@@ -132,14 +230,123 @@ static void report(void) {
     for (int j = 0; j < nsite && ln < sizeof line; j++) ln += (size_t)snprintf(line + ln, sizeof line - ln, " %s:%d %dx %.2fms;", site[j].f, site[j].l, site[j].n, site[j].ms);
     VLOG("gpu prof: by site:%s", line);
 }
+// PEANUTS begin: A/B phases (DM_VK_AB, read at the first submission; for a phone run with no one at the controls). DM_VK_AB=<name>:<KEY>=<value>,...;<name>:...
+// lists variants (a variant may set nothing: the run's own switches); from DM_VK_AB_START seconds into the run (default 90) the replay sets each variant's switches in turn
+// through the live control's queue (vka_ctl.c dm_gfx_ctl_env, applied at the next frame boundary; a key another variant sets and this one does not goes back to the run's
+// own value), DM_VK_AB_S seconds a phase (default 20), for DM_VK_AB_ROUNDS rounds (default 3: A B C A B C ...; alternating cancels the phone's slow drift in heat). Each
+// phase skips its first DM_VK_AB_WARM seconds (default 4) and logs an "ab phase" line: frames a second, the frames' GPU busy time p50 / p90 (the frame statistics' own,
+// mtl_gpu_ms), draws a frame, then its own "gpu sum" block (the profile takes a frame in DM_VK_GPUPROF_AUTO_AB, default 20, while phases run). A phase under
+// DM_VK_AB_MIN_DRAWS draws a frame (default 300: a menu, a load, a movie) is logged and not counted. After every round an "ab round" line, at the end "ab result" lines
+// with each variant's medians over its counted phases. Only switches read live take effect (VKA_ENV call sites; vka_ctl.c's table says which need a restart)
+void dm_gfx_ctl_env(const char *key, const char *val);   // vka_ctl.c
+uint64_t now_ns(void); double mtl_gpu_ms(uint64_t f); uint64_t vka_frame(void);
+enum { AB_NV = 8, AB_NK = 24, AB_NR = 16, AB_NG = 8192 };
+static struct {
+    int state;   // 0 not read, 1 waiting to start, 2 running, 3 done, -1 off
+    int nv, nk, cur, round, rounds; char name[AB_NV][32]; char key[AB_NK][64]; char orig[AB_NK][128]; int has_orig[AB_NK];
+    char val[AB_NV][AB_NK][128]; uint8_t sets[AB_NV][AB_NK];
+    uint64_t t_start, t_phase, f_count0, d_count0, t_count0; int counting; double gpu[AB_NG]; int ng; uint64_t f_seen;
+    double res[AB_NV][AB_NR][3];   // fps, GPU p50, counted
+} AB;
+static int ab_cmp(const void *a, const void *b) { double d = *(const double *)a - *(const double *)b; return d > 0 ? 1 : d < 0 ? -1 : 0; }
+static double ab_pct(double *v, int n, int p) { if (!n) return 0; qsort(v, (size_t)n, sizeof *v, ab_cmp); int i = (n - 1) * p / 100; return v[i]; }
+static void ab_parse(void) {
+    char spec[1024]; AB.state = -1;
+    if (!vka_env_str("DM_VK_AB", spec, sizeof spec)) return;
+    char *save = NULL;
+    for (char *v = strtok_r(spec, ";", &save); v && AB.nv < AB_NV; v = strtok_r(NULL, ";", &save)) {
+        while (*v == ' ') v++;
+        char *c = strchr(v, ':'); if (c) *c = 0;
+        int vi = AB.nv++; snprintf(AB.name[vi], sizeof AB.name[vi], "%s", *v ? v : "?");
+        if (!c) continue;
+        char *s2 = NULL; int last = -1;   // last: the key of the pair before (a part without "=" goes on its value after a comma: DM_VK_SKIP_FS=<key>,<key>)
+        for (char *kv = strtok_r(c + 1, ",", &s2); kv; kv = strtok_r(NULL, ",", &s2)) {
+            while (*kv == ' ') kv++;
+            char *eq = strchr(kv, '=');
+            if (!eq && last >= 0 && *kv) { size_t l = strlen(AB.val[vi][last]); snprintf(AB.val[vi][last] + l, sizeof AB.val[vi][last] - l, ",%s", kv); continue; }
+            if (!eq || eq == kv) continue; *eq = 0;
+            int k = 0; while (k < AB.nk && strcmp(AB.key[k], kv)) k++;
+            if (k == AB.nk) { if (AB.nk == AB_NK) continue; AB.nk++; snprintf(AB.key[k], sizeof AB.key[k], "%s", kv);
+                              AB.has_orig[k] = vka_env_str(kv, AB.orig[k], sizeof AB.orig[k]); }
+            snprintf(AB.val[vi][k], sizeof AB.val[vi][k], "%s", eq + 1); AB.sets[vi][k] = 1; last = k;
+        }
+    }
+    if (AB.nv < 2) { if (AB.nv) VRED("DM_VK_AB: fewer than two variants (<name>:<KEY>=<value>,...;<name>:...): off"); AB.nv = 0; return; }
+    AB.rounds = VKA_ENV("DM_VK_AB_ROUNDS", 3); if (AB.rounds < 1) AB.rounds = 1; if (AB.rounds > AB_NR) AB.rounds = AB_NR;
+    AB.state = 1; AB.t_start = now_ns();
+    char b[900]; size_t n = 0; b[0] = 0;
+    for (int v = 0; v < AB.nv && n < sizeof b; v++) { n += (size_t)snprintf(b + n, sizeof b - n, "%s %s:", v ? ";" : "", AB.name[v]);
+        for (int k = 0; k < AB.nk && n < sizeof b; k++) if (AB.sets[v][k]) n += (size_t)snprintf(b + n, sizeof b - n, " %s=%s", AB.key[k], AB.val[v][k]); }
+    VLOG("ab: %d variants (%s), %d rounds of %d s phases (the first %d s of each not counted), from %d s into the run (DM_VK_AB, DM_VK_AB_S, DM_VK_AB_WARM, DM_VK_AB_ROUNDS, DM_VK_AB_START)",
+         AB.nv, b, AB.rounds, VKA_ENV("DM_VK_AB_S", 20), VKA_ENV("DM_VK_AB_WARM", 4), VKA_ENV("DM_VK_AB_START", 90));
+}
+static void ab_set(int v) {   // v < 0: the run's own values
+    for (int k = 0; k < AB.nk; k++) dm_gfx_ctl_env(AB.key[k], v >= 0 && AB.sets[v][k] ? AB.val[v][k] : AB.has_orig[k] ? AB.orig[k] : "");
+}
+static uint64_t ab_draws(void) { uint64_t d = 0, sk, di, pi; vka_draw_stats(&d, &sk, &di, &pi); return d; }
+static void ab_phase_end(uint64_t now, uint64_t frame) {
+    double s = AB.counting ? (now - AB.t_count0) / 1e9 : 0, nf = AB.counting && frame > AB.f_count0 ? (double)(frame - AB.f_count0) : 0;
+    double dpf = nf ? (ab_draws() - AB.d_count0) / nf : 0, fps = s > 0 ? nf / s : 0;
+    int ng = AB.ng; double p90 = ab_pct(AB.gpu, ng, 90), p50 = ab_pct(AB.gpu, ng, 50);
+    int ok = nf > 0 && ng > 0 && dpf >= VKA_ENV("DM_VK_AB_MIN_DRAWS", 300);
+    AB.res[AB.cur][AB.round][0] = fps; AB.res[AB.cur][AB.round][1] = p50; AB.res[AB.cur][AB.round][2] = ok;
+    VLOG("ab phase: round %d %s: %.1f s counted, %.1f fps, GPU busy p50/p90 %.1f/%.1f ms (%d frames), %.0f draws a frame%s", AB.round + 1, AB.name[AB.cur], s, fps, p50, p90, ng, dpf,
+         ok ? "" : " (not counted: too few draws or frames, a menu or a load)");
+    char lb[64]; snprintf(lb, sizeof lb, "ab %s r%d", AB.name[AB.cur], AB.round + 1);
+    agg_print(lb, frame, VKA_ENV("DM_VK_AB_ROWS", 12)); agg_reset(now, frame);
+}
+static void ab_report(int upto) {   // the medians over the counted phases of rounds 0..upto
+    for (int v = 0; v < AB.nv; v++) {
+        double f[AB_NR], g[AB_NR]; int n = 0;
+        for (int r = 0; r <= upto; r++) if (AB.res[v][r][2]) { f[n] = AB.res[v][r][0]; g[n] = AB.res[v][r][1]; n++; }
+        double fm = ab_pct(f, n, 50), gm = ab_pct(g, n, 50);
+        VLOG("ab %s: %s: %.1f fps, GPU busy p50 %.1f ms (medians of %d counted phases)", upto + 1 == AB.rounds ? "result" : "round", AB.name[v], fm, gm, n);
+    }
+}
+static void ab_tick(uint64_t frame) {
+    if (AB.state == 0) ab_parse();
+    if (AB.state <= 0 || AB.state == 3) return;
+    uint64_t now = now_ns();
+    if (AB.state == 1) {
+        if (now - AB.t_start < (uint64_t)VKA_ENV("DM_VK_AB_START", 90) * 1000000000ull) return;
+        AB.state = 2; AB.cur = 0; AB.round = 0; ab_set(0); AB.t_phase = now; AB.counting = 0; AB.ng = 0; AB.f_seen = frame;
+        VLOG("ab: phase round 1 %s begins at frame %llu", AB.name[0], (unsigned long long)frame);
+        return;
+    }
+    // the frames' GPU busy time, a few frames late (as the pace line takes it); a frame's value is -1 until all of it is in
+    if (AB.counting) for (; AB.f_seen + 8 < frame; AB.f_seen++) { double g = mtl_gpu_ms(AB.f_seen); if (g >= 0 && AB.ng < AB_NG) AB.gpu[AB.ng++] = g; }
+    else AB.f_seen = frame;
+    uint64_t warm = (uint64_t)VKA_ENV("DM_VK_AB_WARM", 4) * 1000000000ull, len = (uint64_t)VKA_ENV("DM_VK_AB_S", 20) * 1000000000ull;
+    if (!AB.counting && now - AB.t_phase >= warm) { AB.counting = 1; AB.t_count0 = now; AB.f_count0 = frame; AB.d_count0 = ab_draws(); AB.f_seen = frame; AB.ng = 0; agg_reset(now, frame); }
+    if (now - AB.t_phase < len) return;
+    ab_phase_end(now, frame);
+    if (++AB.cur == AB.nv) { AB.cur = 0; ab_report(AB.round); if (++AB.round == AB.rounds) { AB.state = 3; ab_set(-1); VLOG("ab: done at frame %llu; the run's own switches again", (unsigned long long)frame); return; } }
+    ab_set(AB.cur); AB.t_phase = now; AB.counting = 0; AB.ng = 0;
+    VLOG("ab: phase round %d %s begins at frame %llu", AB.round + 1, AB.name[AB.cur], (unsigned long long)frame);
+}
+static int ab_running(void) { return AB.state == 2; }
+// The summary's window (DM_VK_GPUPROF_SUM seconds) and the A/B phases: every submission start
+static void sum_tick(uint64_t frame) {
+    static uint64_t last_f = ~0ull; if (frame == last_f) return; last_f = frame;
+    ab_tick(frame);
+    if (ab_running()) return;   // (each phase has its own block)
+    uint64_t now = now_ns(); int win = VKA_ENV("DM_VK_GPUPROF_SUM", 30);
+    if (!g_agg_t0) { agg_reset(now, frame); return; }
+    if (win <= 0 || now - g_agg_t0 < (uint64_t)win * 1000000000ull) return;
+    char lb[32]; snprintf(lb, sizeof lb, "%ds", win);
+    agg_print(lb, frame, VKA_ENV("DM_VK_GPUPROF_SUM_ROWS", 24)); agg_reset(now, frame);
+}
+// PEANUTS end
 // mtl_sub_begin, after the command buffer begins: arms the profile at a new frame, reports a finished one
 void vka_gp_sub_begin(VkCommandBuffer cb, uint64_t frame) {
     if (g_sub_frame_set) frame = g_sub_frame;
+    sum_tick(frame);   // PEANUTS: the summary and the A/B phases
     if (g_state == 2 && vka_done() >= g_fence) { report(); g_state = 0; }
     if (g_state == 1 && frame != g_frame) { g_state = 2; vka_gp_active = 0; g_cb = VK_NULL_HANDLE; }
     if (g_state == 2 && vka_done() >= g_fence) { report(); g_state = 0; }
     if (g_state == 0) {
-        int every = VKA_ENV("DM_VK_GPUPROF", 0);
+        int every = VKA_ENV("DM_VK_GPUPROF", 0); g_quiet = every <= 0;   // PEANUTS: unset, one frame in DM_VK_GPUPROF_AUTO for the summary (above)
+        if (g_quiet) every = ab_running() ? VKA_ENV("DM_VK_GPUPROF_AUTO_AB", 20) : VKA_ENV("DM_VK_GPUPROF_AUTO", 120);
         if (every <= 0 || frame == g_frame || (g_last_frame && frame < g_last_frame + (uint64_t)every) || !init()) return;
         g_state = 1; g_frame = g_last_frame = frame; g_n = 0; vka_gp_active = 1; g_pass_new = 0; memset(&g_w, 0, sizeof g_w);
         g_split = VKA_ENV("DM_VK_GPUPROF_SPLIT", 0); if (g_split < 0) g_split = 0;

@@ -113,6 +113,7 @@ enum {
     OP_WAIT_EVENT, OP_WAIT_SYNC,   // GPU waits: the queue goes on past them once the event or sync is reached (vk_android/vka_qsched.h; the Metal replay passes them at once)
     OP_DLSS,   // NVN2's DLSS evaluation (p_dlss; hle_nvn.c "NVN2's DLSS")
     OP_PATCH_SIZE,   // PEANUTS(upstream-candidate): nvnCommandBufferSetPatchSize (p_patch_size), the control points of a tessellated draw's patches
+    OP_DISCARD,      // PEANUTS: nvnCommandBufferDiscardColor / DiscardDepthStencil (p_discard): the bound targets' contents are undefined from here (Android only: the Metal replay never sees it)
     OP_COUNT_
 };
 // Payload (immediately follows op_hdr)
@@ -128,6 +129,7 @@ typedef struct { int32_t x, y, w, h; } p_scissor;
 typedef struct { float n, f; } p_depth_range;
 typedef struct { uint32_t on, index; } p_prim_restart;
 typedef struct { int32_t size; } p_patch_size;   // PEANUTS(upstream-candidate): OP_PATCH_SIZE
+typedef struct { uint32_t mask; } p_discard;   // PEANUTS: OP_DISCARD: bit i colour target i, bit 8 the depth / stencil target
 typedef struct { int32_t on; } p_depth_clamp;   // SetDepthClamp: depth outside [near, far] is clamped instead of clipped (Metal's depth clip mode)
 typedef struct { int32_t first, n; uint8_t sw[16][4]; } p_vp_swizzle;   // SetViewportSwizzles: per viewport the source of clip x, y, z, w (NVNviewportSwizzle) XOR the identity (0, 2, 4, 6), so 0 = unchanged
 typedef struct { const prog_t *prog; int32_t stages; } p_bind_program;

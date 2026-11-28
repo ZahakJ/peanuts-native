@@ -161,12 +161,15 @@ static void ds_forget(void);   // PEANUTS(upstream-candidate) (below)
 static void drv_memo_reset(void);
 static void rp_miss_reset(void);   // g_miss_n, below: a submission's draws start the render-area miss count again
 static void tbc_reset(void);   // PEANUTS: (below)
+// PEANUTS: NVN discards (vka_rp_discard, below). g_disc: discards inside an open pass over their targets, with none open, not taken (DM_VK_DISCARD=0), attachments loaded DONT_CARE
+static uint64_t g_disc[4]; static int dead_take(const tex_t *t, const view_t *v, int has_v); static void dpass_end(int swrite); static inline void dpass_drop(void);
 void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_cb = cb; g_slot = slot % NSLOT; vka_dyn_invalidate();
     rp_miss_reset();
     { void vka_mem_rec_thread(void); vka_mem_rec_thread(); }   // the address lookups' cache outside TLS for the recording thread (vka_mem.c)
     drv_memo_reset();   // the last submission's scratch spans go with its fence
     tbc_reset();   // PEANUTS: so do the copies of read-only texel buffers (tbuf_view)
+    vka_rp_discard_forget(); dpass_drop();   // PEANUTS: a discard stands within its submission only (vka_rp_discard)
     g_prof_all = VKA_ENV("DM_VK_PROF", 0) != 0; g_prof = g_prof_all; g_prof_every = VKA_ENV("DM_VK_PACE_LOG", 5000) > 0 ? VKA_ENV("DM_VK_PACE_PROF", 16) : 0; g_dyn_filter = VKA_ENV("DM_VK_DYN_FILTER", !V.qcom_old); g_pass_keep = VKA_ENV("DM_VK_PASS_KEEP", 1); g_vb_filter = VKA_ENV("DM_VK_VB_FILTER", 1); g_inst_on = VKA_ENV("DM_VK_INSTANCE", 0);   // live: from this submission; PEANUTS(upstream-candidate): !V.qcom_old
     g_vin_skip = VKA_ENV("DM_VK_VIN_SKIP", 1);
     g_vattr_clear = VKA_ENV("DM_VK_VATTR_CLEAR", 1);
@@ -344,7 +347,7 @@ int vka_classic_rp(void) {   // decided once, after the device is made (V.imagel
         else if (want) VRED("classic render passes (DM_VK_CLASSIC_RP) need imagelessFramebuffer, which this device lacks: dynamic rendering"); }
     return on > 0;
 }
-typedef struct { VkFormat cf[8]; uint32_t n; VkFormat ds; uint32_t d, s, samples, clear; } rpkey;   // clear: bit i colour i, bit 8 depth, bit 9 stencil
+typedef struct { VkFormat cf[8]; uint32_t n; VkFormat ds; uint32_t d, s, samples, clear, dc; } rpkey;   // clear: bit i colour i, bit 8 depth, bit 9 stencil; PEANUTS: dc the same bits for loads DONT_CARE (vka_rp_discard)
 // Every shape's render pass is kept for the run (the pipelines made against it hold no reference, but each pass begun with it does until its fence): the list grows, so a
 // shape past any cap never makes a new VkRenderPass per pass (the 256-entry array this was did, and leaked one at each)
 typedef struct { rpkey k; VkRenderPass rp; } rpent;
@@ -356,13 +359,13 @@ static VkRenderPass rp_obtain(const rpkey *k) {
     VkSampleCountFlagBits sc = (VkSampleCountFlagBits)(k->samples ? k->samples : 1);
     for (uint32_t i = 0; i < k->n; i++) {
         if (k->cf[i] == VK_FORMAT_UNDEFINED) { cr[i] = (VkAttachmentReference){VK_ATTACHMENT_UNUSED, VK_IMAGE_LAYOUT_GENERAL}; continue; }
-        at[na] = (VkAttachmentDescription){0, k->cf[i], sc, k->clear >> i & 1 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE,
+        at[na] = (VkAttachmentDescription){0, k->cf[i], sc, k->clear >> i & 1 ? VK_ATTACHMENT_LOAD_OP_CLEAR : k->dc >> i & 1 ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE,
                                            VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
         cr[i] = (VkAttachmentReference){na++, VK_IMAGE_LAYOUT_GENERAL};
     }
     if (k->ds) {
-        at[na] = (VkAttachmentDescription){0, k->ds, sc, k->d && (k->clear >> 8 & 1) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE,
-                                           k->s && (k->clear >> 9 & 1) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
+        at[na] = (VkAttachmentDescription){0, k->ds, sc, k->d && (k->clear >> 8 & 1) ? VK_ATTACHMENT_LOAD_OP_CLEAR : k->d && (k->dc >> 8 & 1) ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE,
+                                           k->s && (k->clear >> 9 & 1) ? VK_ATTACHMENT_LOAD_OP_CLEAR : k->s && (k->dc >> 9 & 1) ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
         dr = (VkAttachmentReference){na++, VK_IMAGE_LAYOUT_GENERAL};
     }
     VkSubpassDescription sd = {0, VK_PIPELINE_BIND_POINT_GRAPHICS, 0, NULL, k->n, cr, NULL, k->ds ? &dr : NULL, 0, NULL};
@@ -463,6 +466,7 @@ void vka_rp_end(void) {
     if (PC.n) pc_flush();
     if (!R.on) return;
     if (g_zlog_pass && zlog_room()) VLOG("zlog pass %llu end", (unsigned long long)vka_n_rp);
+    dpass_end(R.swrite);   // PEANUTS: the pass's discards stand from here (vka_rp_discard)
     g_zlog_pass = 0;
     vka_oq_pass_end();   // an occlusion query active in the pass ends inside it
     if (R.classic) vk.vkCmdEndRenderPass(g_cb); else vk.vkCmdEndRendering(g_cb);
@@ -700,6 +704,13 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
         else vka_clear_outside(c);
     }
     if (sp) sp = &sa;
+    if (has_rt) {   // PEANUTS: discarded attachments (vka_rp_discard): nothing to load. A pending clear's CLEAR stays
+        for (int i = 0; i < n; i++) if (ca[i].imageView && rt->color[i] && dead_take(rt->color[i], &rt->cview[i], rt->has_cview[i]) && ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) { ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; g_disc[3]++; }
+        if ((dp || sp) && rt->depth && dead_take(rt->depth, &rt->dview, rt->has_dview)) {
+            if (dp && da.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) { da.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; g_disc[3]++; }
+            if (sp && sa.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) sa.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        }
+    }
     if ((dp || sp) && VKA_ENV("DM_VK_LRZ_TOUCH", 0)) vka_lrz_touch(g_cb, s_im[8], dp && da.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD);   // PEANUTS: Adreno LRZ (vka_tex.c)
     #undef INAREA
     #undef WHOLE
@@ -708,9 +719,17 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = R.area, .layerCount = layers, .colorAttachmentCount = (uint32_t)n, .pColorAttachments = ca,
                           .pDepthAttachment = dp, .pStencilAttachment = sp};
     if (vka_gp_active) {   // DM_VK_GPUPROF: what the pass is, for the step it ends
-        char b[96]; size_t bn = (size_t)snprintf(b, sizeof b, "%ux%ux%u", w, h, layers);
-        for (int i = 0; i < n && bn < sizeof b; i++) if (ca[i].imageView) bn += (size_t)snprintf(b + bn, sizeof b - bn, " c%d:%d%s", i, R.cf[i], ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "C" : "");
-        if (dp || sp) snprintf(b + bn, bn < sizeof b ? sizeof b - bn : 0, " d:%d%s", R.df ? R.df : R.sf, (dp ? dp : sp)->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "C" : "");
+        // PEANUTS: each attachment's VkFormat, load (C clear, L load, D don't care) and store (S, - don't care); the stencil's after the depth's; x<n> samples; the area when narrowed
+        #define LDC(op) ((op) == VK_ATTACHMENT_LOAD_OP_CLEAR ? 'C' : (op) == VK_ATTACHMENT_LOAD_OP_LOAD ? 'L' : 'D')
+        #define STC(op) ((op) == VK_ATTACHMENT_STORE_OP_STORE ? 'S' : '-')
+        char b[160]; size_t bn = (size_t)snprintf(b, sizeof b, "%ux%ux%u", w, h, layers);
+        for (int i = 0; i < n && bn < sizeof b; i++) if (ca[i].imageView) bn += (size_t)snprintf(b + bn, sizeof b - bn, " c%d:%d/%c%c", i, R.cf[i], LDC(ca[i].loadOp), STC(ca[i].storeOp));
+        if (dp && bn < sizeof b) bn += (size_t)snprintf(b + bn, sizeof b - bn, " d:%d/%c%c", R.df, LDC(da.loadOp), STC(da.storeOp));
+        if (sp && bn < sizeof b) bn += (size_t)snprintf(b + bn, sizeof b - bn, "%ss:%c%c", dp ? "/" : " d:", LDC(sa.loadOp), STC(sa.storeOp));
+        if (R.samples > 1 && bn < sizeof b) bn += (size_t)snprintf(b + bn, sizeof b - bn, " x%u", R.samples);
+        if (R.area_cut && bn < sizeof b) bn += (size_t)snprintf(b + bn, sizeof b - bn, " area %ux%u", aw, ah);
+        #undef LDC
+        #undef STC
         vka_gp_pass(b);
     }
     R.classic = 0;
@@ -720,12 +739,13 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
         k.n = (uint32_t)n; k.samples = R.samples;
         for (int i = 0; i < n; i++) {
             if (!ca[i].imageView) { k.cf[i] = VK_FORMAT_UNDEFINED; continue; }
-            k.cf[i] = R.cf[i]; if (ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) k.clear |= 1u << i;
+            k.cf[i] = R.cf[i]; if (ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) k.clear |= 1u << i; if (ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE) k.dc |= 1u << i;   // PEANUTS: (vka_rp_discard)
             fk.a[na] = fb_att(s_im[i], s_lv[i], s_nl[i], R.cf[i]); views[na] = ca[i].imageView; cv[na++] = ca[i].clearValue;
         }
         if (dp || sp) {
             k.ds = R.df ? R.df : R.sf; k.d = dp != NULL; k.s = sp != NULL;
             if (dp && dp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) k.clear |= 1u << 8; if (sp && sp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) k.clear |= 1u << 9;
+            if (dp && dp->loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE) k.dc |= 1u << 8; if (sp && sp->loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE) k.dc |= 1u << 9;   // PEANUTS: (vka_rp_discard)
             fk.a[na] = fb_att(s_im[8], s_lv[8], s_nl[8], k.ds); views[na] = da.imageView;
             cv[na].depthStencil.depth = da.clearValue.depthStencil.depth; cv[na++].depthStencil.stencil = sa.clearValue.depthStencil.stencil;
         }
@@ -769,6 +789,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
       g_zlog_pass = zl && dp && w >= (uint32_t)zmin && h >= (uint32_t)zmin;
       if (g_zlog_pass && zlog_room()) VLOG("zlog pass %llu begin %ux%ux%u depth serial %llu VkFormat %d %s, %d late clears, %d colour targets, stencil %d, %s", (unsigned long long)vka_n_rp, w, h, layers,
                                            (unsigned long long)rt->depth->serial, R.df, dp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "CLEAR" : "LOAD", nlate, n, sp != NULL, R.classic ? "render pass" : "dynamic rendering"); }
+    for (int k = 0; k < nlate; k++) vka_gp_count('k');   // PEANUTS: DM_VK_GPUPROF
     for (int k = 0; k < nlate; k++) { VkClearAttachment c = {late[k]->asp, late[k]->ci >= 0 ? (uint32_t)late[k]->ci : 0, late[k]->in}; VkClearRect cr = {late[k]->rc, 0, layers}; vk.vkCmdClearAttachments(g_cb, 1, &c, 1, &cr); }
     PC.n = 0;
     return 1;
@@ -799,6 +820,55 @@ void vka_rp_bar_stats(char *b, size_t n, double frames) {
              (g_bar_in - i0) / frames, (g_bar_kept - k0) / frames, (g_bar_late - l0) / frames);
     i0 = g_bar_in; k0 = g_bar_kept; l0 = g_bar_late;
 }
+// PEANUTS begin: NVN's DiscardColor / DiscardDepthStencil (OP_DISCARD): from the call on, the bound target's contents are undefined. On a tiler a pass that loads such an
+// attachment reads it from memory into tile memory for nothing, so the discarded textures (texture, serial and view) are kept in a dead set and the next pass that has one
+// as an attachment loads it DONT_CARE (a pending clear keeps its CLEAR) and takes it out of the set. A discard with no pass open over its target joins the set at once
+// (the pattern "set the targets, discard, draw over them"); one inside an open pass over its target waits for the pass's end ("draw, discard, set other targets"; the
+// pass's own stores were fixed at its begin) and is dropped by any draw or clear the pass records after it. The set is emptied by work that may write a texture outside a
+// pass (copies into textures, texture clears, dispatches, DLSS, GPU waits: vka_exec.c), by a pass whose shaders write memory, and at the submission's end.
+// DM_VK_DISCARD=0 (live): every load stays LOAD, as before
+enum { NDEAD = 16 };
+typedef struct { const tex_t *t; uint64_t serial; view_t v; uint8_t has_v; } dead_t;
+static dead_t g_dead[NDEAD], g_dpass[NDEAD]; static int g_ndead, g_ndpass;
+static void dead_add(dead_t *set, int *n, const tex_t *t, const view_t *v, int has_v) {
+    if (!t) return;
+    for (int i = 0; i < *n; i++) if (set[i].t == t && set[i].serial == t->serial && !!set[i].has_v == !!has_v && (!has_v || view_same(&set[i].v, v))) return;
+    if (*n == NDEAD) return;
+    dead_t *d = &set[(*n)++]; d->t = t; d->serial = t->serial; d->has_v = (uint8_t)!!has_v; if (has_v) d->v = *v; else memset(&d->v, 0, sizeof d->v);
+}
+static int dead_take(const tex_t *t, const view_t *v, int has_v) {   // 1: t (through v) is in the dead set; taken out
+    for (int i = 0; i < g_ndead; i++) if (g_dead[i].t == t && g_dead[i].serial == t->serial && !!g_dead[i].has_v == !!has_v && (!has_v || view_same(&g_dead[i].v, v))) {
+        g_dead[i] = g_dead[--g_ndead]; return 1; }
+    return 0;
+}
+void vka_rp_discard(const p_set_rt *rt, int has_rt, uint32_t mask) {
+    if (!has_rt || !rt || !mask) return;
+    int in = R.on && rt_same(rt, has_rt, &R.rt, R.has_rt);
+    if (!VKA_ENV("DM_VK_DISCARD", 1)) { g_disc[2]++; return; }
+    g_disc[in ? 0 : 1]++;
+    dead_t *set = in ? g_dpass : g_dead; int *n = in ? &g_ndpass : &g_ndead;
+    for (int i = 0; i < rt->n && i < 8; i++) if (mask >> i & 1) dead_add(set, n, rt->color[i], &rt->cview[i], rt->has_cview[i]);
+    if (mask >> 8 & 1) dead_add(set, n, rt->depth, &rt->dview, rt->has_dview);
+}
+void vka_rp_discard_forget(void) { g_ndead = 0; }
+static inline void dpass_drop(void) { g_ndpass = 0; }   // a draw or clear recorded into the open pass after its discards
+static void dpass_end(int swrite) {   // the pass ends: its discards stand from here; a pass that wrote memory through its shaders may have written any texture
+    if (swrite) g_ndead = 0;
+    for (int i = 0; i < g_ndpass; i++) dead_add(g_dead, &g_ndead, g_dpass[i].t, &g_dpass[i].v, g_dpass[i].has_v);
+    g_ndpass = 0;
+}
+__attribute__((weak)) extern _Atomic uint64_t nvn_discard_n[3];   // hle_nvn.c
+void vka_rp_disc_stats(char *b, size_t n, double frames) {
+    static uint64_t d0[4], c0[3];
+    uint64_t c[3] = {0}; if (&nvn_discard_n) for (int i = 0; i < 3; i++) c[i] = atomic_load_explicit(&nvn_discard_n[i], memory_order_relaxed);
+    if (n) b[0] = 0;
+    if (frames > 0 && (c[0] != c0[0] || c[1] != c0[1] || c[2] != c0[2] || g_disc[0] != d0[0] || g_disc[1] != d0[1]))
+        snprintf(b, n, "discards per frame: the game's DiscardColor %.1f, DiscardDepthStencil %.1f, SetTiledCacheAction %.1f; replayed: %.1f inside an open pass, %.1f with none open, "
+                 "%.1f not taken (DM_VK_DISCARD=0); %.1f attachments loaded DONT_CARE for them", (c[0] - c0[0]) / frames, (c[1] - c0[1]) / frames, (c[2] - c0[2]) / frames,
+                 (g_disc[0] - d0[0]) / frames, (g_disc[1] - d0[1]) / frames, (g_disc[2] - d0[2]) / frames, (g_disc[3] - d0[3]) / frames);
+    memcpy(d0, g_disc, sizeof d0); memcpy(c0, c, sizeof c0);
+}
+// PEANUTS end
 int vka_rp_is_open(void) { return R.on; }
 int vka_rp_open_for(const p_set_rt *rt, int has_rt) { return R.on && rt_same(rt, has_rt, &R.rt, R.has_rt); }
 // The open pass has a depth or stencil attachment; *w, *h: its render area (vka_exec.c chunk_check: a pass ended to split a submission is begun again with LOAD)
@@ -830,6 +900,8 @@ int vka_rp_clear(const p_set_rt *rt, int has_rt, const vka_dstate *d, const vka_
     VkClearAttachment ca = {c->asp, ci >= 0 ? (uint32_t)ci : 0, c->in}; VkClearRect cr = {rc, 0, nl};
     vka_oq_pass_end();   // a clear adds no samples on NVN: outside any occlusion query (the next draw begins another)
     vk.vkCmdClearAttachments(g_cb, 1, &ca, 1, &cr);
+    vka_gp_count('k');   // PEANUTS: DM_VK_GPUPROF
+    dpass_drop();   // PEANUTS: (vka_rp_discard)
     if (c->asp & VK_IMAGE_ASPECT_DEPTH_BIT) { g_zs.ncl++; if (g_zlog_pass && zlog_room()) VLOG("zlog depth clear inside pass %llu: %.6f at %d,%d %ux%u", (unsigned long long)vka_n_rp, c->in.depthStencil.depth, rc.offset.x, rc.offset.y, rc.extent.width, rc.extent.height); }
     return 1;
 }
@@ -2842,6 +2914,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             if (!V.tess) SKIP("tessellation patches on a device without tessellationShader: the draw is skipped");
             if (!sh[3] || !sh[4]) SKIP("tessellation patches with %s bound: the draw is skipped (Vulkan needs both stages)", sh[3] ? "no tess evaluation shader" : sh[4] ? "a tess evaluation shader and no tess control shader" : "no tessellation shaders");
             if (d->patch < 1 || d->patch > 32) SKIP("tessellation patches of %d control points: the draw is skipped", d->patch);
+            vka_gp_count('t');   // PEANUTS: DM_VK_GPUPROF
             { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VLOG("tessellated draw: tess control %016llx, tess evaluation %016llx, pixel %016llx, %d control points", (unsigned long long)sh[3]->key, (unsigned long long)sh[4]->key, sh[1] ? (unsigned long long)sh[1]->key : 0ull, d->patch); }
         }
         // PEANUTS(upstream-candidate) end
@@ -3140,6 +3213,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     if (V.fb_loop) {
         uint32_t fm = (fbl_seen & VK_IMAGE_ASPECT_COLOR_BIT) | ((fbl_seen & VK_IMAGE_ASPECT_DEPTH_BIT) && DY.dw ? VK_IMAGE_ASPECT_DEPTH_BIT : 0);
         if (fm) {
+            vka_gp_count('f');   // PEANUTS: DM_VK_GPUPROF: the pass goes to system memory on a tiler
             static uint64_t seen[16]; static int ns; uint64_t key = sh[1] ? sh[1]->key : 0; int k = 0;
             while (k < ns && seen[k] != key) k++;
             if (k == ns && ns < 16) { seen[ns++] = key; VLOG("feedback loop: fragment %016llx samples its pass's own %s attachment (%u x %u): the pass is announced as a feedback loop (%d shaders so far; a tiling driver renders it in system memory)",
@@ -3214,6 +3288,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                  (unsigned long long)(sh[1] ? sh[1]->key : 0), DY.vp.x, DY.vp.y, DY.vp.width, DY.vp.height, DY.vp.minDepth, DY.vp.maxDepth, DY.sc.offset.x, DY.sc.offset.y, DY.sc.extent.width, DY.sc.extent.height);
     }
     g_zpart_d++;
+    dpass_drop();   // PEANUTS: a draw after a discard in this pass: the target holds what it draws (vka_rp_discard)
     vka_oq_draw();   // counting samples passed: the pass's first draw (or the first after a report, a reset or a clear) begins an occlusion query
 
     PT(7);
@@ -3437,9 +3512,11 @@ static int ndsr_fsr(int tin, int tout, vka_img *a, vka_img *b, VkFormat fb, int 
     float easu[16] = {sx, sy, 0.5f * sx - 0.5f, 0.5f * sy - 0.5f, rw, rh, rw, -rh, -rw, 2 * rh, rw, 2 * rh, 0, 4 * rh, 0, 0};   // AMD's FsrEasuCon for the whole image
     uint32_t pc[18] = {0}; for (int i = 0; i < 16; i++) pc[i] = nf_bits(easu[i]); pc[16] = b->w; pc[17] = b->h;
     vka_barrier(g_cb);
+    vka_gp_tag(kernel == 1 ? "upscaler NDSR stretch" : kernel == 2 ? "upscaler NDSR nearest" : rcas ? "upscaler NDSR FSR 1 EASU" : "upscaler NDSR FSR 1 EASU (no RCAS)");   // PEANUTS: DM_VK_GPUPROF
     nf_pass(p1, va, la, rcas ? g_nf.mv : vb, rcas ? VK_IMAGE_LAYOUT_GENERAL : lb, pc, b->w, b->h);
     if (rcas) {
         vka_barrier(g_cb);
+        vka_gp_tag("upscaler NDSR FSR 1 RCAS");   // PEANUTS: DM_VK_GPUPROF
         memset(pc, 0, 64); pc[0] = nf_bits(exp2f(-sharp));   // FsrRcasCon's con0.x (the packed half at word 1 is for the 16-bit path)
         nf_pass(p2, g_nf.mv, VK_IMAGE_LAYOUT_GENERAL, vb, lb, pc, b->w, b->h);
     }
@@ -3507,6 +3584,7 @@ static int ndsr_sgsr(int tin, int tout, vka_img *a, vka_img *b, VkFormat fb, int
     float vp[4] = {1.0f / a->w, 1.0f / a->h, (float)a->w, (float)a->h};   // SGSR's ViewportInfo
     uint32_t pc[18] = {0}; for (int i = 0; i < 4; i++) pc[i] = nf_bits(vp[i]); pc[4] = b->w; pc[5] = b->h;
     vka_barrier(g_cb);
+    vka_gp_tag("upscaler NDSR SGSR 1");   // PEANUTS: DM_VK_GPUPROF
     nf_pass(*pp, va, la, vb, lb, pc, b->w, b->h);
     vka_barrier(g_cb);
     static uint32_t lw, lh, lo, lk; if (a->w != lw || a->h != lh || b->w != lo || (uint32_t)(sq << 1 | packed) != lk) {   // logged again at every size or mode change

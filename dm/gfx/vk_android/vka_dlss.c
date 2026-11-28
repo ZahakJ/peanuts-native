@@ -106,6 +106,9 @@ static int wimg_get(VkCommandBuffer cb, wimg *w, uint32_t width, uint32_t height
 }
 // One compute pass: inputs in[0..3] (sampled, GENERAL; missing ones repeat in[0]) with samplers sm, outputs out[0..1] (storage; a missing second repeats the first)
 static void dpass(VkCommandBuffer cb, int pipe, const VkImageView in[4], const VkSampler sm[4], VkImageView o0, VkImageView o1, const void *pc, uint32_t w, uint32_t h) {
+    static const char *const tag[NPIPE] = {"upscaler DLSS stand-in prepare", "upscaler DLSS stand-in FSR 1 EASU", "upscaler DLSS stand-in RCAS", "upscaler DLSS stand-in GSR2 convert",
+                                           "upscaler DLSS stand-in GSR2 activate", "upscaler DLSS stand-in GSR2 upscale", "upscaler DLSS stand-in copy"};
+    vka_gp_tag(tag[pipe]);   // PEANUTS: DM_VK_GPUPROF: each pass a row of the summary
     VkDescriptorImageInfo ii[6]; VkWriteDescriptorSet wr[6];
     for (int i = 0; i < 6; i++) {
         ii[i] = i < 4 ? (VkDescriptorImageInfo){sm[i] ? sm[i] : D.ns, in[i] ? in[i] : in[0], VK_IMAGE_LAYOUT_GENERAL} : (VkDescriptorImageInfo){VK_NULL_HANDLE, i == 4 || !o1 ? o0 : o1, VK_IMAGE_LAYOUT_GENERAL};

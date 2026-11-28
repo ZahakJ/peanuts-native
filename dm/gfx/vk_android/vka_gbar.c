@@ -38,7 +38,14 @@ static inline void pre(VkCommandBuffer cb, int kind) {
     int ind, b = vkgb_cmd(&G, kind, &ind, &GS);
     if (b) rec(cb, b, ind);
 }
-#define W(f, kind, params, ...) static void VKAPI_CALL g_##f params { pre(cb, kind); N.f(cb, __VA_ARGS__); }
+#define W(f, kind, params, ...) static void VKAPI_CALL g_##f params { pre(cb, kind); gpx_##f(cb); N.f(cb, __VA_ARGS__); }
+// PEANUTS: DM_VK_GPUPROF's transfers by command (vka_gprof.c)
+#define GPX(f, k) static inline void gpx_##f(VkCommandBuffer cb) { if (vka_gp_active) vka_gp_xfer(cb, k); }
+#define GPX0(f) static inline void gpx_##f(VkCommandBuffer cb) { (void)cb; }
+GPX(vkCmdCopyBuffer, VKA_GPX_COPY_BUF) GPX(vkCmdUpdateBuffer, VKA_GPX_UPDATE_BUF) GPX(vkCmdFillBuffer, VKA_GPX_FILL_BUF) GPX(vkCmdCopyBufferToImage, VKA_GPX_BUF2IMG)
+GPX(vkCmdCopyImageToBuffer, VKA_GPX_IMG2BUF) GPX(vkCmdCopyImage, VKA_GPX_COPY_IMG) GPX(vkCmdBlitImage, VKA_GPX_BLIT) GPX(vkCmdResolveImage, VKA_GPX_RESOLVE)
+GPX(vkCmdClearColorImage, VKA_GPX_CLEAR_COLOR) GPX(vkCmdClearDepthStencilImage, VKA_GPX_CLEAR_DS) GPX0(vkCmdBeginRendering) GPX0(vkCmdBeginRenderPass) GPX0(vkCmdDispatch)
+GPX0(vkCmdDispatchIndirect) GPX0(vkCmdDispatchBase)
 W(vkCmdCopyBuffer, VKGB_C_WORK, (VkCommandBuffer cb, VkBuffer s, VkBuffer d, uint32_t n, const VkBufferCopy *r), s, d, n, r)
 W(vkCmdUpdateBuffer, VKGB_C_WORK, (VkCommandBuffer cb, VkBuffer d, VkDeviceSize o, VkDeviceSize n, const void *p), d, o, n, p)
 W(vkCmdFillBuffer, VKGB_C_WORK, (VkCommandBuffer cb, VkBuffer d, VkDeviceSize o, VkDeviceSize n, uint32_t v), d, o, n, v)

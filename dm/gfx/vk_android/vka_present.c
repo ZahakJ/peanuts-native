@@ -845,6 +845,41 @@ static VkFormat present_fmt(const pq_item *it, const vka_img *im) {
                                       (unsigned long long)it->t.serial, it->t.d.format, wf.vk, im->f.vk);
     return w;
 }
+// PEANUTS begin: the present's own GPU time (DM_VK_PRESENT_TS, live; default 60, 0 = off): one present in n has a timestamp at its command buffer's start and end
+// (frame slot k's pair of queries, read without waiting at the slot's next use, after its fence); every 30 s a "present GPU" line: the copy's GPU time by how it was
+// made (FSR, the CRT look, the rotated copy, the blit), the scaling the game's frame takes on its way to the screen. The scene's own upscalers (NDSR, DLSS stand-ins) are
+// steps of the frame: DM_VK_GPUPROF's summary has them
+static struct { VkQueryPool qp; int ok; PFN_vkCmdWriteTimestamp wr; PFN_vkCmdResetQueryPool rs; PFN_vkGetQueryPoolResults get; int armed[NFRAME]; int kind[NFRAME]; double ms[4]; uint64_t n[4], t0; } g_pts;
+static const char *const g_pts_kind[4] = {"FSR", "CRT", "rotated copy", "blit"};
+static void pts_take(unsigned k) {   // frame slot k's fence is signalled
+    if (!g_pts.armed[k]) return;
+    g_pts.armed[k] = 0; uint64_t t[2];
+    if (g_pts.get(V.dev, g_pts.qp, 2 * k, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) || t[1] < t[0]) return;
+    int i = g_pts.kind[k]; g_pts.ms[i] += (t[1] - t[0]) * (double)V.props.limits.timestampPeriod / 1e6; g_pts.n[i]++;
+    uint64_t now = now_ns(); if (!g_pts.t0) g_pts.t0 = now;
+    if (now - g_pts.t0 >= 30000000000ull) {
+        char b[300]; size_t o = 0; b[0] = 0;
+        for (int j = 0; j < 4 && o < sizeof b; j++) if (g_pts.n[j]) o += (size_t)snprintf(b + o, sizeof b - o, " %s %.3f ms (%llu);", g_pts_kind[j], g_pts.ms[j] / g_pts.n[j], (unsigned long long)g_pts.n[j]);
+        VLOG("present GPU: the copy to the screen a present, by how it was made (one present in DM_VK_PRESENT_TS):%s", b);
+        memset(g_pts.ms, 0, sizeof g_pts.ms); memset(g_pts.n, 0, sizeof g_pts.n); g_pts.t0 = now;
+    }
+}
+static int pts_begin(VkCommandBuffer cb, unsigned k) {   // 1: this present is timed
+    static uint64_t cnt; int every = VKA_ENV("DM_VK_PRESENT_TS", 60);
+    if (every <= 0 || (cnt++ % (uint64_t)every)) return 0;
+    if (!g_pts.ok) {
+        VkQueryPoolCreateInfo ci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2 * NFRAME};
+        PFN_vkCreateQueryPool cr = (PFN_vkCreateQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCreateQueryPool");
+        g_pts.wr = (PFN_vkCmdWriteTimestamp)vk.vkGetDeviceProcAddr(V.dev, "vkCmdWriteTimestamp"); g_pts.rs = (PFN_vkCmdResetQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCmdResetQueryPool");
+        g_pts.get = (PFN_vkGetQueryPoolResults)vk.vkGetDeviceProcAddr(V.dev, "vkGetQueryPoolResults");
+        g_pts.ok = cr && g_pts.wr && g_pts.rs && g_pts.get && V.props.limits.timestampPeriod > 0 && !cr(V.dev, &ci, NULL, &g_pts.qp) ? 1 : -1;
+    }
+    if (g_pts.ok < 0) return 0;
+    g_pts.rs(cb, g_pts.qp, 2 * k, 2);
+    g_pts.wr(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_pts.qp, 2 * k);
+    return 1;
+}
+// PEANUTS end
 static int present_one(const pq_item *it) {
     if (!g_surf || vka_hung()) return 0;
     { static int rw = -1; int w = rot_wanted(); if (rw >= 0 && w != rw) { VLOG("DM_VK_PRETRANSFORM=%d: new swapchain", w); g_recreate = 1; } rw = w; }
@@ -867,6 +902,7 @@ static int present_one(const pq_item *it) {
     int rb = atomic_load_explicit(&vka_rb_on, memory_order_relaxed);
     if (rb) vka_rb_poll(g_fr[k].fence, rb_fw);
     if (g_fr[k].held) { vka_tex_drop(g_fr[k].held); g_fr[k].held = NULL; }
+    pts_take(k);   // PEANUTS: DM_VK_PRESENT_TS (above)
     if (g_fsr.mid[k] && !fsr_wanted()) fsr_free(k);   // FSR switched off live: frame k's fence is signalled, so its intermediate image is no longer read
     // DM_VK_PRESENT_ACQ_CPU=1 (live; default 0): the swapchain image's acquire is waited for here, on the present thread, through a fence, and the copy goes to the queue
     // with no wait for it. With the semaphore (0) the copy waits on the GPU for the image's release by the compositor, and a driver that runs one queue's batches in order
@@ -898,6 +934,7 @@ static int present_one(const pq_item *it) {
     VkCommandBuffer cb = g_fr[k].cb; vk.vkResetCommandBuffer(cb, 0);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vk.vkBeginCommandBuffer(cb, &bi);
+    int pts = pts_begin(cb, k);   // PEANUTS: DM_VK_PRESENT_TS (above)
     // PEANUTS: DM_RES_SCALE (vka_tex.c vka_resscale.inc): from here to the command buffer's end the window texture's size, scale and handle are read under vka_rs_mu,
     // which a change of its scale on the recording thread only tries to take (the present holds the texture across frames, so its holds cannot stand for "in use now")
     int rs_lock = vka_rs_on(); if (rs_lock) pthread_mutex_lock(&vka_rs_mu);
@@ -964,6 +1001,7 @@ static int present_one(const pq_item *it) {
     if (!it->src) vka_ctl_shot_record(cb, im, g_pfmt, cx, cy, cw, ch);   // the game's own frames only
     { const char *e = getenv("DM_VK_SWAP_SHOT"); if (e && atoi(e)) { void vka_ctl_swapshot_record(VkCommandBuffer, VkImage, VkFormat, uint32_t, uint32_t); vka_ctl_swapshot_record(cb, g_simg[idx], g_swap_fmt, g_ext.width, g_ext.height); } }   // ctl "swapshot" (after the window texture's screenshot, which clears a pending record)
     if (rb) vka_rb_record(cb);   // PEANUTS: texture readback: a companion's queued copies ride in this command buffer (above)
+    if (pts) { g_pts.wr(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_pts.qp, 2 * k + 1); g_pts.armed[k] = 1; g_pts.kind[k] = crt ? 1 : blit > 0 ? 3 : fsr ? 0 : 2; }   // PEANUTS: DM_VK_PRESENT_TS
     vk.vkEndCommandBuffer(cb);
     if (rs_lock) pthread_mutex_unlock(&vka_rs_mu);   // PEANUTS: (above)
     VkSemaphore ws[2] = {g_fr[k].acq, V.tl}; uint64_t wv[2] = {0, it->fence}; VkPipelineStageFlags st[2] = {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};   // the image's first barrier is ALL_COMMANDS
