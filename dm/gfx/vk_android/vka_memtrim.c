@@ -33,6 +33,8 @@
 void svc_guest_range(uint8_t **base, size_t *size);                                                   // hle_svc.c
 void svc_guest_regions(uint8_t **stack, size_t *stack_size, size_t *heap_open, uint64_t *alias_mapped); // hle_svc.c
 uint64_t vka_fileback_bytes(void);                                                                     // vka_mem.c
+uint64_t vka_fileback_flush(uintptr_t lo, uintptr_t hi);                                              // vka_mem.c
+void vka_tex_mem_ceiling(uint64_t bytes);                                                             // vka_tex.c
 
 static _Atomic int g_on;   // the pager runs (hints are taken only then)
 static pthread_mutex_t g_hmu = PTHREAD_MUTEX_INITIALIZER;
@@ -161,6 +163,7 @@ static uint64_t mt_hints(uint64_t *budget, size_t pg) {
     uint64_t moved = 0;
     for (uint32_t i = n; i-- > 0 && *budget;) {   // newest first: what the scene loads now
         vkmt_range r; if (!vkmt_inner(h[i].lo, h[i].hi, pg, &r)) continue;
+        vka_fileback_flush((uintptr_t)r.lo, (uintptr_t)r.hi);   // (RAM saver: the storage's dirty file pages to flash now, so a later pageout drops them)
         for (int k = mt_first_run(r.lo); k < g_nrun && g_run[k].lo < r.hi && *budget; k++) {
             uint64_t a = r.lo > g_run[k].lo ? r.lo : g_run[k].lo, e = r.hi < g_run[k].hi ? r.hi : g_run[k].hi;
             uint32_t before = 0; for (uint64_t c = a; c < e; c += VKMT_CHUNK) before += mt_resident(c, c + VKMT_CHUNK < e ? c + VKMT_CHUNK : e);
@@ -206,6 +209,7 @@ static void mt_walk(uint64_t g_lo, uint64_t *budget, uint32_t pass, size_t pg, i
         *budget = *budget > moved ? *budget - moved : 0;
     }
 }
+int vka_memtrim_sw2(void) { return (DM_GAME_PROGRAM_ID >> 56) == 0x04; }
 static int mt_default_on(void) {
     const char *e = getenv("DM_MEM_TRIM");
     if (e && *e) return atoi(e) > 0;
@@ -238,6 +242,7 @@ static void *mt_main(void *arg) {
     size_t pg = (size_t)getpagesize();
     uint64_t last_line = 0, last_rss = 0, last_urgent_line = 0, last_pager_line = 0, last_extras = 0, burst_until = 0; uint32_t pass = 0; int last_level = 0, maps_age = 0, reds = 0;
     uint64_t h_rss[MT_HIST] = {0}, h_alias[MT_HIST] = {0}; unsigned hn = 0;
+    uint64_t h_back[MT_HIST] = {0}, pause_until = 0, raise = 0, last_thrash = 0, last_raise_decay = 0, ceil_until = 0; int thrash_logs = 0;
     for (;;) {
         vkmt_sys s; mt_sys(&s);
         vkmt_cfg c = vkmt_cfg_default(s.mem_total);
@@ -253,7 +258,21 @@ static void *mt_main(void *arg) {
           if (hn && vkmt_burst(h_rss[o], s.rss, h_alias[o], alias, (uint64_t)VKA_ENV("DM_MEM_TRIM_BURST_MB", 192) << 20, 128 * VKMT_MIB)) burst_until = now + 10000000000ull;
           h_rss[hn % MT_HIST] = s.rss; h_alias[hn % MT_HIST] = alias; hn++; }
         int burst = now < burst_until;
+        // Thrash guard: pages coming back faster than DM_MEM_TRIM_BACK_MB a second over the last passes mean the target is under the game's working set: the target goes
+        // up 256 MiB (at most to 45 % of MemTotal) and the pager pauses 3 s; 10 s without, the raise goes down 64 MiB. A pager that keeps the game faulting stalls it, and the
+        // stall is what lmkd's critical pressure counts
+        { unsigned o = hn > MT_HIST ? (hn - 1) % MT_HIST : 0; uint64_t back_now = g_st.back, bo = hn > MT_HIST ? h_back[o] : 0; h_back[(hn - 1) % MT_HIST] = back_now;
+          double secs = (double)MT_HIST * VKA_ENV("DM_MEM_TRIM_MS", 250) / 1000.0, rate = hn > MT_HIST ? (back_now - bo) * (double)pg / VKMT_MIB / secs : 0;
+          if (rate >= VKA_ENV("DM_MEM_TRIM_BACK_MB", 24) && now >= pause_until) {
+              pause_until = now + 3000000000ull; uint64_t cap = s.mem_total / 100 * 45; raise += 256 * VKMT_MIB; if (c.rss_target + raise > cap) raise = cap > c.rss_target ? cap - c.rss_target : 0;
+              last_thrash = now; if (thrash_logs++ < 16) LOG("[mem] pager: %.0f MiB a second came back: paused 3 s, target up to %.0f MiB", rate, (c.rss_target + raise) / (double)VKMT_MIB); }
+          else if (raise && now - last_thrash >= 10000000000ull && now - last_raise_decay >= 10000000000ull) { raise = raise > 64 * VKMT_MIB ? raise - 64 * VKMT_MIB : 0; last_raise_decay = now; } }
+        c.rss_target += raise;
         int level = pager ? vkmt_level(&s, &c, burst) : VKMT_NONE;
+        // The image cache's ceiling (vka_tex.c): DM_MEM_TRIM_IMG_MB (1024) while urgent, twice that while gentle, held 20 s after
+        if (pager) { int im = VKA_ENV("DM_MEM_TRIM_IMG_MB", 1024); uint64_t want = im <= 0 ? 0 : level == VKMT_URGENT ? (uint64_t)im << 20 : level == VKMT_GENTLE ? (uint64_t)im << 21 : 0;
+          static uint64_t held; if (want && (!held || want < held || now >= ceil_until)) { held = want; ceil_until = now + 20000000000ull; vka_tex_mem_ceiling(held); }
+          else if (!want && held && now >= ceil_until) { held = 0; vka_tex_mem_ceiling(0); } }
         if (stat_on && gb) {
             uint64_t d = s.rss > last_rss ? s.rss - last_rss : last_rss - s.rss, step = (uint64_t)VKA_ENV("DM_MEM_STAT_STEP_MB", 384) << 20;
             const char *why = NULL;
@@ -272,6 +291,7 @@ static void *mt_main(void *arg) {
                 g_stale = 0; maps_age = 0;
             }
             uint64_t budget = (uint64_t)(level == VKMT_URGENT ? c.urgent_mb : c.gentle_mb) * VKMT_MIB / pg;
+            if (now < pause_until) budget = 0;
             if (!vkmt_swap_ok(&s, &c)) { g_st.noswap++; budget = 0; }   // (no room in swap: nothing; lmkd counts low swap as a reason to kill)
             if (budget && VKA_ENV("DM_MEM_TRIM_HINTS", 1)) g_st.hint_out += mt_hints(&budget, pg);
             mt_walk(g_lo, &budget, pass, pg, level == VKMT_URGENT ? 8192 : 2048, level == VKMT_URGENT);
@@ -279,8 +299,8 @@ static void *mt_main(void *arg) {
             if (atomic_load(&g_madv_ok) == 0 && atomic_load(&g_einval) >= 64) { VRED("[mem] pager: the kernel refuses MADV_PAGEOUT (64 times, none taken): off"); atomic_store(&g_on, 0); pager = 0; }
             if (now - last_pager_line >= 10000000000ull || (level == VKMT_URGENT && last_level != VKMT_URGENT && now - last_pager_line >= 3000000000ull)) {
                 mt_stat d = g_st;
-                LOG("[mem] pager %s%s (resident %.0f MiB, target %.0f, MemAvailable %.0f, MemFree %.0f, swap free %.0f of %.0f%s, PSI some %.1f): %.0f MiB moved to swap in the last %.1f s (%.0f by upload hints), %.0f MiB came back, %llu chunks paged, %llu hot; %.1f ms of work; in all %.0f MiB out",
-                    level == VKMT_URGENT ? "urgent" : "gentle", burst ? ", burst" : "", s.rss / (double)VKMT_MIB, c.rss_target / (double)VKMT_MIB, s.mem_avail / (double)VKMT_MIB,
+                LOG("[mem] pager %s%s%s (resident %.0f MiB, target %.0f, MemAvailable %.0f, MemFree %.0f, swap free %.0f of %.0f%s, PSI some %.1f): %.0f MiB moved to swap in the last %.1f s (%.0f by upload hints), %.0f MiB came back, %llu chunks paged, %llu hot; %.1f ms of work; in all %.0f MiB out",
+                    level == VKMT_URGENT ? "urgent" : "gentle", burst ? ", burst" : "", now < pause_until ? ", paused (pages coming back)" : "", s.rss / (double)VKMT_MIB, c.rss_target / (double)VKMT_MIB, s.mem_avail / (double)VKMT_MIB,
                     s.mem_free / (double)VKMT_MIB, s.swap_free / (double)VKMT_MIB, s.swap_total / (double)VKMT_MIB,
                     d.noswap != g_st_line.noswap ? ": too little swap free, paused" : "", s.psi_some10,
                     (d.out + d.hint_out - g_st_line.out - g_st_line.hint_out) * pg / (double)VKMT_MIB, last_pager_line ? (now - last_pager_line) / 1e9 : 0.0,

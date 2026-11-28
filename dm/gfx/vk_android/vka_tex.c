@@ -1937,6 +1937,8 @@ void vka_tex_cache_stats(char *b, size_t n) {   // the `ctl stats` line's textur
              (unsigned long long)g_img_made_n, g_img_made_b / 1048576.0, (unsigned long long)g_img_evict_n, g_img_evict_b / 1048576.0);
     pthread_mutex_unlock(&g_tmu);
 }
+static _Atomic uint64_t g_ext_ceil; static int g_ext_logged;   // PEANUTS(plus): the pager's ceiling on the image cache (0 = none)
+void vka_tex_mem_ceiling(uint64_t bytes) { atomic_store_explicit(&g_ext_ceil, bytes, memory_order_relaxed); }
 static void img_limit_update(uint64_t cur_frame) {   // caller holds g_tmu
     vktl_cfg cfg = img_cfg();
     int env = VKA_ENV("DM_VK_IMG_LIMIT_MB", 0);
@@ -1968,6 +1970,11 @@ static void img_limit_update(uint64_t cur_frame) {   // caller holds g_tmu
     // The profile's low-RAM ceiling (low_ram_img_cache_max_mb, vka_lowram.h): on top of the measured limit, which still acts below it; DM_VK_IMG_LIMIT_MB replaces both
     uint64_t measured = lim, ceil_mb = env <= 0 && DM_GAME_LOW_RAM_IMG_CACHE_MAX_MB && vka_low_ram() ? DM_GAME_LOW_RAM_IMG_CACHE_MAX_MB : 0;
     lim = vklr_ceiling(lim, ceil_mb << 20);
+    // PEANUTS(plus): the cold-page pager's ceiling while the process is over its memory target (vka_memtrim.c, vka_tex_mem_ceiling): images are GPU memory that never
+    // goes to swap, and an uploaded one can be made again from its storage. Never under the working set and a quarter (a scene that needs more stays over it)
+    { uint64_t ext = atomic_load_explicit(&g_ext_ceil, memory_order_relaxed), fl = in.ws_bytes + in.ws_bytes / 4;
+      if (env <= 0 && ext) { uint64_t c2 = ext > fl ? ext : fl; if (lim > c2) { lim = c2; if (!g_ext_logged) { g_ext_logged = 1; VLOG("image cache limit %llu MiB: the pager's ceiling (memory over its target; working set %.0f MiB, measured %llu MiB)", (unsigned long long)(lim >> 20), in.ws_bytes / 1048576.0, (unsigned long long)(measured >> 20)); } } }
+      else g_ext_logged = 0; }
     // The state vktl_pressure_limit gives RAM back in, and so the one vktl_evictable may take a GPU-written image in: the policy's own shrink mark, not a literal. With the
     // pressure term off there is no such state, so the gate stays shut, as the build before this rule had it
     g_psi_shrink = env <= 0 && cfg.psi == 1 && pressed && in.psi_some10 >= cfg.shrink;

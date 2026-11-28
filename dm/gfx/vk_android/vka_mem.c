@@ -1749,6 +1749,11 @@ static int fb_kinds(void) {   // bit 1 shader, bit 2 texture; 0 off
         if (mf) fclose(mf);
         const char *g = getenv("DM_MEM_FILEBACK_RAM_GB"); long long lim = (g && *g ? atoll(g) : 11) << 20;
         on = !kb || kb < lim;
+        // PEANUTS(plus): a Switch 2 title (9 GB games) on a phone of 17 GiB or less: shader and texture pools (DM_MEM_FILEBACK_SW2=0 not). Their textures' storage is a
+        // second copy of the images and compresses badly in zram (ASTC, BC: about 1:1), so the cold-page pager's swap held it at nearly full size; as clean file
+        // pages after the flush at upload (vka_fileback_flush) the pager drops them for nothing. Ocarina of Time on the AYN Thor (plus30): killed with 4.1 GB resident
+        // and 2.9 GB in swap, 1.6 GiB of images
+        if (!on && kb && kb <= (17ll << 20) && vka_memtrim_sw2() && VKA_ENV("DM_MEM_FILEBACK_SW2", 1)) { on = 1; k = "shader,texture"; VLOG("file-backed pools: on with the texture kind, the default for a Switch 2 title on %.1f GiB of RAM (DM_MEM_FILEBACK_SW2=0 or DM_MEM_FILEBACK=0 not)", kb / 1048576.0); }
         if (!on) VLOG("file-backed pools: off by default, %.1f GiB of RAM (DM_MEM_FILEBACK=1 or the RAM saver turns them on; DM_MEM_FILEBACK_RAM_GB=%lld)", kb / 1048576.0, lim >> 20);
     }
     v = 0;
@@ -1774,6 +1779,20 @@ uint64_t vka_fileback_bytes(void) {   // PEANUTS(plus): the bytes still mapped f
     if (!atomic_load_explicit(&g_fb_n, memory_order_relaxed)) return 0;
     pthread_mutex_lock(&g_fbmu); uint64_t b = vkfb_tab_bytes(&g_fb); pthread_mutex_unlock(&g_fbmu);
     return b;
+}
+// PEANUTS(plus): writeback started for the file-backed pieces over [lo, hi) (vka_memtrim.c, a texture's storage read into its image): their dirty pages go to flash
+// now, so the pager's next MADV_PAGEOUT can drop them (madvise reclaims only clean file pages). No wait. Returns the bytes asked
+uint64_t vka_fileback_flush(uintptr_t lo, uintptr_t hi) {
+    if (!atomic_load_explicit(&g_fb_n, memory_order_relaxed) || hi <= lo) return 0;
+    uint64_t n = 0;
+    pthread_mutex_lock(&g_fbmu);
+    for (int i = 0; i < g_fb.n; i++) {
+        uintptr_t a = g_fb.p[i].lo > lo ? g_fb.p[i].lo : lo, e = g_fb.p[i].hi < hi ? g_fb.p[i].hi : hi;
+        if (e <= a) continue;
+        if (!sync_file_range(g_fb_fd, (off64_t)(g_fb.p[i].off + (a - g_fb.p[i].lo)), (off64_t)(e - a), SYNC_FILE_RANGE_WRITE)) n += e - a;
+    }
+    pthread_mutex_unlock(&g_fbmu);
+    return n;
 }
 int dm_gfx_fileback_line(char *b, size_t n) {   // hle_nvn.c shp_report: the totals line (0: no pool was moved and none failed)
     pthread_mutex_lock(&g_fbmu);

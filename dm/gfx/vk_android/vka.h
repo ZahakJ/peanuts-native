@@ -238,6 +238,7 @@ void vks_stats(char *b, size_t n);
 uint64_t vks_bytes_nolock(void);
 void vka_memtrim_start(void);                       // PEANUTS(plus): vka_memtrim.c, the [mem] process line and the cold-page pager (once, after the device)
 void vka_memtrim_hint(const void *p, size_t n);     // PEANUTS(plus): a texture's storage was read into its image (vka_tex.c img_first_use)
+int vka_memtrim_sw2(void);                          // PEANUTS(plus): a Switch 2 title (program ID 04…; vka_memtrim.c)
 
 // ---------- Guest memory (vka_mem.c) ----------
 // Guest RAM is anonymous memory; each NVN memory pool becomes placed Vulkan memory at its own address when it is made (mtl_pool_add) and anonymous again when it goes (mtl_pool_del):
