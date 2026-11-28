@@ -56,6 +56,10 @@ void vka_rs_init(void) {
     VLOG("res scale: x%.2f (DM_RES_SCALE=%s): render targets are made at %u/4 of the size the game asks for (a 1920x1080 target: %ux%u), from their first use as a target; restart only",
          q / 4.0, e, q, vkrs_dim(1920, q), vkrs_dim(1080, q));
 }
+// PEANUTS(plus): DM_RES_SCALE_MIN=<px> (restart; 0 = every target, as before): only targets with a side of at least px are scaled, power-of-two squares too. Ocarina of Time's
+// 12288x12288 D16 shadow target (290 MiB) was the first thing Qualcomm's driver wrote when it lost the device on the AYN Thor (plus35, qcom v863): DM_RES_SCALE=0.5 with
+// DM_RES_SCALE_MIN=8192 makes it 6144x6144 (72 MiB) and leaves every other target as the game asked
+static int rs_min(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_RES_SCALE_MIN"); v = e && *e ? atoi(e) : 0; if (v < 0) v = 0; } return v; }
 // im may be scaled: what it is and how it is filled, and its shape is not denied. Caller holds g_tmu
 static int rs_can_locked(vka_img *im) {
     if (im->rs_no || !im->inited) return 0;
@@ -65,7 +69,8 @@ static int rs_can_locked(vka_img *im) {
     if (im->mode != ST_ZERO || im->from_mem || im->track || im->vtrack || im->wt || im->is_video || im->rs || im->vpool || im->soft || im->base) no = 1;   // not GPU content alone
     else if (d->target != NVN_TEXTURE_TARGET_2D || im->layers != 1 || im->levels != 1 || im->samples != 1 || im->depth != 1 || compressed(&im->f)) no = 1;   // PEANUTS: #734
     else if (d->flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_SPARSE | NVN_TEXTURE_FLAGS_VIDEO_DECODE)) no = 1;
-    else if (!pot && d->width == d->height && !(d->width & (d->width - 1))) no = 1;                      // a power-of-two square
+    else if (rs_min() && (uint32_t)d->width < (uint32_t)rs_min() && (uint32_t)d->height < (uint32_t)rs_min()) no = 1;   // PEANUTS(plus): DM_RES_SCALE_MIN, only the big targets
+    else if (!pot && !rs_min() && d->width == d->height && !(d->width & (d->width - 1))) no = 1;                      // a power-of-two square
     else if (vkrs_dim((uint32_t)d->width, vka_rs_q) > lim || vkrs_dim((uint32_t)d->height, vka_rs_q) > lim) no = 1;
     else if (im->f.kind <= 2 && !rs_blit_ok(im->f.vk)) no = 1;                                           // a colour format without blits: no scaled copy into or out of it (an integer one blits nearest, #703)   // PEANUTS: #734
     else if (vkrs_deny_find(&g_rs_deny, (uint32_t)d->width, (uint32_t)d->height, (uint32_t)im->f.vk, (uint32_t)d->flags) >= 0) no = 1;
