@@ -126,7 +126,7 @@ static void memu_gp_one(const char *kind, const vka_shader *s) {
 // the summary prints them beside the shaders' GPU time ("gpu sum … mesh workgroups"), so a row's time reads per workgroup
 enum { MRB_N = 8192 };
 static struct { VkBuffer buf; VkDeviceMemory mem; uint32_t *ptr; int ok; uint64_t frame; int n; uint64_t ts[MRB_N], ms[MRB_N]; } MRB;
-typedef struct { uint64_t key; char k; uint64_t draws, groups, want; } mrb_row;
+typedef struct { uint64_t key; char k; uint64_t draws, groups, want, aw, vw; } mrb_row;   // PEANUTS(plus): aw arena words reserved (vertex and primitive regions), vw words a vertex
 static mrb_row g_mrr[256]; static int g_nmrr;
 uint64_t vka_gp_frame_id(void);   // vka_gprof.c
 static int mrb_ready(void) {
@@ -151,17 +151,17 @@ static void mrb_copy(void) {   // MEMU_END of a batch in a profiled frame
     for (int i = 0; i < n; i++) { MRB.ts[MRB.n + i] = MB.e[i].ok && MB.e[i].ts ? MB.e[i].ts->key : 0; MRB.ms[MRB.n + i] = MB.e[i].ok && MB.e[i].ms ? MB.e[i].ms->key : 0; }
     MRB.n += n;
 }
-static void mrb_add(char k, uint64_t key, uint64_t groups, uint64_t want) {
+static void mrb_add(char k, uint64_t key, uint64_t groups, uint64_t want, uint64_t aw, uint64_t vw) {
     if (!key) return;
     int j = 0; while (j < g_nmrr && !(g_mrr[j].key == key && g_mrr[j].k == k)) j++;
-    if (j == g_nmrr) { if (j == 256) return; g_mrr[g_nmrr++] = (mrb_row){key, k, 0, 0, 0}; }
-    g_mrr[j].draws++; g_mrr[j].groups += groups; g_mrr[j].want += want;
+    if (j == g_nmrr) { if (j == 256) return; g_mrr[g_nmrr++] = (mrb_row){key, k, 0, 0, 0, 0, 0}; }
+    g_mrr[j].draws++; g_mrr[j].groups += groups; g_mrr[j].want += want; g_mrr[j].aw += aw; g_mrr[j].vw = vw;
 }
 void vka_memu_gp_frame_done(uint64_t frame) {   // vka_gprof.c report: the profiled frame's fence is done
     if (MRB.ok <= 0 || MRB.frame != frame) return;
     for (int i = 0; i < MRB.n; i++) { const uint32_t *r = MRB.ptr + (size_t)i * VKA_MEMU_REC_WORDS;
-        if (MRB.ts[i]) mrb_add('t', MRB.ts[i], r[VKA_MEMU_R_NTASK], r[VKA_MEMU_R_COUNT]);
-        mrb_add('m', MRB.ms[i], r[VKA_MEMU_R_TOTAL], r[VKA_MEMU_R_WANT]); }
+        if (MRB.ts[i]) mrb_add('t', MRB.ts[i], r[VKA_MEMU_R_NTASK], r[VKA_MEMU_R_COUNT], (uint64_t)r[VKA_MEMU_R_NTASK] * r[VKA_MEMU_R_WT], 0);
+        mrb_add('m', MRB.ms[i], r[VKA_MEMU_R_TOTAL], r[VKA_MEMU_R_WANT], (uint64_t)r[VKA_MEMU_R_TOTAL] * (r[VKA_MEMU_R_VSTRIDE] + r[VKA_MEMU_R_PSTRIDE]), r[VKA_MEMU_R_VW]); }
     MRB.n = 0;
 }
 void vka_memu_gp_print(const char *label, double frames) {   // vka_gprof.c agg_print: the window's workgroups a frame, by shader; then a new window
@@ -169,9 +169,10 @@ void vka_memu_gp_print(const char *label, double frames) {   // vka_gprof.c agg_
     for (int a = 0; a < g_nmrr; a++) for (int b = a + 1; b < g_nmrr; b++) if (g_mrr[b].groups > g_mrr[a].groups) { mrb_row t = g_mrr[a]; g_mrr[a] = g_mrr[b]; g_mrr[b] = t; }
     char l[1400]; size_t o = 0; l[0] = 0;
     for (int j = 0; j < g_nmrr && j < 16 && o < sizeof l; j++)
-        o += (size_t)snprintf(l + o, sizeof l - o, " %s %016llx: %.1f draws, %.0f workgroups (asked %.0f);", g_mrr[j].k == 't' ? "task" : "mesh", (unsigned long long)g_mrr[j].key,
-                              g_mrr[j].draws / frames, g_mrr[j].groups / frames, g_mrr[j].want / frames);
+        o += (size_t)snprintf(l + o, sizeof l - o, " %s %016llx: %.1f draws, %.0f workgroups (asked %.0f), arena %.1f MB (%llu words a vertex);", g_mrr[j].k == 't' ? "task" : "mesh", (unsigned long long)g_mrr[j].key,
+                              g_mrr[j].draws / frames, g_mrr[j].groups / frames, g_mrr[j].want / frames, g_mrr[j].aw * 4 / frames / 1e6, (unsigned long long)g_mrr[j].vw);
     VLOG("gpu sum %s: mesh workgroups a frame by shader (task: its workgroups dispatched and the draws' count; mesh: dispatched and asked for):%s", label, l);
+    { double aw = 0; for (int j = 0; j < g_nmrr; j++) aw += (double)g_mrr[j].aw; VLOG("gpu sum %s: mesh emulation arena: %.1f MB a frame reserved for task payloads and mesh vertices / primitives (written by the compute forms, read by the vertex shaders)", label, aw * 4 / frames / 1e6); }   // PEANUTS(plus)
     g_nmrr = 0;
 }
 // Phase MEMU_ADD returns 0 when the look-ahead stops before this draw (bars: the game barriers the look-ahead crossed before it; its shaders are not hoistable), else 1
