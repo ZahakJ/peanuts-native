@@ -2473,7 +2473,7 @@ static void fstep_tick(const win_t *o, int c) {
     // PEANUTS(plus): DM_VK_FSTEP_GPU_SLOW_MAX=<x> (live; default 0 = no bound; the profile's vk_tune may set it): a GPU time more than x times its reference at kmin is a heavier scene,
     // not a lowered clock (a phone's GPU clock spans about 2-3x; the Adreno 740 here runs at its top 680 MHz throughout), so it starts no probe. Ocarina of Time took its hold-1
     // reference in the menus (0.5 vsyncs) and in Kokiri Forest (GPU 2.5-4 vsyncs at hold 3, 6-12x) probed hold 1 every few seconds: 33 late frames at a time, each probe failed
-    { double gmax = env_num("DM_VK_FSTEP_GPU_SLOW_MAX", 0); if (gslow && gmax > 0 && g_fg.ref > 0 && g_fg.cur > gmax * g_fg.ref) { gslow = 0; g_fs_gcap++; } }
+    { double gmax = gslow ? env_num("DM_VK_FSTEP_GPU_SLOW_MAX", 0) : 0; if (gslow && gmax > 0 && g_fg.ref > 0 && g_fg.cur > gmax * g_fg.ref) { gslow = 0; g_fs_gcap++; } }
     // Present snapshots (nvn_mtl.m snap_take): the game runs up to a frame ahead of the screen, so a frame whose work runs long is absorbed instead of shown late, and its cost is
     // no evidence against the hold (Breath of the Wild in Zora's Domain stepped to 30 at a GPU time of 0.75 vsyncs: the frame's CPU time held its waits on its own GPU work).
     // Lateness is then what the screen shows: the on-screen interval of the frame 8 presents back against its hold (pres_expect_ms), late by a quarter or dropped
