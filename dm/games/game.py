@@ -217,7 +217,7 @@ def header(g):
     ppx = g.get('pso_prep_max', '0')   # PEANUTS(plus): Android: the most programs one start's preparing step compiles (vka_pso.c pp_prepare; DM_VK_PSO_PREP_MAX overrides). 0 = no cap
     if not ppx.isdigit() or int(ppx) > 1000000: sys.exit(f'{g.id}: pso_prep_max must be 0 (no cap) to 1000000 programs: {ppx}')   # PEANUTS(plus)
     # PEANUTS(plus): vk_opt: the Vulkan replay's opt-in mechanisms this game turns on (each a DM_VK_* switch whose default is the profile's bit; dm/games/README.md)
-    VK_OPT_BITS = {'discard': 1, 'mesh_rc': 2, 'mesh_rt': 4, 'pass_split_busy': 8, 'gpu_summary': 16, 'mesh_rtx': 32}
+    VK_OPT_BITS = {'discard': 1, 'mesh_rc': 2, 'mesh_rt': 4, 'pass_split_busy': 8, 'gpu_summary': 16, 'mesh_rtx': 32, 'mesh_pack': 64}
     vko = 0
     for w in g.get('vk_opt', '').split():
         if w not in VK_OPT_BITS: sys.exit(f'{g.id}: vk_opt: unknown option {w} (known: {" ".join(VK_OPT_BITS)})')

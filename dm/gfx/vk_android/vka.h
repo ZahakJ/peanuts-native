@@ -453,7 +453,7 @@ void vka_gp_tag(const char *tag);                  // the open step is the host'
 const char *vka_gp_intern(const char *s);         // PEANUTS: a tag built at run time, kept for the run
 // The profile's vk_opt bits (dm/games/game.py VK_OPT_BITS, dm/games/README.md): the defaults of opt-in mechanisms, off for every game whose profile does not name them; each
 // has a DM_VK_* switch that wins (vka_dev.c vka_opt)
-enum { VKA_OPT_DISCARD = 1, VKA_OPT_MESH_RC = 2, VKA_OPT_MESH_RT = 4, VKA_OPT_PASS_SPLIT_BUSY = 8, VKA_OPT_GPU_SUMMARY = 16, VKA_OPT_MESH_RTX = 32 };
+enum { VKA_OPT_DISCARD = 1, VKA_OPT_MESH_RC = 2, VKA_OPT_MESH_RT = 4, VKA_OPT_PASS_SPLIT_BUSY = 8, VKA_OPT_GPU_SUMMARY = 16, VKA_OPT_MESH_RTX = 32, VKA_OPT_MESH_PACK = 64 };
 int vka_opt(int bit);
 // PEANUTS end
 void vka_img_barrier(VkCommandBuffer cb, VkImage img, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to);

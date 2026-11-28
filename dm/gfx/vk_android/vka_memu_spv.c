@@ -301,9 +301,67 @@ static uint32_t label(fn_t *f) { uint32_t id = f->B->next++; INS(f->F, OpLabel, 
 static uint32_t fn_if(fn_t *f, uint32_t c) { uint32_t t = f->B->next++, mg = f->B->next++; INS(f->F, OpSelectionMerge, mg, 0); INS(f->F, OpBranchConditional, c, t, mg); INS(f->F, OpLabel, t); return mg; }
 static void fn_endif(fn_t *f, uint32_t mg) { INS(f->F, OpBranch, mg); INS(f->F, OpLabel, mg); }
 
+// ---------- Two task workgroups a compute workgroup (PEANUTS(plus): vka_memu_cs2's pack) ----------
+// NVIDIA runs a 32-invocation task workgroup as one warp; Adreno's compute waves are 64 wide (pinned), so the compute form of such a task shader left half of every wave
+// idle (Ocarina of Time's 99280b7b8aae78df: 736 workgroups, 12 ms a frame on the AYN Thor). Packed, a 64-invocation compute workgroup runs two of the draw's task
+// workgroups, one in each half: the translator already treats a subgroup of 64 as two warps (ballots and lane masks pick their word by lane bit 5, shuffles add the
+// warp's first lane), so the program's subgroup code holds; the local invocation index is taken mod 32, every Workgroup variable becomes an array of two indexed by the
+// half, and the dispatch's workgroup w runs task workgroups 2w and 2w + 1 (w past half the count returns, every invocation of it; an odd count's last half runs the last
+// task workgroup again, which writes the same words to the same places). Taken only when that holds: a task shader of 32 x 1 x 1 whose barriers and returns are in its
+// entry function outside any branch or loop, that writes only Function, Private and Workgroup memory, uses no subgroup operation but ballots and shuffles, no built-in but
+// the workgroup ID, the local invocation index, the subgroup lane, size and masks, and whose Workgroup variables are 32-bit scalars or arrays of them that fit twice
+enum { PACK_WV = 16 };
+typedef struct { int on; int nv; uint32_t var[PACK_WV], pt[PACK_WV], v2[PACK_WV]; uint32_t cur[PACK_WV]; } pack_t;
+static int pack_is(const pack_t *P, uint32_t id) { for (int k = 0; k < P->nv; k++) if (P->var[k] == id) return k; return -1; }
+static int pack_check(const mod_t *m, const vka_memu_layout *L, uint32_t shared_max, pack_t *P, char *why, size_t whyn) {
+#define NO(...) do { snprintf(why, whyn, __VA_ARGS__); return 0; } while (0)
+    memset(P, 0, sizeof *P);
+    if (!L->task) NO("not a task shader");
+    if (m->local[0] != 32 || m->local[1] != 1 || m->local[2] != 1) NO("a workgroup of %u x %u x %u", m->local[0], m->local[1], m->local[2]);
+    uint32_t bytes = 0;
+    for (size_t i = 5; i < m->first_fn;) {
+        uint32_t op = m->w[i] & 0xffff, len = m->w[i] >> 16; const uint32_t *x = m->w + i; i += len;
+        if (op != OpVariable || len < 4) continue;
+        uint32_t id = x[2], sc = x[3];
+        if (id < m->bound && m->bi[id] >= 0) {
+            int32_t b = m->bi[id];
+            if (b != BIWorkgroupId && b != BILocalInvocationIndex && b != 41 && b != 36 && !(b >= 4416 && b <= 4420)) NO("built-in %d", b);
+        }
+        if (sc != SCWorkgroup && sc != SCTaskPayload) continue;
+        if (P->nv == PACK_WV) NO("more than %d Workgroup variables", PACK_WV);
+        uint32_t pe = ptr_pointee(m, x[1], NULL), el = 0, n = array_len(m, pe, &el), sz = 0;
+        if (scalar_kind(m, pe) && scalar_kind(m, pe) != 'b') sz = 4; else if (n && scalar_kind(m, el) && scalar_kind(m, el) != 'b') sz = 4 * n;
+        if (!sz) NO("a Workgroup variable that is not 32-bit scalars");
+        bytes += sz; P->var[P->nv] = id; P->pt[P->nv++] = x[1];
+    }
+    if (2 * bytes > shared_max) NO("%u bytes of Workgroup memory twice: more than %u", bytes, shared_max);
+    uint32_t stack[64]; int sp = 0, in_entry = 0;
+    for (size_t i = m->first_fn; i < m->n;) {
+        uint32_t op = m->w[i] & 0xffff, len = m->w[i] >> 16; const uint32_t *x = m->w + i; i += len;
+        if (op == OpFunction) { in_entry = x[2] == m->entry; sp = 0; continue; }
+        if (op == OpLabel) { while (sp && stack[sp - 1] == x[1]) sp--; continue; }
+        if (op == OpSelectionMerge || op == OpLoopMerge) { if (sp == 64) NO("constructs nested past 64"); stack[sp++] = x[1]; continue; }
+        if (op == OpControlBarrier && (!in_entry || sp)) NO("a barrier %s", in_entry ? "inside a branch or loop" : "outside the entry function");
+        if (in_entry && sp && (op == OpReturn || op == OpReturnValue || op == OpKill || op == OpTerminateInvocation || op == OpEmitMeshTasksEXT || op == OpUnreachable)) NO("a return inside a branch or loop");
+        if (op == OpImageWrite) NO("an image write");
+        if ((op >= 333 && op <= 366 && op != 339 && op != 345) || (op >= 4421 && op <= 4432) || (op >= 261 && op <= 276)) NO("subgroup operation %u", op);
+        uint32_t pw = op == OpStore || op == OpCopyMemory || op == OpCopyMemorySized ? x[1] : (op >= 227 && op <= 242 && op != 227) ? (op == OpAtomicStore ? x[1] : x[3]) : 0;
+        if (pw) { uint32_t sc = 99; if (pw < m->bound) ptr_pointee(m, m->rtype[pw], &sc);
+                  if (sc != SCFunction && sc != SCPrivate && sc != SCWorkgroup && sc != SCTaskPayload) NO("a write to storage class %u", sc); }
+        for (uint32_t j = 1; j < len; j++) if (pack_is(P, x[j]) >= 0) {
+            int ok = ((op == OpAccessChain || op == OpInBoundsAccessChain) && j == 3) || (op == OpLoad && j == 3) || (op == OpStore && j == 1) || ((op == OpCopyMemory || op == OpCopyMemorySized) && j <= 2)
+                     || (op >= 227 && op <= 242 && j == (op == OpAtomicStore ? 1u : 3u)) || (op == OpEmitMeshTasksEXT && j == 4);   // (the payload: task_out writes it)
+            if (!ok) NO("a Workgroup variable used by op %u", op);
+        }
+    }
+    P->on = 1; return 1;
+#undef NO
+}
 // ---------- Task / mesh as compute ----------
 typedef struct { uint32_t var; uint32_t idx[6]; int n; } chain_t;
-uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, size_t errn) {
+uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, size_t errn) { return vka_memu_cs2(w, nw, 0, 0, out_nw, err, errn); }
+uint32_t *vka_memu_cs2(const uint32_t *w, size_t nw, int pack, uint32_t shared_max, size_t *out_nw, char *err, size_t errn) {   // PEANUTS(plus): pack (above)
+    pack_t P; memset(&P, 0, sizeof P); uint32_t *pkbuf = NULL; int pk_state = 0;
     mod_t m; bld_t B; memset(&B, 0, sizeof B); sb_t A = {0}, F = {0}, O = {0};
     chain_t *ch = NULL; uint32_t *oid = NULL;   // oid: per id, 1 + the output it is (an output variable or a chain into one), 0 none
     uint8_t *wgch = NULL;   // per id: a chain into the workgroup ID variable (retyped as Private)
@@ -311,6 +369,7 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
     err[0] = 0;
     if (!mod_read(&m, w, nw, err, errn)) { mod_free(&m); return NULL; }
     if (!layout_read(&m, &L, ov, &nov, &payload, &lidvar, &wgvar, err, errn)) goto fail;
+    if (pack) { char why[160]; if (!pack_check(&m, &L, shared_max, &P, why, sizeof why)) FAIL("not packed: %s", why); if (!(pkbuf = malloc(65536 * 4))) FAIL("out of memory"); }
     B.m = &m; B.next = m.bound;
     bld_base_types(&B);
     ch = calloc(m.bound, sizeof *ch); oid = calloc(m.bound, 4); wgch = calloc(m.bound, 1);
@@ -362,6 +421,10 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
     uint32_t c0 = cu(&B, 0), c1 = cu(&B, 1), c32 = cu(&B, VKA_MEMU_REC_WORDS), cwg = cu(&B, 2), csem = cu(&B, 0x108);   // (Workgroup scope; AcquireRelease | WorkgroupMemory)
     uint32_t t_fnv = ty(&B, OpTypeFunction, B.t_void, 0, 0, 1), t_fnvu = ty(&B, OpTypeFunction, B.t_void, B.t_u32, 0, 2);
     uint32_t emu_main = B.next++, task_out = L.task ? B.next++ : 0, cfalse = 0;
+    if (P.on) {   // PEANUTS(plus): the pack's Workgroup variables, two of each
+        uint32_t c2 = cu(&B, 2);
+        for (int k = 0; k < P.nv; k++) { uint32_t pe = ptr_pointee(&m, P.pt[k], NULL), arr = ty(&B, OpTypeArray, pe, c2, 0, 2); P.v2[k] = gvar(&B, ptr(&B, SCWorkgroup, arr), SCWorkgroup); }
+    }
     if (new_wgvar) INS(&B.T, OpVariable, p_priv_v3u, new_wgvar, SCPrivate);   // (after its pointer type)
 
     // The header, capabilities, extensions, entry point, modes, debug and decorations
@@ -374,7 +437,7 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
         if (op == OpEntryPoint) {
             size_t sw = strlen((const char *)(x + 3)) / 4 + 1;
             uint32_t ifc[256]; uint32_t ni = 0;
-            for (size_t k = 3 + sw; k < len; k++) if (!(x[k] < m.bound && oid[x[k]]) && x[k] != wgvar && ni < 240) ifc[ni++] = x[k];
+            for (size_t k = 3 + sw; k < len; k++) if (!(x[k] < m.bound && oid[x[k]]) && x[k] != wgvar && ni < 240) { int pk = pack_is(&P, x[k]); ifc[ni++] = pk >= 0 ? P.v2[pk] : x[k]; }   // PEANUTS(plus): (the pack)
             uint32_t add[] = {arena, recs, pc, in_wg, in_nwg, pv_a, pv_b, pv_c, new_wgvar, lidvar};
             for (size_t k = 0; k < sizeof add / 4; k++) if (add[k]) { int dup = 0; for (uint32_t j = 0; j < ni; j++) dup |= ifc[j] == add[k]; if (!dup) ifc[ni++] = add[k]; }
             uint32_t pre[2] = {EMGLCompute, emu_main};
@@ -384,9 +447,11 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
         if (op == OpExecutionMode || op == OpExecutionModeId) {
             if (x[1] != m.entry) { sb_raw(&O, x, len); continue; }
             if (op == OpExecutionMode && (x[2] == XMOutputVertices || x[2] == XMOutputPrimitives || x[2] == XMOutputPoints || x[2] == XMOutputTriangles || x[2] == XMOutputLines)) continue;
+            if (P.on && op == OpExecutionMode && x[2] == XMLocalSize) { INS(&O, OpExecutionMode, emu_main, XMLocalSize, 64, 1, 1); continue; }   // PEANUTS(plus): the pack
             sb_put(&O, x[0]); sb_put(&O, emu_main); sb_raw(&O, x + 2, len - 2); continue;
         }
         if ((op == OpName || op == OpMemberName) && x[1] < m.bound && oid[x[1]]) continue;
+        if ((op == OpName || op == OpDecorate || op == OpDecorateId || op == OpDecorateString) && len >= 2 && pack_is(&P, x[1]) >= 0) continue;   // PEANUTS(plus): (the pack: a variable not declared)
         if (op == OpDecorate || op == OpDecorateId || op == OpDecorateString) {
             uint32_t t = x[1];
             if (t < m.bound && oid[t]) continue;
@@ -403,6 +468,7 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
             if (A.n) { sb_raw(&O, A.w, A.n); A.n = 0; }
             if (op == OpVariable && x[3] == SCOutput) continue;
             if (op == OpVariable && x[2] == wgvar) continue;
+            if (op == OpVariable && pack_is(&P, x[2]) >= 0) continue;   // PEANUTS(plus): the pack declares two of it (above)
             if (op == OpTypePointer && x[2] == SCTaskPayload) { INS(&O, OpTypePointer, x[1], SCWorkgroup, x[3]); continue; }
             if (op == OpVariable && x[3] == SCTaskPayload) { sb_put(&O, x[0]); sb_put(&O, x[1]); sb_put(&O, x[2]); sb_put(&O, SCWorkgroup); sb_raw(&O, x + 4, len - 4); continue; }
         }
@@ -416,6 +482,18 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
     for (size_t i = m.first_fn; i < m.n;) {
         uint32_t op = m.w[i] & 0xffff, len = m.w[i] >> 16; const uint32_t *x = m.w + i;
         i += len;
+        if (P.on) {   // PEANUTS(plus): the pack: the half and the Workgroup variables' halves at each function's start, the local index mod 32, the variables' uses
+            if (op == OpFunction) pk_state = 1;
+            else if (op == OpLabel && pk_state == 1) pk_state = 2;
+            else if (pk_state == 2 && op != OpVariable && op != OpLine && op != OpNoLine) {
+                fn_t f = {&B, &O}; uint32_t h = op2(&f, OpShiftRightLogical, B.t_u32, ld(&f, B.t_u32, lidvar), cu(&B, 5));
+                for (int k = 0; k < P.nv; k++) P.cur[k] = chain1(&f, P.pt[k], P.v2[k], h);
+                pk_state = 0;
+            }
+            if (op == OpLoad && len >= 4 && x[3] == lidvar) { uint32_t t = B.next++; INS(&O, OpLoad, x[1], t, lidvar); INS(&O, OpBitwiseAnd, x[1], x[2], t, cu(&B, 31)); continue; }
+            int sub = 0; for (uint32_t j = 1; j < len && !sub; j++) sub = pack_is(&P, x[j]) >= 0;
+            if (sub) { memcpy(pkbuf, x, len * 4); for (uint32_t j = 1; j < len; j++) { int k = pack_is(&P, x[j]); if (k >= 0) pkbuf[j] = P.cur[k]; } x = pkbuf; }
+        }
         if ((op == OpAccessChain || op == OpInBoundsAccessChain) && len >= 4) {
             uint32_t base = x[3], res = x[2];
             if (base < m.bound && oid[base]) {
@@ -498,7 +576,13 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
         uint32_t flat = op2(&f, OpIAdd, B.t_u32, ext(&f, B.t_u32, wv, 0), op2(&f, OpIMul, B.t_u32, ext(&f, B.t_u32, wv, 1), ext(&f, B.t_u32, nv, 0)));
         uint32_t rb = op2(&f, OpIMul, B.t_u32, ld(&f, B.t_u32, chain1(&f, p_pc_u32, pc, c0)), c32);
         uint32_t lim = ld(&f, B.t_u32, RECW(&f, rb, L.task ? VKA_MEMU_R_NTASK : VKA_MEMU_R_TOTAL));
-        uint32_t mg = fn_if(&f, op2(&f, OpULessThan, B.t_bool, flat, lim));
+        uint32_t mg;
+        if (P.on) {   // PEANUTS(plus): the pack: this compute workgroup's two task workgroups, the half's (an odd count's last half: the last one again)
+            uint32_t b2 = op2(&f, OpIMul, B.t_u32, flat, cu(&B, 2));
+            mg = fn_if(&f, op2(&f, OpULessThan, B.t_bool, b2, lim));
+            uint32_t f2 = op2(&f, OpIAdd, B.t_u32, b2, op2(&f, OpShiftRightLogical, B.t_u32, ld(&f, B.t_u32, lidvar), cu(&B, 5)));
+            flat = sel(&f, B.t_u32, op2(&f, OpULessThan, B.t_bool, f2, lim), f2, op2(&f, OpISub, B.t_u32, lim, c1));
+        } else mg = fn_if(&f, op2(&f, OpULessThan, B.t_bool, flat, lim));
         uint32_t first = ld(&f, B.t_u32, RECW(&f, rb, VKA_MEMU_R_FIRST));
         uint32_t own;
         if (L.task) {
@@ -554,12 +638,14 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
         INS(&O, OpFunction, B.t_void, task_out, 0, t_fnvu); INS(&O, OpFunctionParameter, B.t_u32, cnt); label(&f);
         uint32_t rb = op2(&f, OpIMul, B.t_u32, ld(&f, B.t_u32, chain1(&f, p_pc_u32, pc, c0)), c32);
         uint32_t ts = ld(&f, B.t_u32, pv_c), lid = ld(&f, B.t_u32, lidvar);
+        uint32_t pl_base = payload;   // PEANUTS(plus): the pack: the half's payload, the local index mod 32
+        if (P.on) { int k = pack_is(&P, payload); uint32_t h = op2(&f, OpShiftRightLogical, B.t_u32, lid, cu(&B, 5)); if (k >= 0) pl_base = chain1(&f, P.pt[k], P.v2[k], h); lid = op2(&f, OpBitwiseAnd, B.t_u32, lid, cu(&B, 31)); }
         if (payload) {
             uint32_t base = op2(&f, OpIAdd, B.t_u32, ld(&f, B.t_u32, RECW(&f, rb, VKA_MEMU_R_PAYLOAD)), op2(&f, OpIMul, B.t_u32, ts, cu(&B, L.payload_words)));
             for (uint32_t k = 0; k * L.threads < L.payload_words; k++) {
                 uint32_t i = k ? op2(&f, OpIAdd, B.t_u32, lid, cu(&B, k * L.threads)) : lid, mg2 = 0;
                 if ((k + 1) * L.threads > L.payload_words) mg2 = fn_if(&f, op2(&f, OpULessThan, B.t_bool, i, cu(&B, L.payload_words)));
-                INS(&O, OpStore, AREA(&f, op2(&f, OpIAdd, B.t_u32, base, i)), ld(&f, B.t_u32, chain1(&f, p_wg_u32, payload, i)));
+                INS(&O, OpStore, AREA(&f, op2(&f, OpIAdd, B.t_u32, base, i)), ld(&f, B.t_u32, chain1(&f, p_wg_u32, pl_base, i)));
                 if (mg2) fn_endif(&f, mg2);
             }
         }
@@ -576,10 +662,12 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
         uint32_t *o = malloc((O.n + B.T.n) * 4); if (!o) FAIL("out of memory");
         memcpy(o, O.w, tpos * 4); memcpy(o + tpos, B.T.w, B.T.n * 4); memcpy(o + tpos + B.T.n, O.w + tpos, (O.n - tpos) * 4);
         o[3] = B.next; *out_nw = O.n + B.T.n;
+        free(pkbuf);   // PEANUTS(plus)
         free(O.w); free(A.w); free(B.T.w); free(F.w); free(ch); free(oid); free(wgch); mod_free(&m);
         return o;
     }
 fail:
+    free(pkbuf);   // PEANUTS(plus)
     free(O.w); free(A.w); free(B.T.w); free(F.w); free(ch); free(oid); free(wgch); mod_free(&m);
     return NULL;
 }
