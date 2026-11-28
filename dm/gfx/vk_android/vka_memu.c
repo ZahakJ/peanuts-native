@@ -83,7 +83,7 @@ static vka_shader *cs_of(vka_shader *s, int gl, int gm, int pk);
 vka_shader *vka_memu_cs_of(vka_shader *s, int gl) { return cs_of(s, gl, VKA_ENV("DM_VK_MESH_GMEM", 1) != 0, VKA_ENV("DM_VK_MESH_PACK", vka_opt(VKA_OPT_MESH_PACK)) != 0); }
 static vka_shader *cs_of(vka_shader *s, int gl, int gm, int pk) {
     vka_memu_sh *d = vka_memu_of(s); if (!d) return NULL;
-    gl = gl && (s->e->flags & DMSH_VK_F_GL_DEPTH) ? 1 : 0; gm = gm ? 1 : 0; pk = pk && d->L.task ? 1 : 0;
+    gl = gl && (s->e->flags & DMSH_VK_F_GL_DEPTH) ? 1 : 0; gm = gm ? 1 : 0; pk = pk ? 1 : 0;
     pthread_mutex_lock(&g_mu); vka_shader *have = d->cs[gl][gm][pk]; int same = d->gm_same, pkbad = d->pk_bad; pthread_mutex_unlock(&g_mu);
     if (have) return have;
     if (pk && pkbad) return cs_of(s, gl, gm, 0);
@@ -100,10 +100,10 @@ static vka_shader *cs_of(vka_shader *s, int gl, int gm, int pk) {
     uint32_t *fz = w ? vka_spv_spec_freeze(w, nb / 4, DMSH_VK_SPEC_GL_DEPTH, (uint32_t)gl, &fn) : NULL;   // (folded: Qualcomm's lanes read 0 in a compute module with a specialization constant)
     uint32_t *o = w ? vka_memu_cs2(fz ? fz : w, fz ? fn : nb / 4, pk, V.props.limits.maxComputeSharedMemorySize, &on, err, sizeof err) : NULL;
     if (pk && !o && w) {   // refused (err says why): the unpacked form from now on
-        VLOG("task shader %016llx: two workgroups a compute workgroup refused (%s): one each (DM_VK_MESH_PACK)", (unsigned long long)s->key, err);
+        VLOG("%s shader %016llx: two workgroups a compute workgroup refused (%s): one each (DM_VK_MESH_PACK)", stage_name(s->e->stage), (unsigned long long)s->key, err);
         free(w); free(fz); pthread_mutex_lock(&g_mu); d->pk_bad = 1; pthread_mutex_unlock(&g_mu); return cs_of(s, gl, gm, 0);
     }
-    if (pk && o) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) VLOG("task shader %016llx: two of its workgroups a compute workgroup of 64 (DM_VK_MESH_PACK)", (unsigned long long)s->key); }
+    if (pk && o) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) VLOG("%s shader %016llx: two of its workgroups a compute workgroup of 64 (DM_VK_MESH_PACK)", stage_name(s->e->stage), (unsigned long long)s->key); }
     memu_dump(s->key, gl | gm << 1 | pk << 2, w, nb / 4, o, on);   // PEANUTS(plus): DM_VK_MEMU_DUMP (above)
     VkShaderModule mod = o ? make_module(o, on) : VK_NULL_HANDLE;
     free(w); free(fz); free(o);

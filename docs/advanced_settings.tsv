@@ -574,6 +574,8 @@ DM_VK_FSR3_SHARP	developer	Graphics			text			both
 DM_VK_FSR3_WAVE	developer	Diagnostics			text		1 (quad shuffles) with Turnip, 0 with other drivers	both						
 DM_VK_FSR_SHARP	developer	Graphics			text			both						
 DM_VK_GATE_EVENT	developer	Graphics			text			both						
+DM_VK_GDELTA	developer	Graphics			text			both						
+DM_VK_GDELTA_CHECK	developer	Diagnostics			text			both						
 DM_VK_GMEM_FAST	developer	Graphics			text			both			vk_tune			
 DM_VK_GMEM_FAST_KEYS	developer	Graphics			text			both			vk_tune			
 DM_VK_GMEM_REACH	developer	Diagnostics			text			both						
@@ -809,6 +811,7 @@ DM_VK_SLOT_POOL	developer	Memory			text			both
 DM_VK_SPARSE_DENSE_MB	developer	Graphics			text			both						
 DM_VK_SPARSE_LEVELS	developer	Graphics			text			both						
 DM_VK_SPARSE_PLAIN_TRACK	developer	Graphics			text			both						
+DM_VK_SPARSE_PROBE	developer	Diagnostics			text			both						
 DM_VK_SPARSE_RES	developer	Graphics			text			both						
 DM_VK_SPARSE_RES_MB	developer	Graphics			text			both						
 DM_VK_SPEC_FOLD	developer	Graphics			text			both						
