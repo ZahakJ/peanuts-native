@@ -56,7 +56,8 @@ vk_opt	mesh_rc mesh_rt mesh_rtx mesh_pack pass_split_busy gpu_summary
 # Not DM_VK_GMEM_FAST (plus35-plus41: raw loads looked up once per base pointer): measured a loss once correct (plus40 on the AYN Thor: the sky layers' vertex shader
 # about 300 ns a vertex against 75 without it, 27,393 instructions against 14,887, still 48 registers and 4 waves); docs/reference/shaders.md "Raw global memory
 # loads one block each on Turnip"
-vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_OQ_REUSE=2
+# PEANUTS(plus) plus44: raw global memory loads at guest + delta through one sparse buffer over the guest block (DM_VK_GDELTA, vka_gdelta.c; Turnip only, off elsewhere)
+vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_OQ_REUSE=2 DM_VK_GDELTA=1
 
 # ---- Shader split (shader_split.py) ----
 shader_groups	/Shader/=shader /Effect/=effect /Lib/=lib /UI/=layout
