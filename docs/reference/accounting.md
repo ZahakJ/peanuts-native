@@ -118,3 +118,56 @@ It is on in Ocarina of Time's profile. It is a candidate to become default-on fo
 ### Submission parts
 
 Cutting parts by recording time (`DM_VK_CHUNK_US=0`, `_FIRST=0`) was also tested. Standing, over 4 rounds, it changes nothing: GPU ±0.1 %.
+
+### Render passes (plus53)
+
+#### Shader lab on the scene pass's pixel and vertex shaders
+
+Pixel shaders checked: 1e4d2630, 560bba8a, 5684f5e6, f48e7950, 00ce4088. Vertex shader checked: b1f06157.
+
+- **No lowering pathology.** Unlike the mesh emulation, these shaders contain no subgroup operations, derivatives, dynamic array indexing or integer division.
+- **The variants that apply barely move the counts.** `nonan` saves 1–2 % of the instructions and `nokill` saves 0–1 instructions.
+- **The heavy materials are close to the guest's size.** They run 2,000–2,450 driver instructions, about 1.13× the guest without NOPs, with 32 registers and 6 waves.
+
+#### Fragments by pixel shader
+
+These counts come from split frames: each draw's fragment invocations, with its depth state.
+
+| Source | Fragments a frame |
+|---|---|
+| All draws | 9.4 M |
+| Draws drawn through compute (mesh emulation) | 22 % |
+| Draws testing depth EQUAL (the material colour draws after a depth prepass) | 10 % |
+| Draws writing depth | 27 % |
+
+- **The scene's opaque materials are cheap in fragments.** For example, 1e4d2630 runs 106k fragments a frame over 143 draws.
+- **Most fragments are full-screen passes.** Many of them cover 960x540 once each, with no depth test.
+- **The depth prepass exists.** The colour draws use EQUAL. LRZ passes 96 % of pixels, which is expected after a prepass, and RB rejects 13 % (Z fail per Z pass 0.15).
+
+#### a7xx counters (KGSL, standing)
+
+| Counter | Value |
+|---|---|
+| SP busy: long sync (memory, texture) | 60 % |
+| SP busy: short sync | 28 % |
+| SP busy: NOP | 12 % |
+| ALU working | 25 % of SP busy |
+| Texture L1 miss | 37 % |
+| DRAM traffic | 206 MB read and 155 MB write a frame, 7.1 GB/s |
+
+The mesh emulation's arena reserves 50 MB a frame. The compute forms write it and the vertex shaders read it back, where the console keeps mesh output on chip.
+
+#### Where the scene pass's time is
+
+The 960x540 pass opens about 19 times a frame. Most openings are a few draws between mesh-emulation batches, and they cost 0.02–0.08 ms each: Turnip renders them in system memory, so they pay no load or store.
+
+The time sits in one opening: the material colour pass, about 11 ms with 194 draws and 166 occlusion queries.
+
+#### Other costly single steps
+
+| Step | Time | Cause |
+|---|---|---|
+| Volumetric 480x270, one draw of 5ad65c0e | 2.7 ms | 4.9× the guest in the driver (8,169 instructions, 668 COV, 48 registers, 4 waves) |
+| The game's own compute | about 3 ms + 2.6 ms | |
+
+5ad65c0e and 178b4138 (5.7×) are the remaining translation outliers. Their bitcast and COV counts point to emulated packed-half math (the guest's HADD2/HFMA2). That is in the offline translator, not in the replay.
