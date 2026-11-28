@@ -1441,6 +1441,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     // ---- The host's side of the Activity: input devices, audio focus and route, motion, lifecycle ----
     private void hostSetup() {
+        if (resumedNow) dev.peanuts.overlay.FramesFile.start(this);   // PEANUTS(plus): ctl/frames.json (onResume starts it too: the start can come after the first onResume)
         presentationDeadlineUpdate();   // PEANUTS: publish the initial display deadline once the host is ready
         inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         inputManager.registerInputDeviceListener(this, ui);

@@ -241,8 +241,9 @@ static void mt_urgent_extras(uint64_t g_lo, uint64_t g_hi, const vkmt_sys *s) {
 static void *mt_main(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "dm-memtrim");
     // PEANUTS(plus): a background thread: nice 10, so its page walks and pageouts take cores the game's threads leave (it was the busiest thread in long frames
-    // while loading; DM_VK_MEM_TRIM_NICE=<n>, 0 = as before)
-    { int nv = VKA_ENV("DM_VK_MEM_TRIM_NICE", 10); if (nv > 0) setpriority(PRIO_PROCESS, (id_t)gettid(), nv); }
+    // while loading; DM_VK_MEM_TRIM_NICE=<n>, default 0 = as before: three of four runs at nice 10 or after it were killed by the low-memory killer while loading, the pager
+    // having paged 0.6-1.1 GB out instead of 1.8, so it stays at the default priority until that is understood)
+    { int nv = VKA_ENV("DM_VK_MEM_TRIM_NICE", 0); if (nv > 0) setpriority(PRIO_PROCESS, (id_t)gettid(), nv); }
     int stat_on = VKA_ENV("DM_MEM_STAT", 1) != 0, pager = atomic_load(&g_on);
     size_t pg = (size_t)getpagesize();
     uint64_t last_line = 0, last_rss = 0, last_urgent_line = 0, last_pager_line = 0, last_extras = 0, burst_until = 0; uint32_t pass = 0; int last_level = 0, maps_age = 0, reds = 0;
