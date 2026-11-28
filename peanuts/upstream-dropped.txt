@@ -6,7 +6,6 @@ dm/games/0400245021D2C000/*	Switch 2 game profile: Peanuts Native supports Switc
 dm/games/040032B023CA4000/*	Switch 2 game profile: Peanuts Native supports Switch 1 games only (owner, 2026-11-26); Peanuts Native+ keeps Splatoon Raiders (0400380020056000, PEANUTS(plus))
 dm/games/04003F40232DE000/*	Switch 2 game profile: Peanuts Native supports Switch 1 games only (owner, 2026-11-26); Peanuts Native+ keeps Splatoon Raiders (0400380020056000, PEANUTS(plus))
 dm/games/040041E0212AE000/*	Switch 2 game profile: Peanuts Native supports Switch 1 games only (owner, 2026-11-26); Peanuts Native+ keeps Splatoon Raiders (0400380020056000, PEANUTS(plus))
-dm/games/0400486024DEC000/*	Switch 2 game profile: Peanuts Native supports Switch 1 games only (owner, 2026-11-26); Peanuts Native+ keeps Splatoon Raiders (0400380020056000, PEANUTS(plus))
 dm/games/04004D300C5AE001/*	Switch 2 game profile: Peanuts Native supports Switch 1 games only (owner, 2026-11-26); Peanuts Native+ keeps Splatoon Raiders (0400380020056000, PEANUTS(plus))
 dm/games/0400569027BF4000/*	Switch 2 game profile: Peanuts Native supports Switch 1 games only (owner, 2026-11-26); Peanuts Native+ keeps Splatoon Raiders (0400380020056000, PEANUTS(plus))
 dm/games/040074A01BF12000/*	Switch 2 game profile: Peanuts Native supports Switch 1 games only (owner, 2026-11-26); Peanuts Native+ keeps Splatoon Raiders (0400380020056000, PEANUTS(plus))
@@ -18,10 +17,8 @@ dm/games/0400A3A01EE4C000/*	Switch 2 game profile: Peanuts Native supports Switc
 dm/games/0400C3F00006E000/*	Switch 2 game profile: Peanuts Native supports Switch 1 games only (owner, 2026-11-26); Peanuts Native+ keeps Splatoon Raiders (0400380020056000, PEANUTS(plus))
 dm/games/0400C76024710000/*	Switch 2 game profile: Peanuts Native supports Switch 1 games only (owner, 2026-11-26); Peanuts Native+ keeps Splatoon Raiders (0400380020056000, PEANUTS(plus))
 dm/games/0400D4201C6EA000/*	Switch 2 game profile: Peanuts Native supports Switch 1 games only (owner, 2026-11-26); Peanuts Native+ keeps Splatoon Raiders (0400380020056000, PEANUTS(plus))
-dm/games/0400E88025B1A000/*	Switch 2 game profile: Peanuts Native supports Switch 1 games only (owner, 2026-11-26); Peanuts Native+ keeps Splatoon Raiders (0400380020056000, PEANUTS(plus))
 dm/host/android/dkb_wide.c	Donkey Kong Bananza (Switch 2) aspect gates, OBS_DKB_WIDE
 dm/host/android/mkw_wide.c	Mario Kart World (Switch 2) aspect gates, OBS_MKW_WIDE
-dm/host/android/oot_wide.c	Ocarina of Time (Switch 2 profile 0400486024DEC000) aspect gates, OBS_OOT_WIDE
 dm/host/android/mtf_size.c	Mario Tennis Fever (Switch 2) scene size gate, OBS_MTF_SIZE
 dm/host/android/pkp_aspect.c	Pokopia (Switch 2) camera gates, OBS_PKP_*
 dm/host/tests/t_dkb_wide.c	test of dkb_wide.c
