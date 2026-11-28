@@ -53,8 +53,10 @@ vk_opt	mesh_rc mesh_rt mesh_rtx pass_split_busy gpu_summary
 # (docs/reference/shaders.md "Pixel shaders at reduced precision")
 # plus35: counted occlusion queries reused every other occurrence of a report address (DM_VK_OQ_REUSE=2: plus34's A/B on the AYN Thor, GPU -27 % against every report
 # counted, no pop-in seen; docs/reference/rendering.md "Counted occlusion queries cost a tenth of the GPU time"), and the sky layers' vertex shaders' raw loads looked up
-# once per base pointer (DM_VK_GMEM_FAST, these five keys first; docs/reference/shaders.md "Raw global memory loads one block each on Turnip")
-vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_OQ_REUSE=2 DM_VK_GMEM_FAST=1 DM_VK_GMEM_FAST_KEYS=b1f06157308e3b22,f8ead72a83b146b7,e9d9c742fbde9072,9505901b92ceaed0,86c334c437f15552
+# once per base pointer (DM_VK_GMEM_FAST, these five keys first; docs/reference/shaders.md "Raw global memory loads one block each on Turnip"). plus37: one copy
+# (=2: plus35's two copies left the vertex shader at 48 registers and 4 waves, -7.6 % per 1,000 draws), and the volumetric pixel shader 5ad65c0eefd09c7f (110 raw
+# loads, 3.3 ms a frame at 480x270 in plus35's per-draw profile)
+vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_OQ_REUSE=2 DM_VK_GMEM_FAST=2 DM_VK_GMEM_FAST_KEYS=b1f06157308e3b22,f8ead72a83b146b7,e9d9c742fbde9072,9505901b92ceaed0,86c334c437f15552,5ad65c0eefd09c7f
 
 # ---- Shader split (shader_split.py) ----
 shader_groups	/Shader/=shader /Effect/=effect /Lib/=lib /UI/=layout
