@@ -118,6 +118,45 @@ typedef struct { size_t at; uint32_t r, ty, lo, hi, n, blk; int g; } site;   // 
 
 // The pool entry index of address a (u64 id) by the table's search, unrolled: 13 steps of two table reads and a select, no loop (entries sorted by start, unused
 // ones at ~0; entry 0 empty). → the index (a uint id)
+// PEANUTS(plus): mode 2, a base pointer kept in a Function variable (the translator's registers): a load of a variable the function stores exactly once, the store's
+// block dominating the call's, reads the stored value; the tracing goes on through it (Ocarina of Time's task shader 99280b7b8aae78df: its meshlet pointer is loaded
+// from a storage buffer into a register, then read for each of its eight raw loads)
+typedef struct { size_t ma, me; uint32_t bound, *lab, *succ, *soff; int nb; uint32_t *bix; uint32_t *vst_n, *vst_val, *vst_blk; } fcfg;
+static void cfg_free(fcfg *c) { free(c->lab); free(c->succ); free(c->soff); free(c->bix); free(c->vst_n); free(c->vst_val); free(c->vst_blk); memset(c, 0, sizeof *c); }
+static int cfg_build(fcfg *c, const uint32_t *w, size_t ma, size_t me, uint32_t bound) {   // 1 = built
+    memset(c, 0, sizeof *c); c->ma = ma; c->me = me; c->bound = bound;
+    int nb = 0; size_t nsucc = 0;
+    for (size_t i = ma; i < me; i += w[i] >> 16) { uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (op == OpLabel) nb++;
+        if (op == OpBranch) nsucc += 1; else if (op == OpBranchConditional) nsucc += 2; else if (op == OpSwitch) nsucc += (len - 2) / 2 + 1; }
+    c->lab = calloc((size_t)nb + 1, sizeof *c->lab); c->soff = calloc((size_t)nb + 2, sizeof *c->soff); c->succ = calloc(nsucc + 1, sizeof *c->succ);
+    c->bix = calloc(bound, sizeof *c->bix); c->vst_n = calloc(bound, sizeof *c->vst_n); c->vst_val = calloc(bound, sizeof *c->vst_val); c->vst_blk = calloc(bound, sizeof *c->vst_blk);
+    if (!c->lab || !c->soff || !c->succ || !c->bix || !c->vst_n || !c->vst_val || !c->vst_blk) return 0;
+    int b = -1; size_t ns = 0; uint32_t cur = 0;
+    for (size_t i = ma; i < me; i += w[i] >> 16) { uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (op == OpLabel) { b++; c->lab[b] = cur = w[i + 1]; if (cur < bound) c->bix[cur] = (uint32_t)b + 1; c->soff[b] = (uint32_t)ns; continue; }
+        if (op == OpBranch) c->succ[ns++] = w[i + 1];
+        else if (op == OpBranchConditional) { c->succ[ns++] = w[i + 2]; c->succ[ns++] = w[i + 3]; }
+        else if (op == OpSwitch) { c->succ[ns++] = w[i + 2]; for (uint32_t j = 4; j < len; j += 2) c->succ[ns++] = w[i + j]; }
+        else if (op == OpStore && w[i + 1] < bound) { c->vst_n[w[i + 1]]++; c->vst_val[w[i + 1]] = w[i + 2]; c->vst_blk[w[i + 1]] = cur; }
+        else if ((op == OpAccessChain || op == OpInBoundsAccessChain || op == 67 /* OpPtrAccessChain */) && len >= 4 && w[i + 3] < bound) c->vst_n[w[i + 3]] += 100;   // (written through a part: not one store)
+        else if (op == OpFunctionCall || op == OpCopyMemory || op == OpCopyMemorySized) for (uint32_t j = 1; j < len; j++) if (w[i + j] < bound) c->vst_n[w[i + j]] += 100;
+    }
+    c->nb = b + 1; c->soff[c->nb] = (uint32_t)ns;
+    return 1;
+}
+static int cfg_dom(const fcfg *c, uint32_t a, uint32_t b) {   // block a dominates block b: b cannot be reached from the first block without a
+    if (a == b) return 1;
+    if (!c->nb || a >= c->bound || b >= c->bound || !c->bix[a] || !c->bix[b]) return 0;
+    if (c->lab[0] == a) return 1;
+    uint8_t *seen = calloc((size_t)c->nb, 1); int *q = malloc((size_t)c->nb * sizeof *q); if (!seen || !q) { free(seen); free(q); return 0; }
+    int h = 0, t = 0, ia = (int)c->bix[a] - 1, ib = (int)c->bix[b] - 1, hit = 0; seen[0] = 1; q[t++] = 0;
+    while (h < t && !hit) { int x = q[h++];
+        for (uint32_t k = c->soff[x]; k < c->soff[x + 1]; k++) { uint32_t s = c->succ[k]; if (s >= c->bound || !c->bix[s]) continue; int y = (int)c->bix[s] - 1;
+            if (y == ia || seen[y]) continue; if (y == ib) { hit = 1; break; } seen[y] = 1; q[t++] = y; } }
+    free(seen); free(q);
+    return !hit;
+}
 typedef struct { mod *m; ob *o; uint32_t tu, tl, tb, v2, puni, table, cmem; } emit_ctx;
 static uint32_t search(emit_ctx *c, uint32_t a) {
     mod *m = c->m; ob *o = c->o; uint32_t lo = c_u(m, c->tu, 0), U1 = c_u(m, c->tu, 1), U8 = c_u(m, c->tu, 8);
@@ -150,6 +189,7 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
     uint32_t *res = NULL, *mapS = NULL, *mapF = NULL, *blk = NULL, *tailof = NULL; size_t ntail = 0; grp *gs = NULL; site *ss = NULL; int ng = 0, ns = 0;   // tailof: pairs (a split block's label, its last block)
     ob out = {0}, fast = {0}, slow = {0};
     uint8_t *helper = NULL;
+    fcfg cfg; memset(&cfg, 0, sizeof cfg); int have_cfg = 0;   // PEANUTS(plus): mode 2's variables stored once (below)
     if (nw < 5 || w[0] != 0x07230203 || !w[3] || w[3] > 0x400000) { if (err) snprintf(err, errn, "not a SPIR-V module"); return NULL; }
     uint32_t bound = w[3]; m->next = bound;
     m->def = calloc(bound, sizeof *m->def); helper = calloc(bound, 1); blk = calloc(bound, sizeof *blk);
@@ -162,7 +202,7 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
         if (op == OpFunction && !m->fn0) m->fn0 = i;
         uint32_t r = result_only(op) ? (len >= 2 ? w[i + 1] : 0) : !no_result(op) && len >= 3 ? w[i + 2] : 0;
         if (r && r < bound && !m->def[r]) m->def[r] = (uint32_t)i;
-        if (op == OpEntryPoint) { nentry++; entry = len >= 3 ? w[i + 2] : 0; ep_at = i; if (w[i + 1] != 0 && (mode != 2 || (w[i + 1] != 4 && w[i + 1] != 5))) { QUIET(); } }   // (mode 2: vertex, fragment, compute)
+        if (op == OpEntryPoint) { nentry++; entry = len >= 3 ? w[i + 2] : 0; ep_at = i; if (w[i + 1] != 0 && (mode != 2 || (w[i + 1] != 4 && w[i + 1] != 5 && w[i + 1] != 5364 && w[i + 1] != 5365))) { QUIET(); } }   // (mode 2: vertex, fragment, compute; PEANUTS(plus): task and mesh, vka_memu)
         if (op == OpCapability && len >= 2 && w[i + 1] == CapInt64) int64 = 1;
         i += len;
     }
@@ -199,6 +239,23 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
         f = e + (w[e] >> 16);
     }
     if (!ma) FAIL("no entry function");
+    // PEANUTS(plus): mode 2, an entry function that only calls the shader's body (the library's task and mesh modules: main calls the translated body, which makes the
+    // raw load calls): that body is the function rewritten, in place (one copy, nothing dispatches to it)
+    if (mode == 2) {
+        int ncall = 0; for (size_t i = ma + (w[ma] >> 16); i < me; i += w[i] >> 16) if ((w[i] & 0xffff) == OpFunctionCall && (w[i] >> 16) >= 4 && w[i + 3] < bound && helper[w[i + 3]]) ncall++;
+        if (ncall < 4) {
+            size_t ba = 0, be = 0; int best = 0;
+            for (size_t f = m->fn0; f < nw;) {
+                if ((w[f] & 0xffff) != OpFunction) { f += w[f] >> 16; continue; }
+                size_t e = f; while (e < nw && (w[e] & 0xffff) != OpFunctionEnd) e += w[e] >> 16;
+                int c = 0, np = 0; for (size_t i = f + (w[f] >> 16); i < e; i += w[i] >> 16) if ((w[i] & 0xffff) == OpFunctionParameter) np++;
+                if (!np && w[f + 2] < bound && !helper[w[f + 2]]) for (size_t i = f + (w[f] >> 16); i < e; i += w[i] >> 16) if ((w[i] & 0xffff) == OpFunctionCall && (w[i] >> 16) >= 4 && w[i + 3] < bound && helper[w[i + 3]]) c++;
+                if (c > best) { best = c; ba = f; be = e; }
+                f = e + (w[e] >> 16);
+            }
+            if (best >= 4) { ma = ba; me = be; entry = w[ba + 2]; }
+        }
+    }
     // the entry function: blocks, what it may not do, its helper calls
     uint32_t cur = 0; size_t first_nonvar = 0; uint32_t first_label = 0;
     ss = calloc(nw / 6 + 1, sizeof *ss);
@@ -227,6 +284,7 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
     // each call's base pointer: the one loaded value (a load of a uniform, storage or push-constant pointer) the address words are sums of, through casts
     gs = calloc((size_t)ns + 1, sizeof *gs);
     if (!gs) FAIL("out of memory");
+    have_cfg = mode == 2 && cfg_build(&cfg, w, ma, me, bound);   // PEANUTS(plus): (cfg_dom)
     for (int s = 0; s < ns; s++) {
         uint32_t leaf[2] = {0, 0}; int bad = 0;
         // a call in a loop header stays a call: a split would move the header's merge instruction away from the block the back edge enters
@@ -240,6 +298,8 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
                 if (op == OpIAdd) { if (sp < 31) { stack[sp++] = w[m->def[v] + 3]; stack[sp++] = w[m->def[v] + 4]; } else bad = 1; continue; }
                 if (op == OpLoad) {
                     uint32_t pty = ty_of(m, w[m->def[v] + 3]); uint32_t sc = op_at(m, pty) == OpTypePointer ? w[m->def[pty] + 2] : 99;
+                    uint32_t pv = w[m->def[v] + 3];   // PEANUTS(plus): a variable stored once, the store dominating the call: its stored value
+                    if (have_cfg && sc == SCFunction && pv < bound && op_at(m, pv) == OpVariable && cfg.vst_n[pv] == 1 && cfg_dom(&cfg, cfg.vst_blk[pv], ss[s].blk)) { if (sp < 32) stack[sp++] = cfg.vst_val[pv]; continue; }
                     if (sc == 2 || sc == 12 || sc == 9 || sc == 0) { if (nleaf++ == 0) leaf[h] = v; else bad = 1; }
                 }
             }
@@ -460,6 +520,7 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
     out.w[3] = m->next;
     res = out.w; out.w = NULL; *out_nw = out.n;
 done:
+    cfg_free(&cfg);   // PEANUTS(plus)
     free(m->def); free(helper); free(blk); free(gs); free(ss); free(mapS); free(mapF); free(tailof); free(m->gl.w); free(out.w); free(fast.w); free(slow.w);
     return res;
 #undef FAIL

@@ -558,10 +558,11 @@ static void relax_words(const dmsh_vk_entry *e, uint32_t **w, size_t *nb) {
 // copy of its entry function and the original run after it only when the fast one missed; 2: the fast copy alone, a call out of its entry's range looked up by itself
 // in a branch, so no second copy holds registers; for pixel and compute shaders too (vka_spvgmem.c). DM_VK_GMEM_FAST_KEYS=<key>[,...]: only those vertex shaders
 // ("all": every one, over a profile's list)
+__thread int vka_gmem_skip;   // PEANUTS(plus): set by vka_memu.c cs_of for a compute form from the library's own words
 static void gmem_words(const vka_shlib *L, const dmsh_vk_entry *e, uint32_t **w, size_t *nb) {
     pthread_once(&g_rx_once, rx_init);
-    if (!g_rx.gm || !e || !L) return;
-    if (e->stage != DMSH_VK_STAGE_VS && (g_rx.gm != 2 || (e->stage != DMSH_VK_STAGE_FS && e->stage != DMSH_VK_STAGE_CS))) return;   // (one copy: pixel and compute shaders too)
+    if (!g_rx.gm || vka_gmem_skip || !e || !L) return;
+    if (e->stage != DMSH_VK_STAGE_VS && (g_rx.gm != 2 || (e->stage != DMSH_VK_STAGE_FS && e->stage != DMSH_VK_STAGE_CS && e->stage != DMSH_VK_STAGE_TS && e->stage != DMSH_VK_STAGE_MS))) return;   // (one copy: pixel and compute shaders too; PEANUTS(plus): task and mesh shaders, whose compute forms vka_memu.c makes from these words)
     if (g_rx.ngk) { int in = 0; for (int i = 0; i < g_rx.ngk; i++) if (g_rx.gkey[i] == e->key) in = 1; if (!in) return; }
     const dmsh_vk_bind *b = vka_shlib_binds(L, e); int t = -1;
     for (int i = 0; i < e->bind_count; i++) if (b[i].kind == DMSH_VK_KIND_GMEM_MAP) { t = i; break; }

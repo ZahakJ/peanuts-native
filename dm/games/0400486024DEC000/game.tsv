@@ -56,7 +56,9 @@ vk_opt	mesh_rc mesh_rt mesh_rtx pass_split_busy gpu_summary
 # once per base pointer (DM_VK_GMEM_FAST, these five keys first; docs/reference/shaders.md "Raw global memory loads one block each on Turnip"). plus37: one copy
 # (=2: plus35's two copies left the vertex shader at 48 registers and 4 waves, -7.6 % per 1,000 draws), and the volumetric pixel shader 5ad65c0eefd09c7f (110 raw
 # loads, 3.3 ms a frame at 480x270 in plus35's per-draw profile)
-vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_OQ_REUSE=2 DM_VK_GMEM_FAST=2 DM_VK_GMEM_FAST_KEYS=b1f06157308e3b22,f8ead72a83b146b7,e9d9c742fbde9072,9505901b92ceaed0,86c334c437f15552,5ad65c0eefd09c7f
+# plus39: the mesh emulation's task shader 99280b7b8aae78df (8 raw loads through one base pointer, 12 ms a frame in 736 workgroups on the AYN Thor) and mesh shaders
+# eb021183bf9b0092 (73 through 6), fed302d791a4ba43 and 65a079a285d693a0: their compute forms take the rewritten words (vka_memu.c cs_of; DM_VK_MESH_GMEM=0 live: the earlier forms)
+vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_OQ_REUSE=2 DM_VK_GMEM_FAST=2 DM_VK_GMEM_FAST_KEYS=b1f06157308e3b22,f8ead72a83b146b7,e9d9c742fbde9072,9505901b92ceaed0,86c334c437f15552,5ad65c0eefd09c7f,99280b7b8aae78df,eb021183bf9b0092,fed302d791a4ba43,65a079a285d693a0
 
 # ---- Shader split (shader_split.py) ----
 shader_groups	/Shader/=shader /Effect/=effect /Lib/=lib /UI/=layout

@@ -34,7 +34,8 @@ vka_memu_sh *vka_memu_of(vka_shader *s) {
     vka_memu_sh *d = s->memu_d;
     if (d) { pthread_mutex_unlock(&g_mu); return d->state > 0 ? d : NULL; }
     d = calloc(1, sizeof *d); char err[256] = ""; size_t nb = 0;
-    uint32_t *w = vka_shader_memu_words(s, &nb, err, sizeof err);
+    extern __thread int vka_gmem_skip; vka_gmem_skip = 1;   // PEANUTS(plus): the layout from the library's own words (cs_of)
+    uint32_t *w = vka_shader_memu_words(s, &nb, err, sizeof err); vka_gmem_skip = 0;
     if (w && vka_memu_layout_of(w, nb / 4, &d->L, err, sizeof err)) {
         d->state = 1;
         // The storage buffers its stage binds and the emulation's two, within the device's limit for one compute stage (Hokkaido #642). And its workgroup
@@ -69,29 +70,43 @@ static void memu_dump(uint64_t key, int gl, const uint32_t *src, size_t nsrc, co
     if (!dir || !vka_env_str("DM_VK_MEMU_DUMP", want, sizeof want)) return;
     snprintf(hex, sizeof hex, "%016llx", (unsigned long long)key); if (!strstr(want, hex)) return;
     for (int k = 0; k < 2; k++) { const uint32_t *w = k ? cs : src; size_t n = k ? ncs : nsrc; if (!w || !n) continue;
-        char p[512]; snprintf(p, sizeof p, "%s/memu-%s-%s%s.spv", dir, hex, k ? "cs" : "src", gl ? "-gl" : "");
+        char p[512]; snprintf(p, sizeof p, "%s/memu-%s-%s%s%s.spv", dir, hex, k ? "cs" : "src", gl & 1 ? "-gl" : "", gl & 2 ? "-gm" : "");
         FILE *f = fopen(p, "wb"); if (!f) { VRED("DM_VK_MEMU_DUMP: cannot write %s", p); continue; }
         fwrite(w, 4, n, f); fclose(f); VLOG("DM_VK_MEMU_DUMP: %s (%zu words)", p, n); }
 }
-vka_shader *vka_memu_cs_of(vka_shader *s, int gl) {
+// PEANUTS(plus): two compute forms of a shader whose raw loads DM_VK_GMEM_FAST=2 rewrites (vka_shader.c gmem_words, vka_spvgmem.c): gm 1 from the rewritten words
+// (its key XOR VKA_MEMU_KEY_GM), gm 0 from the library's own. DM_VK_MESH_GMEM (live; default 1) picks the one a batch dispatches, so an A/B phase can compare them;
+// a shader the rewrite leaves as it is has one form
+static vka_shader *cs_of(vka_shader *s, int gl, int gm);
+vka_shader *vka_memu_cs_of(vka_shader *s, int gl) { return cs_of(s, gl, VKA_ENV("DM_VK_MESH_GMEM", 1) != 0); }
+static vka_shader *cs_of(vka_shader *s, int gl, int gm) {
     vka_memu_sh *d = vka_memu_of(s); if (!d) return NULL;
-    gl = gl && (s->e->flags & DMSH_VK_F_GL_DEPTH) ? 1 : 0;
-    pthread_mutex_lock(&g_mu); vka_shader *have = d->cs[gl]; pthread_mutex_unlock(&g_mu);
+    gl = gl && (s->e->flags & DMSH_VK_F_GL_DEPTH) ? 1 : 0; gm = gm ? 1 : 0;
+    pthread_mutex_lock(&g_mu); vka_shader *have = d->cs[gl][gm]; int same = d->gm_same; pthread_mutex_unlock(&g_mu);
     if (have) return have;
+    if (gm && same > 0) return cs_of(s, gl, 0);
     char err[256] = ""; size_t nb = 0, fn = 0, on = 0;
-    uint32_t *w = vka_shader_memu_words(s, &nb, err, sizeof err);
+    extern __thread int vka_gmem_skip;
+    vka_gmem_skip = !gm; uint32_t *w = vka_shader_memu_words(s, &nb, err, sizeof err); vka_gmem_skip = 0;
+    if (gm && w && !same) {   // the rewrite left it as it is: the one form
+        size_t n0 = 0; char e0[64]; vka_gmem_skip = 1; uint32_t *w0 = vka_shader_memu_words(s, &n0, e0, sizeof e0); vka_gmem_skip = 0;
+        int eq = w0 && n0 == nb && !memcmp(w0, w, nb); free(w0);
+        pthread_mutex_lock(&g_mu); d->gm_same = eq ? 1 : -1; pthread_mutex_unlock(&g_mu);
+        if (eq) { free(w); return cs_of(s, gl, 0); }
+    }
     uint32_t *fz = w ? vka_spv_spec_freeze(w, nb / 4, DMSH_VK_SPEC_GL_DEPTH, (uint32_t)gl, &fn) : NULL;   // (folded: Qualcomm's lanes read 0 in a compute module with a specialization constant)
     uint32_t *o = w ? vka_memu_cs(fz ? fz : w, fz ? fn : nb / 4, &on, err, sizeof err) : NULL;
-    memu_dump(s->key, gl, w, nb / 4, o, on);   // PEANUTS(plus): DM_VK_MEMU_DUMP (above)
+    memu_dump(s->key, gl | gm << 1, w, nb / 4, o, on);   // PEANUTS(plus): DM_VK_MEMU_DUMP (above)
     VkShaderModule mod = o ? make_module(o, on) : VK_NULL_HANDLE;
     free(w); free(fz); free(o);
-    if (!mod) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) VRED("%s shader %016llx: its compute form not made (%s); its draws are skipped", stage_name(s->e->stage), (unsigned long long)s->key, err[0] ? err : "vkCreateShaderModule failed"); return NULL; }
-    dmsh_vk_entry *e = malloc(sizeof *e); *e = d->ce; e->key = s->key ^ VKA_MEMU_KEY_CS ^ (gl ? VKA_MEMU_KEY_GL : 0);
+    if (!mod) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) VRED("%s shader %016llx: its compute form%s not made (%s); its draws are skipped", stage_name(s->e->stage), (unsigned long long)s->key,
+                                                                         gm ? " with raw loads by base pointer" : "", err[0] ? err : "vkCreateShaderModule failed"); return NULL; }
+    dmsh_vk_entry *e = malloc(sizeof *e); *e = d->ce; e->key = s->key ^ VKA_MEMU_KEY_CS ^ (gl ? VKA_MEMU_KEY_GL : 0) ^ (gm ? VKA_MEMU_KEY_GM : 0);
     e->flags &= (uint16_t)~DMSH_VK_F_GL_DEPTH;   // (the depth convention is in the module)
     vka_shader *v = derive(s, e, mod, 1);
     pthread_mutex_lock(&g_mu);
-    if (d->cs[gl]) { vka_shader *h = d->cs[gl]; pthread_mutex_unlock(&g_mu); vk.vkDestroyShaderModule(V.dev, mod, NULL); free(v); free(e); return h; }
-    d->cs[gl] = v; pthread_mutex_unlock(&g_mu);
+    if (d->cs[gl][gm]) { vka_shader *h = d->cs[gl][gm]; pthread_mutex_unlock(&g_mu); vk.vkDestroyShaderModule(V.dev, mod, NULL); free(v); free(e); return h; }
+    d->cs[gl][gm] = v; pthread_mutex_unlock(&g_mu);
     return v;
 }
 vka_shader *vka_memu_vs_of(vka_shader *s) {
@@ -110,12 +125,12 @@ vka_shader *vka_memu_vs_of(vka_shader *s) {
     return v;
 }
 vka_shader *vka_memu_by_key(uint64_t key) {
-    static const uint64_t tag[3] = {VKA_MEMU_KEY_CS, VKA_MEMU_KEY_CS ^ VKA_MEMU_KEY_GL, VKA_MEMU_KEY_VS};
-    for (int i = 0; i < 3; i++) {
+    static const uint64_t tag[5] = {VKA_MEMU_KEY_CS, VKA_MEMU_KEY_CS ^ VKA_MEMU_KEY_GL, VKA_MEMU_KEY_VS, VKA_MEMU_KEY_CS ^ VKA_MEMU_KEY_GM, VKA_MEMU_KEY_CS ^ VKA_MEMU_KEY_GL ^ VKA_MEMU_KEY_GM};   // PEANUTS(plus): the last two
+    for (int i = 0; i < 5; i++) {
         uint64_t k = key ^ tag[i];
         if (!vka_shader_lib_has(k)) continue;
         vka_shader *s = vka_shader_by_key(k); if (!s || !s->e || s->e->stage < DMSH_VK_STAGE_TS) continue;
-        return i < 2 ? vka_memu_cs_of(s, i == 1) : vka_memu_vs_of(s);
+        return i < 2 ? cs_of(s, i == 1, 0) : i == 2 ? vka_memu_vs_of(s) : cs_of(s, i == 4, 1);
     }
     return NULL;
 }

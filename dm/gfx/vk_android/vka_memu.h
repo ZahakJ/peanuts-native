@@ -14,10 +14,11 @@ typedef struct vka_memu_sh {
     vka_memu_layout L;
     uint32_t nsb;                    // its storage buffer descriptors (with the emulation's two: within maxPerStageDescriptorStorageBuffers)
     dmsh_vk_entry ce, ve;            // the entries of its compute form (the stage compute) and of its vertex shader (no binding)
-    struct vka_shader *cs[2], *vs;
+    struct vka_shader *cs[2][2], *vs; int gm_same;   // PEANUTS(plus): cs[gl][gm] (vka_memu.c cs_of); gm_same 1: the raw-load rewrite left the words as they are, -1 it did not
 } vka_memu_sh;
 #define VKA_MEMU_KEY_CS 0x4d454d555f43535full   // a compute form's key: the shader's key XOR this (XOR VKA_MEMU_KEY_GL for GL depth): no library key
 #define VKA_MEMU_KEY_GL 0x00000000474c3130ull
+#define VKA_MEMU_KEY_GM 0x474d454d5f460000ull   // PEANUTS(plus): a compute form from words DM_VK_GMEM_FAST=2 rewrote (vka_memu.c cs_of)
 #define VKA_MEMU_KEY_VS 0x4d454d555f56535full
 vka_memu_sh *vka_memu_of(struct vka_shader *s);                 // NULL: s cannot be drawn through compute (logged)
 struct vka_shader *vka_memu_cs_of(struct vka_shader *s, int gl); // its compute form, NULL = not made (logged)
