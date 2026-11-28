@@ -564,6 +564,7 @@ unsigned vka_shader_lib_differs(void);   // what the loaded library's modules do
 int vka_shader_lib_has(uint64_t key);       // key is an entry of the game's library
 int vka_shader_lib_stage_keys(int stage, uint64_t *out, int max);   // PEANUTS: the library's keys of one stage (count; -1 no library)
 int vka_shader_memu_key(uint64_t key);      // key is no library entry but a task / mesh shader's compute form or vertex shader (vka_memu.h VKA_MEMU_KEY_*: a run through compute)
+const char *vka_shader_tune_tag(void);   // PEANUTS(plus): "" or the pipeline cache file's tag while pixel shaders run at reduced precision (vka_shader.c DM_VK_SH_RELAX)
 uint32_t *vka_shader_memu_words(vka_shader *s, size_t *nb, char *err, size_t errn);   // a task / mesh shader's words for its compute form (vka_memu.c), malloc'd
 vka_shader *vka_shader_by_key(uint64_t key);   // the game library's shader of key (the library loaded first if needed); NULL = not there or refused
 VkShaderModule vka_shader_module(vka_shader *s, int variant);

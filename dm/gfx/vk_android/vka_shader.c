@@ -12,6 +12,9 @@
 #include "../nvn/dmsh_chain_vk.h"
 #include "game_profile.h"
 #include "vka_spvpatch.h"
+#include "vka_spvrelax.h"   // PEANUTS(plus): DM_VK_SH_RELAX
+#include <pthread.h>
+#include <zlib.h>
 #include "plat/plat.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -482,6 +485,68 @@ static const tp_ent *tabpool_of(const vka_shlib *L, const dmsh_vk_entry *e) {
 // PEANUTS end
 // A library module's words. With the mesh draws drawn through compute (V.memu, vka_memu.c), a pixel shader of per-primitive inputs is only ever drawn behind the generated
 // vertex shader: every module of it is made from its words with those inputs flat (vka_memu_fs_flat), so the variants and retypes made from them are too
+// PEANUTS(plus) begin: reduced precision in pixel shaders (vka_spvrelax.c has the why and the rules). DM_VK_SH_RELAX (restart; default 0, the profile's vk_tune may set
+// it): 0 off, 1 colour math from texels, half-float unpacks, constants and uniforms; 2 every float result (for shaders checked by eye). DM_VK_SH_RELAX_KEYS (restart):
+// which pixel shaders, comma separated: "all", keys (16 hex digits) and key:<mode> (that shader's own mode, 0 = left out); unset = all at DM_VK_SH_RELAX's mode,
+// set without "all" = only the keys named. Every module of a shader takes it (lib_words: its variants are made from these words). The driver's pipeline cache is
+// another file while it is on (vka_shader_tune_tag), so a run with it neither reads nor bloats the cache of a run without.
+// DM_VK_SH_FMINMAX=1 (restart; default 0, vk_tune may set it): every stage's NMin / NMax / NClamp (the library's NaN-exact min / max / clamp) made FMin / FMax /
+// FClamp (vka_spv_fminmax): the same results where the driver's own min / max return the other operand of a NaN, as the Adreno's are expected to; for measuring
+// what the N forms cost (DM_VK_SH_STATS) and for an A/B run. A NaN may then come out where Maxwell gives the other operand: look for black or white pixels
+enum { RX_KEYS = 128 };
+static struct { int mode, all, n, fmm; uint64_t key[RX_KEYS]; uint8_t m[RX_KEYS]; char tag[24]; } g_rx;
+static pthread_once_t g_rx_once = PTHREAD_ONCE_INIT;
+static _Atomic uint64_t g_rx_mods, g_rx_arith, g_rx_floats;
+static void rx_init(void) {
+    char b[32]; g_rx.mode = vka_env_str("DM_VK_SH_RELAX", b, sizeof b) ? atoi(b) : 0;
+    if (g_rx.mode < 0 || g_rx.mode > 2) { VRED("DM_VK_SH_RELAX=%d: 0, 1 or 2; off", g_rx.mode); g_rx.mode = 0; }
+    g_rx.fmm = vka_env_str("DM_VK_SH_FMINMAX", b, sizeof b) && atoi(b) == 1;
+    char *k = calloc(1, 4096); g_rx.all = 1;
+    if (k && vka_env_str("DM_VK_SH_RELAX_KEYS", k, 4096)) {
+        g_rx.all = 0;
+        for (char *t = strtok(k, ", "); t; t = strtok(NULL, ", ")) {
+            if (!strcmp(t, "all")) { g_rx.all = 1; continue; }
+            char *c = strchr(t, ':'); int m = c ? atoi(c + 1) : g_rx.mode; if (c) *c = 0;
+            if (strlen(t) != 16 || m < 0 || m > 2) { VRED("DM_VK_SH_RELAX_KEYS: %s is not <16 hex digits>[:0|1|2]", t); continue; }
+            if (g_rx.n < RX_KEYS) { g_rx.key[g_rx.n] = strtoull(t, NULL, 16); g_rx.m[g_rx.n++] = (uint8_t)m; }
+        }
+    }
+    if (g_rx.mode || g_rx.fmm) {
+        uLong crc = crc32(0L, Z_NULL, 0); crc = crc32(crc, (const Bytef *)&g_rx.mode, sizeof g_rx.mode); crc = crc32(crc, (const Bytef *)&g_rx.all, sizeof g_rx.all);
+        if (g_rx.fmm) crc = crc32(crc, (const Bytef *)&g_rx.fmm, sizeof g_rx.fmm);   // (a tag of the relax mode alone stays what it was)
+        crc = crc32(crc, (const Bytef *)g_rx.key, (uInt)(g_rx.n * sizeof *g_rx.key)); crc = crc32(crc, g_rx.m, (uInt)g_rx.n);
+        snprintf(g_rx.tag, sizeof g_rx.tag, "-sr%08lx", (unsigned long)crc);
+        VLOG("shader tuning: pixel shaders at reduced precision mode %d for %s%s%d listed (DM_VK_SH_RELAX, DM_VK_SH_RELAX_KEYS), min / max as FMin / FMax %s (DM_VK_SH_FMINMAX); pipeline cache file tag %s",
+             g_rx.mode, g_rx.all ? "all" : "only those listed", g_rx.all ? ", " : ": ", g_rx.n, g_rx.fmm ? "on" : "off", g_rx.tag);
+    }
+    free(k);
+}
+const char *vka_shader_tune_tag(void) { pthread_once(&g_rx_once, rx_init); return g_rx.tag; }
+static int rx_mode(uint64_t key) {
+    pthread_once(&g_rx_once, rx_init);
+    if (!g_rx.mode) return 0;
+    for (int i = 0; i < g_rx.n; i++) if (g_rx.key[i] == key) return g_rx.m[i];
+    return g_rx.all ? g_rx.mode : 0;
+}
+// Not for a shader that writes integer bits to a colour output (DMSH_VK_F_INT_OUT) nor for the module whose float outputs feed integer attachments as their bits
+// (vka_shader_fout_module, t_rx_bits): a value rounded to 16 bits would change the bits the target keeps
+static __thread int t_rx_bits;
+static void relax_words(const dmsh_vk_entry *e, uint32_t **w, size_t *nb) {
+    pthread_once(&g_rx_once, rx_init);
+    int mode = e && e->stage == DMSH_VK_STAGE_FS && !(e->flags & DMSH_VK_F_INT_OUT) && !t_rx_bits ? rx_mode(e->key) : 0;
+    if (e && g_rx.fmm) { int n = vka_spv_fminmax(*w, *nb / 4); static _Atomic uint64_t mods, ops; uint64_t k = atomic_fetch_add(&mods, 1) + 1, o = atomic_fetch_add(&ops, (uint64_t)n) + (uint64_t)n;
+                         if (n && (k <= 4 || !(k & (k - 1)))) VLOG("shader %016llx: %d NaN-exact min / max / clamp made FMin / FMax / FClamp (DM_VK_SH_FMINMAX); %llu modules, %llu in all", (unsigned long long)e->key, n, (unsigned long long)k, (unsigned long long)o); }
+    if (!mode) return;
+    size_t on = 0; vka_relax_stats st; char er[160];
+    uint32_t *o = vka_spv_relax(*w, *nb / 4, mode, &on, &st, er, sizeof er);
+    if (!o) { if (er[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("pixel shader %016llx: precision not reduced: %s", (unsigned long long)e->key, er); } return; }
+    uint64_t k = atomic_fetch_add(&g_rx_mods, 1) + 1, ar = atomic_fetch_add(&g_rx_arith, st.arith) + st.arith, fl = atomic_fetch_add(&g_rx_floats, st.floats) + st.floats;
+    if (k <= 16 || !(k & (k - 1)))
+        VLOG("pixel shader %016llx: %u of %u float results at reduced precision (mode %d), %u samples, %u kept 32-bit; %llu modules so far, %.0f %% of their float results",
+             (unsigned long long)e->key, st.arith, st.floats, mode, st.samples, st.highp, (unsigned long long)k, fl ? 100.0 * (double)ar / (double)fl : 0.0);
+    free(*w); *w = o; *nb = on * 4;
+}
+// PEANUTS(plus) end
 static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, size_t *nb, char *err, size_t errn) {
     uint32_t *w = vka_shlib_spirv(L, m, nb, err, errn);
     const tp_ent *tp = w ? tabpool_of(L, e) : NULL;   // PEANUTS: its arrays over tables of handles read through the pool (above)
@@ -492,6 +557,7 @@ static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dms
         if (o) { free(w); w = o; *nb = on * 4; }
         else if (e2[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("pixel shader %016llx: per-primitive inputs not made flat (%s): its pipelines are refused", (unsigned long long)e->key, e2); }
     }
+    if (w) relax_words(e, &w, nb);   // PEANUTS(plus): DM_VK_SH_RELAX
     return w;
 }
 // Turnip/A740 intermittently interpolates the Trails SC terrain normal sideways across 16-pixel squares. // PEANUTS (PR #164)
@@ -716,7 +782,7 @@ VkShaderModule vka_shader_fout_module(vka_shader *s, uint32_t umask, uint32_t sm
     pthread_mutex_unlock(&g_mu);
     VkShaderModule mod = VK_NULL_HANDLE; char err[256] = ""; int own = 0;
     const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, DMSH_VK_MOD_BASE);
-    size_t nb = 0; uint32_t *w = m ? lib_words(s->lib, s->e, m, &nb, err, sizeof err) : NULL;
+    t_rx_bits = 1; size_t nb = 0; uint32_t *w = m ? lib_words(s->lib, s->e, m, &nb, err, sizeof err) : NULL; t_rx_bits = 0;   // PEANUTS(plus): float outputs as bits: full precision
     if (w) prep_words(s->e, s->key, &w, &nb);
     size_t on = 0; uint32_t *o = w ? vka_spv_fout_retype(w, nb / 4, umask, smask, &on, err, sizeof err) : NULL;
     if (o) { VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = on * 4, .pCode = o};
