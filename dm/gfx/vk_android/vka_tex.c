@@ -3342,7 +3342,31 @@ static VkSamplerAddressMode wrap(int w) {
     default: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     }
 }
-static VkSampler sampler_of(const samp_par *p) {
+// PEANUTS(plus) begin: sampler tuning (live). DM_VK_ANISO_MAX=<n>: anisotropic filtering at most n (0, the default: the game's own, as before; 1: none), and
+// DM_VK_LOD_BIAS=<x>: x added to every sampler's LOD bias (0 the default; 0.5 takes the next smaller level half way sooner: fewer texels fetched, softer). The
+// Adreno filters each anisotropic sample in steps of its own, so 16x on a whole scene of oblique ground costs texture time the game budgeted on Ampere. A game's
+// value can come from its profile (game.tsv vk_tune). A change makes every sampler again: the registrations' resolved samplers and the recording thread's memos
+// are dropped (their versions bumped) and every registered sampler ID of the pool is written again at the next vka_tex_prepare
+static float g_st_cap = -1.f, g_st_bias = 0.f;   // the tuning the samplers were made with (-1: none checked yet)
+static unsigned g_st_hist[5];                     // samplers made, by the game's anisotropy: 1, 2, 4, 8, 16
+static void samp_tune_check(void) {   // under g_tmu
+    float cap = (float)VKA_ENVF("DM_VK_ANISO_MAX", 0), bias = (float)VKA_ENVF("DM_VK_LOD_BIAS", 0);
+    if (cap == g_st_cap && bias == g_st_bias) return;
+    int first = g_st_cap < 0; g_st_cap = cap; g_st_bias = bias;
+    if (first && !cap && !bias) return;
+    if (g_sres) memset(g_sres, 0, (size_t)g_nsres * sizeof *g_sres);
+    for (int id = 1; id < g_nsreg && id < 4096 * 4; id++) {
+        if (g_sver) atomic_fetch_add_explicit(&g_sver[id], 1, memory_order_release);
+        if (memcmp(&g_sreg[id], &(samp_par){0}, sizeof g_sreg[id])) dirty(&g_sdirty, &g_nsd, &g_sdcap, &g_sdflag, 4096 * 4, id);
+    }
+    VLOG("samplers: anisotropy at most %g%s, LOD bias %+g added (DM_VK_ANISO_MAX, DM_VK_LOD_BIAS); made so far by the game's anisotropy: 1x %u, 2x %u, 4x %u, 8x %u, 16x %u",
+         cap, cap ? "" : " (the game's)", bias, g_st_hist[0], g_st_hist[1], g_st_hist[2], g_st_hist[3], g_st_hist[4]);
+}
+static VkSampler sampler_of(const samp_par *gp) {
+    samp_par tp = *gp; const samp_par *p = &tp;
+    if (g_st_cap > 0 && tp.aniso > g_st_cap) tp.aniso = g_st_cap;
+    if (g_st_bias != 0) tp.lod_bias += g_st_bias;
+    // PEANUTS(plus) end
     for (int i = 0; i < g_nsamp; i++) if (!memcmp(&g_samp[i].p, p, sizeof *p)) return g_samp[i].s;
     // PEANUTS: direct descriptors use these sampler objects too, even when no bindless sampler table was allocated.
     if ((uint32_t)g_nsamp >= V.props.limits.maxSamplerAllocationCount) { VRED_ONCE("guest sampler cache reached the device sampler limit (%u)", V.props.limits.maxSamplerAllocationCount); return VK_NULL_HANDLE; }
@@ -3369,6 +3393,9 @@ static VkSampler sampler_of(const samp_par *p) {
     VkSampler s = VK_NULL_HANDLE;
     if (vk.vkCreateSampler(V.dev, &ci, NULL, &s)) return VK_NULL_HANDLE;
     g_samp = realloc(g_samp, (size_t)(g_nsamp + 1) * sizeof *g_samp); g_samp[g_nsamp++] = (samp_ent){*p, s};
+    { float a = gp->aniso; g_st_hist[a <= 1 ? 0 : a <= 2 ? 1 : a <= 4 ? 2 : a <= 8 ? 3 : 4]++;   // PEANUTS(plus): what the game asks, for DM_VK_ANISO_MAX
+      if (g_nsamp == 32 || g_nsamp == 256 || g_nsamp == 2048) VLOG("samplers: %d made; by the game's anisotropy: 1x %u, 2x %u, 4x %u, 8x %u, 16x %u (DM_VK_ANISO_MAX caps it: now %g, 0 = the game's)",
+                                                                  g_nsamp, g_st_hist[0], g_st_hist[1], g_st_hist[2], g_st_hist[3], g_st_hist[4], g_st_cap > 0 ? g_st_cap : 0); }
     return s;
 }
 static VkComponentSwizzle swz1(int n) { return n >= 0 && n <= 5 ? (VkComponentSwizzle)(n + 1) : VK_COMPONENT_SWIZZLE_IDENTITY; }   // NVN ZERO ONE R G B A = Vulkan's minus 1
@@ -3955,6 +3982,7 @@ VkSampler vka_samp_id_rec(int id, VkFormat fmt) {
     uint32_t ver = use_memo ? atomic_load_explicit(&g_sver[id], memory_order_acquire) : 0;
     if (use_memo && m->id == id && m->ver == ver && m->fmt == fmt && m->s) return m->s;
     pthread_mutex_lock(&g_tmu);
+    samp_tune_check();   // PEANUTS(plus)
     VkSampler s = VK_NULL_HANDLE;
     if (id < g_nsreg) {   // PEANUTS: sampler chosen by the view format
         if (id >= g_nsres) { int n = g_nsreg; g_sres = realloc(g_sres, (size_t)n * sizeof *g_sres); memset(g_sres + g_nsres, 0, (size_t)(n - g_nsres) * sizeof *g_sres); g_nsres = n; }
@@ -4053,6 +4081,7 @@ void vka_tex_prepare(VkCommandBuffer cb, uint64_t fence) {   // PEANUTS: image r
     bindless_init();
     nvn_pool_use(1);   // the re-uploads below read guest storage: no pool is finalized (and unmapped) under them. Taken before g_tmu, as write_tex does
     pthread_mutex_lock(&g_tmu);
+    samp_tune_check();   // PEANUTS(plus): DM_VK_ANISO_MAX / DM_VK_LOD_BIAS changed: every sampler again
     g_recorded_fence = vto_retire_fence(g_recorded_fence, fence);   // PEANUTS: before draining writes or releasing the table lock; never move back on another queue
     pfb_consume_locked();   // the texture IDs read through the pool in submissions done: their images stamped used, null slots written again with their images ("Texture pool reads")
     vka_tex_prune_locked();   // (the limit measured again every 60 frames; nothing to do under it)
