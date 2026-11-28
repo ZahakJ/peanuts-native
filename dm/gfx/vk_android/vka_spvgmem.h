@@ -13,5 +13,7 @@ typedef struct {
 // vk_android_spv.py cache_raw_loads: (address low, high) → the word(s) there, or 0 in no pool) rewritten as two copies of the entry function: a fast one, where each
 // base pointer the calls add an offset to (a pointer the shader loaded) is looked up once in the pool table at set / binding (DMSH_VK_KIND_GMEM_MAP) right after
 // it is loaded, and each call becomes a range check against that entry and a load (from the table's sink when out of range), noting a miss; and the original,
-// run only when the fast one missed, so every value is the helpers'. NULL when the module is not one it rewrites (err says why; empty: nothing to do)
-uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t binding, size_t *out_nw, vka_gmem_stats *st, char *err, size_t errn);
+// run only when the fast one missed, so every value is the helpers' (mode 1). Mode 2: the fast copy alone, each call out of its entry's range looking each of its
+// words up by itself in a branch (the table's search unrolled, no loop), so no second copy holds registers. NULL when the module is not one it rewrites (err says why;
+// empty: nothing to do)
+uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t binding, int mode, size_t *out_nw, vka_gmem_stats *st, char *err, size_t errn);

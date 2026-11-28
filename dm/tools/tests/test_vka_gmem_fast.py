@@ -1,6 +1,6 @@
 """vka_spv_gmem_fast (dm/gfx/vk_android/vka_spvgmem.c): a vertex shader's raw global memory loads looked up once per base pointer, in a fast copy of the entry
 function, the original run after it only on a miss. A vertex module with a load helper and a two-word run function shaped as the library's (2 int parameters, a
-physical pointer, the pool table read) and six calls at one loaded pointer plus offsets (one of the run function's results stored whole, so kept as a call) is
+physical pointer, the pool table read; each word looked up by itself, as the library's) and six calls at one loaded pointer plus offsets (one of the run function's results stored whole, so kept as a call) is
 rewritten, validated by spirv-val, and run before and after by a small SPIR-V interpreter over a pool table of four pools (one with 2 MiB chunk hints, three
 found by the search), at base pointers inside each pool, near its end (offsets out of it: the miss path), outside every pool and with offsets: every output the
 same, and no read outside the pools and the sink. Built with the host's C compiler; skipped without spirv-as."""
@@ -22,7 +22,7 @@ int main(int c, char **v) {
     (void)c; FILE *f = fopen(v[1], "rb"); fseek(f, 0, SEEK_END); long n = ftell(f); rewind(f);
     uint32_t *w = malloc(n); if (fread(w, 1, n, f) != (size_t)n) return 2; fclose(f);
     size_t on = 0; vka_gmem_stats st; char err[200];
-    uint32_t *o = vka_spv_gmem_fast(w, n / 4, 0, 3, &on, &st, err, sizeof err);
+    uint32_t *o = vka_spv_gmem_fast(w, n / 4, 0, 3, atoi(v[3]), &on, &st, err, sizeof err);
     printf("%u %u %u\n", st.calls, st.groups, st.sites);
     if (!o) return 3;
     f = fopen(v[2], "wb"); fwrite(o, 4, on, f); fclose(f); return 0;
@@ -257,7 +257,7 @@ ASM = r'''
         %Rdv = OpCompositeConstruct %v2uint %Rw4 %Rw5
          %Rd = OpBitcast %ulong %Rdv
         %Rg1 = OpULessThanEqual %bool %Rs %Ra
-        %Ra4 = OpIAdd %ulong %Ra %ulong_8
+        %Ra4 = OpIAdd %ulong %Ra %ulong_4
         %Rg2 = OpULessThanEqual %bool %Ra4 %Re
         %Rgg = OpLogicalAnd %bool %Rg1 %Rg2
                OpSelectionMerge %Rhj None
@@ -267,12 +267,22 @@ ASM = r'''
          %Rpp = OpConvertUToPtr %p_psb %Rpa
          %Rpw = OpLoad %uint %Rpp Aligned 4
                OpStore %Rvr %Rpw
-        %Rpa2 = OpIAdd %ulong %Rpa %ulong_4
+               OpBranch %Rhj
+         %Rhj = OpLabel
+        %Rb1 = OpIAdd %ulong %Ra %ulong_4
+        %Rb2 = OpIAdd %ulong %Ra %ulong_8
+        %Rq1 = OpULessThanEqual %bool %Rs %Rb1
+        %Rq2 = OpULessThanEqual %bool %Rb2 %Re
+        %Rqq = OpLogicalAnd %bool %Rq1 %Rq2
+               OpSelectionMerge %Rhk None
+               OpBranchConditional %Rqq %Rhz %Rhk
+        %Rhz = OpLabel
+        %Rpa2 = OpIAdd %ulong %Rb1 %Rd
         %Rpp2 = OpConvertUToPtr %p_psb %Rpa2
         %Rpw2 = OpLoad %uint %Rpp2 Aligned 4
                OpStore %Rvr2 %Rpw2
-               OpBranch %Rhj
-         %Rhj = OpLabel
+               OpBranch %Rhk
+        %Rhk = OpLabel
          %Ri1 = OpIAdd %uint %Ri %uint_1
                OpStore %Rvi %Ri1
                OpBranch %Rhc
@@ -412,13 +422,17 @@ def mk(pools):
 
 class GmemFast(unittest.TestCase):
     def test_same_outputs(self):
+        for mode in (1, 2):
+            with self.subTest(mode=mode): self.same_outputs(mode)
+
+    def same_outputs(self, mode):
         cc, asm = shutil.which('cc') or shutil.which('gcc') or shutil.which('clang'), shutil.which('spirv-as')
         if not cc or not asm: self.skipTest('no C compiler or spirv-as')
         with tempfile.TemporaryDirectory() as d:
             d = Path(d); (d / 'm.c').write_text(MAIN); (d / 'vs.spvasm').write_text(ASM)
             subprocess.run([cc, '-O1', '-I', str(SRC.parent), '-o', str(d / 'run'), str(d / 'm.c'), str(SRC)], check=True)
             subprocess.run([asm, '--target-env', 'vulkan1.0', str(d / 'vs.spvasm'), '-o', str(d / 'vs.spv')], check=True)
-            r = subprocess.run([str(d / 'run'), str(d / 'vs.spv'), str(d / 'out.spv')], capture_output=True, text=True)
+            r = subprocess.run([str(d / 'run'), str(d / 'vs.spv'), str(d / 'out.spv'), str(mode)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout)
             self.assertEqual(r.stdout.split(), ['6', '1', '5'])
             val = shutil.which('spirv-val')
@@ -436,7 +450,7 @@ class GmemFast(unittest.TestCase):
             rb = run(B, envb)
             self.assertEqual(ra, rb, (hex(p), idx))
             missed += any(v is True for v in envb['priv'].values())
-        self.assertTrue(0 < missed < len(cases), missed)   # both paths taken
+        if mode == 1: self.assertTrue(0 < missed < len(cases), missed)   # both paths taken
 
 
 if __name__ == '__main__':

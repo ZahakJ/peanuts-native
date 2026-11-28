@@ -114,9 +114,34 @@ static int is_id(const uint32_t *x, uint32_t len, uint32_t j) {
 }
 
 typedef struct { uint32_t plo, phi; size_t at; uint32_t blk; uint32_t start, end, delta, valid; } grp;   // at: word offset of the instruction it is looked up before
-typedef struct { size_t at; uint32_t r, ty, lo, hi, n; int g; } site;   // g: group, -1 a call kept
+typedef struct { size_t at; uint32_t r, ty, lo, hi, n, blk; int g; } site;   // g: group, -1 a call kept
 
-uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t binding, size_t *out_nw, vka_gmem_stats *st, char *err, size_t errn) {
+// The pool entry index of address a (u64 id) by the table's search, unrolled: 13 steps of two table reads and a select, no loop (entries sorted by start, unused
+// ones at ~0; entry 0 empty). → the index (a uint id)
+typedef struct { mod *m; ob *o; uint32_t tu, tl, tb, v2, puni, table, cmem; } emit_ctx;
+static uint32_t search(emit_ctx *c, uint32_t a) {
+    mod *m = c->m; ob *o = c->o; uint32_t lo = c_u(m, c->tu, 0), U1 = c_u(m, c->tu, 1), U8 = c_u(m, c->tu, 8);
+    for (uint32_t step = 4096; step; step >>= 1) {
+        uint32_t mid = fresh(m), mi = fresh(m), p0 = fresh(m), s0 = fresh(m), mi1 = fresh(m), p1 = fresh(m), s1 = fresh(m), sv = fresh(m), s = fresh(m), le = fresh(m), nl = fresh(m);
+        E(o, OpIAdd, c->tu, mid, lo, c_u(m, c->tu, step)); E(o, OpIMul, c->tu, mi, mid, U8);
+        E(o, OpAccessChain, c->puni, p0, c->table, c->cmem, mi); E(o, OpLoad, c->tu, s0, p0); E(o, OpIAdd, c->tu, mi1, mi, U1); E(o, OpAccessChain, c->puni, p1, c->table, c->cmem, mi1); E(o, OpLoad, c->tu, s1, p1);
+        E(o, OpCompositeConstruct, c->v2, sv, s0, s1); E(o, OpBitcast, c->tl, s, sv); E(o, OpULessThanEqual, c->tb, le, s, a); E(o, OpSelect, c->tu, nl, le, mid, lo);
+        lo = nl;
+    }
+    return lo;
+}
+// Entry e's start, end and delta (u64 ids)
+static void entry_words(emit_ctx *c, uint32_t e, uint32_t v[3]) {
+    mod *m = c->m; ob *o = c->o; uint32_t ei = fresh(m), wv[6];
+    E(o, OpIMul, c->tu, ei, e, c_u(m, c->tu, 8));
+    for (int k = 0; k < 6; k++) {
+        uint32_t ix = k ? fresh(m) : ei, pp = fresh(m); wv[k] = fresh(m);
+        if (k) E(o, OpIAdd, c->tu, ix, ei, c_u(m, c->tu, (uint32_t)k));
+        E(o, OpAccessChain, c->puni, pp, c->table, c->cmem, ix); E(o, OpLoad, c->tu, wv[k], pp);
+    }
+    for (int k = 0; k < 3; k++) { uint32_t vv = fresh(m); v[k] = fresh(m); E(o, OpCompositeConstruct, c->v2, vv, wv[2 * k], wv[2 * k + 1]); E(o, OpBitcast, c->tl, v[k], vv); }
+}
+uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t binding, int mode, size_t *out_nw, vka_gmem_stats *st, char *err, size_t errn) {
     vka_gmem_stats sink_st; if (!st) st = &sink_st;
     memset(st, 0, sizeof *st); if (err && errn) err[0] = 0;
 #define FAIL(...) do { if (err) snprintf(err, errn, __VA_ARGS__); goto done; } while (0)
@@ -137,7 +162,7 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
         if (op == OpFunction && !m->fn0) m->fn0 = i;
         uint32_t r = result_only(op) ? (len >= 2 ? w[i + 1] : 0) : !no_result(op) && len >= 3 ? w[i + 2] : 0;
         if (r && r < bound && !m->def[r]) m->def[r] = (uint32_t)i;
-        if (op == OpEntryPoint) { nentry++; entry = len >= 3 ? w[i + 2] : 0; ep_at = i; if (w[i + 1] != 0) { QUIET(); } }
+        if (op == OpEntryPoint) { nentry++; entry = len >= 3 ? w[i + 2] : 0; ep_at = i; if (w[i + 1] != 0 && (mode != 2 || (w[i + 1] != 4 && w[i + 1] != 5))) { QUIET(); } }   // (mode 2: vertex, fragment, compute)
         if (op == OpCapability && len >= 2 && w[i + 1] == CapInt64) int64 = 1;
         i += len;
     }
@@ -185,11 +210,11 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
         if ((op >= OpAtomicLoad && op <= OpAtomicXor) || op == OpImageWrite || op == OpControlBarrier || op == OpMemoryBarrier || op == OpKill || op == OpTerminateInvocation ||
             op == OpDemoteToHelperInvocation || (op >= OpEmitVertex && op <= OpEndStreamPrimitive) || (op >= OpGroupAll && op <= OpGroupSMax) ||
             (op >= OpGroupNonUniformElect && op <= OpGroupNonUniformQuadSwap) || (op >= OpSubgroupBallotKHR && op <= OpSubgroupReadInvocationKHR) || op == OpReturnValue ||
-            (op >= 207 && op <= 215) || op == OpCopyMemory || op == OpCopyMemorySized) QUIET();
-        if (op == OpStore) { uint32_t pty = ty_of(m, w[i + 1]); uint32_t sc = op_at(m, pty) == OpTypePointer ? w[m->def[pty] + 2] : 0; if (sc != SCFunction && sc != SCPrivate && sc != SCOutput) QUIET(); }
+            (op >= 207 && op <= 215) || op == OpCopyMemory || op == OpCopyMemorySized) { if (mode != 2) QUIET(); }   // (mode 2 runs nothing twice: any of these may stay)
+        if (op == OpStore && mode != 2) { uint32_t pty = ty_of(m, w[i + 1]); uint32_t sc = op_at(m, pty) == OpTypePointer ? w[m->def[pty] + 2] : 0; if (sc != SCFunction && sc != SCPrivate && sc != SCOutput) QUIET(); }
         if (op == OpFunctionCall) {
-            if (len < 6 || w[i + 3] >= bound || !helper[w[i + 3]] || len != 6) QUIET();
-            ss[ns].at = i; ss[ns].ty = w[i + 1]; ss[ns].r = w[i + 2]; ss[ns].lo = w[i + 4]; ss[ns].hi = w[i + 5]; ss[ns].g = -1; ss[ns].n = 1; ns++;
+            if (len < 6 || w[i + 3] >= bound || !helper[w[i + 3]] || len != 6) { if (mode != 2) QUIET(); continue; }   // (mode 2: other calls stay calls)
+            ss[ns].blk = cur; ss[ns].at = i; ss[ns].ty = w[i + 1]; ss[ns].r = w[i + 2]; ss[ns].lo = w[i + 4]; ss[ns].hi = w[i + 5]; ss[ns].g = -1; ss[ns].n = 1; ns++;
         }
     }
     // the block of each instruction of the entry function (by word offset): tailof[k] for the k-th word is too much; keep the block label of each defining offset
@@ -204,6 +229,9 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
     if (!gs) FAIL("out of memory");
     for (int s = 0; s < ns; s++) {
         uint32_t leaf[2] = {0, 0}; int bad = 0;
+        // a call in a loop header stays a call: a split would move the header's merge instruction away from the block the back edge enters
+        for (size_t i = m->def[ss[s].blk]; i < me && !bad; i += w[i] >> 16) { if (i != m->def[ss[s].blk] && (w[i] & 0xffff) == OpLabel) break; if ((w[i] & 0xffff) == OpLoopMerge) bad = 1; }
+        if (bad) continue;
         for (int h = 0; h < 2 && !bad; h++) {
             uint32_t stack[32], sp = 0, nleaf = 0; stack[sp++] = h ? ss[s].hi : ss[s].lo;
             while (sp && !bad) {
@@ -253,18 +281,18 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
     // types and constants
     uint32_t tu = t_int(m, 32, 0), tl = t_int(m, 64, 0), tb = t_bool(m), v2 = t_vec(m, tu, 2);
     uint32_t tvoid = 0; { uint32_t a[] = {0}; tvoid = decl(m, OpTypeVoid, a, 1, 0); }
-    uint32_t pfu = t_ptr(m, SCFunction, tu), ppsb = t_ptr(m, SCPhysicalStorageBuffer, tu), pbool = t_ptr(m, SCPrivate, tb);
+    uint32_t ppsb = t_ptr(m, SCPhysicalStorageBuffer, tu), pbool = t_ptr(m, SCPrivate, tb);
     uint32_t ctrue = c_bool(m, tb, 1), cfalse = c_bool(m, tb, 0);
-    uint32_t U0 = c_u(m, tu, 0), U1 = c_u(m, tu, 1), U6 = c_u(m, tu, 6), U7 = c_u(m, tu, 7), U8 = c_u(m, tu, 8), U11 = c_u(m, tu, 11), U13 = c_u(m, tu, 13),
-             U21 = c_u(m, tu, 21), U256 = c_u(m, tu, 256), U4096 = c_u(m, tu, 4096), U8191 = c_u(m, tu, 8191);
+    uint32_t U0 = c_u(m, tu, 0), U6 = c_u(m, tu, 6), U7 = c_u(m, tu, 7), U8 = c_u(m, tu, 8), U11 = c_u(m, tu, 11), U13 = c_u(m, tu, 13),
+             U21 = c_u(m, tu, 21), U256 = c_u(m, tu, 256), U8191 = c_u(m, tu, 8191);
     // the table's word pointer type and member index, as the helpers' own access chains have them
     uint32_t puni = 0, cmem = 0;
     for (size_t i = m->fn0; i < nw && !puni; i += w[i] >> 16)
         if (((w[i] & 0xffff) == OpAccessChain || (w[i] & 0xffff) == OpInBoundsAccessChain) && (w[i] >> 16) == 6 && w[i + 3] == table) { puni = w[i + 1]; cmem = w[i + 4]; }
     if (!puni) FAIL("no access chain into the table");
-    uint32_t miss = fresh(m); E(&m->gl, OpVariable, pbool, miss, SCPrivate, cfalse);
+    uint32_t miss = 0; if (mode != 2) { miss = fresh(m); E(&m->gl, OpVariable, pbool, miss, SCPrivate, cfalse); }
     // the entry function's ids, renamed for each copy
-    mapS = calloc(bound, sizeof *mapS); mapF = calloc(bound, sizeof *mapF); tailof = calloc(2 * ((size_t)ns + 1), sizeof *tailof);
+    mapS = calloc(bound, sizeof *mapS); mapF = calloc(bound, sizeof *mapF); tailof = calloc(2 * (2 * (size_t)ns + 1), sizeof *tailof);
     if (!mapS || !mapF || !tailof) FAIL("out of memory");
     for (size_t i = ma; i <= me; i += w[i] >> 16) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16, r = 0;
@@ -273,6 +301,7 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
         if (r && r < bound) { mapS[r] = fresh(m); mapF[r] = fresh(m); }
         if (i == me) break;
     }
+    if (mode == 2) mapF[entry] = entry;
     uint32_t fslow = mapS[entry], ffast = mapF[entry];
     // Private variables the entry function stores to (set back to their first values before the original copy runs)
     uint32_t *pv = calloc(64, sizeof *pv); int npv = 0;
@@ -289,16 +318,16 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
     uint32_t pvinit[64];
     for (int k = 0; k < npv; k++) { size_t d = m->def[pv[k]]; uint32_t pty = w[d + 1]; pvinit[k] = (w[d] >> 16) >= 5 ? w[d + 4] : c_null(m, w[m->def[pty] + 3]); }
     // the two copies
-    for (int copy = 0; copy < 2; copy++) {
+    for (int copy = mode == 2; copy < 2; copy++) {   // mode 2: the fast copy alone, with an exact fallback at each call
         ob *o = copy ? &fast : &slow; const uint32_t *mp = copy ? mapF : mapS;
         uint32_t cl = 0;   // the copy's current block label
-        uint32_t vidx = 0, vlo = 0, vstep = 0, sink = 0;
+        uint32_t sink = 0; size_t nmine = 0, *mine = calloc(5 * (size_t)ns + 8, sizeof *mine);   // the phis this copy adds (word offsets in o)
+        if (!mine) FAIL("out of memory");
+        emit_ctx cx = {m, o, tu, tl, tb, v2, puni, table, cmem};
         int si = 0;
         for (size_t i = ma; i <= me; i += w[i] >> 16) {
             uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
             if (copy && i == first_nonvar) {   // the fast copy's own variables (in the first block, after the others) and the sink
-                vidx = fresh(m); vlo = fresh(m); vstep = fresh(m);
-                E(o, OpVariable, pfu, vidx, SCFunction); E(o, OpVariable, pfu, vlo, SCFunction); E(o, OpVariable, pfu, vstep, SCFunction);
                 uint32_t a6 = fresh(m), a7 = fresh(m), s6 = fresh(m), s7 = fresh(m), sv = fresh(m); sink = fresh(m);
                 E(o, OpAccessChain, puni, a6, table, cmem, U6); E(o, OpLoad, tu, s6, a6); E(o, OpAccessChain, puni, a7, table, cmem, U7); E(o, OpLoad, tu, s7, a7);
                 E(o, OpCompositeConstruct, v2, sv, s6, s7); E(o, OpBitcast, tl, sink, sv);
@@ -315,31 +344,13 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
                 E(o, OpBitwiseAnd, tu, hs, chunk, U8191); E(o, OpIMul, tu, hm, hs, U8); E(o, OpIAdd, tu, h6, hm, U6); E(o, OpAccessChain, puni, hp, table, cmem, h6); E(o, OpLoad, tu, hw, hp);
                 E(o, OpBitwiseAnd, tu, eh, hw, U8191); E(o, OpINotEqual, tb, nz, eh, U0); E(o, OpShiftRightLogical, tu, hc, hw, U13); E(o, OpIEqual, tb, eq, hc, chunk);
                 E(o, OpULessThan, tb, sm, hiu, U256); E(o, OpLogicalAnd, tb, k1, nz, eq); E(o, OpLogicalAnd, tb, hok, k1, sm);
-                E(o, OpStore, vidx, eh);
-                uint32_t Ls = fresh(m), LH = fresh(m), LB = fresh(m), LC = fresh(m), LM = fresh(m), Mg = fresh(m);
+                uint32_t Ls = fresh(m), Mg = fresh(m), head = cl;
                 E(o, OpSelectionMerge, Mg, 0); E(o, OpBranchConditional, hok, Mg, Ls);
-                E(o, OpLabel, Ls); E(o, OpStore, vlo, U0); E(o, OpStore, vstep, U4096); E(o, OpBranch, LH);
-                E(o, OpLabel, LH); E(o, OpLoopMerge, LM, LC, 0); E(o, OpBranch, LB);
-                uint32_t l = fresh(m), s = fresh(m), mid = fresh(m), mi = fresh(m), c0p = fresh(m), s0 = fresh(m), mi1 = fresh(m), c1p = fresh(m), s1 = fresh(m), sv2 = fresh(m),
-                         sval = fresh(m), c = fresh(m), nl = fresh(m), nsx = fresh(m);
-                E(o, OpLabel, LB); E(o, OpLoad, tu, l, vlo); E(o, OpLoad, tu, s, vstep); E(o, OpIAdd, tu, mid, l, s); E(o, OpIMul, tu, mi, mid, U8);
-                E(o, OpAccessChain, puni, c0p, table, cmem, mi); E(o, OpLoad, tu, s0, c0p); E(o, OpIAdd, tu, mi1, mi, U1); E(o, OpAccessChain, puni, c1p, table, cmem, mi1); E(o, OpLoad, tu, s1, c1p);
-                E(o, OpCompositeConstruct, v2, sv2, s0, s1); E(o, OpBitcast, tl, sval, sv2); E(o, OpULessThanEqual, tb, c, sval, a); E(o, OpSelect, tu, nl, c, mid, l);
-                E(o, OpStore, vlo, nl); E(o, OpShiftRightLogical, tu, nsx, s, U1); E(o, OpStore, vstep, nsx); E(o, OpBranch, LC);
-                uint32_t s2 = fresh(m), c2 = fresh(m);
-                E(o, OpLabel, LC); E(o, OpLoad, tu, s2, vstep); E(o, OpINotEqual, tb, c2, s2, U0); E(o, OpBranchConditional, c2, LH, LM);
-                uint32_t rl = fresh(m);
-                E(o, OpLabel, LM); E(o, OpLoad, tu, rl, vlo); E(o, OpStore, vidx, rl); E(o, OpBranch, Mg);
+                E(o, OpLabel, Ls); uint32_t es = search(&cx, a); E(o, OpBranch, Mg);
                 E(o, OpLabel, Mg);
-                uint32_t e = fresh(m), ei = fresh(m), wv[6];
-                E(o, OpLoad, tu, e, vidx); E(o, OpIMul, tu, ei, e, U8);
-                for (int k = 0; k < 6; k++) {
-                    uint32_t ix = k ? fresh(m) : ei, pp = fresh(m); wv[k] = fresh(m);
-                    if (k) E(o, OpIAdd, tu, ix, ei, c_u(m, tu, (uint32_t)k));
-                    E(o, OpAccessChain, puni, pp, table, cmem, ix); E(o, OpLoad, tu, wv[k], pp);
-                }
-                uint32_t v[3];
-                for (int k = 0; k < 3; k++) { uint32_t vv = fresh(m); v[k] = fresh(m); E(o, OpCompositeConstruct, v2, vv, wv[2 * k], wv[2 * k + 1]); E(o, OpBitcast, tl, v[k], vv); }
+                uint32_t e = fresh(m), v[3];
+                mine[nmine++] = o->n; E(o, OpPhi, tu, e, eh, head, es, Ls);
+                entry_words(&cx, e, v);
                 uint32_t g1 = fresh(m), g2 = fresh(m), ok = fresh(m);
                 E(o, OpULessThanEqual, tb, g1, v[0], a); E(o, OpULessThan, tb, g2, a, v[1]); E(o, OpLogicalAnd, tb, ok, g1, g2);
                 G->start = v[0]; G->end = v[1]; G->delta = v[2]; G->valid = ok;
@@ -365,6 +376,23 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
                     if (k) E(o, OpIAdd, tl, pk, p, c_u64(m, tl, 4ull * k));
                     E(o, OpConvertUToPtr, ppsb, ptr, pk); E(o, OpLoad, tu, wd[k], ptr, 2, 4);
                 }
+                if (mode == 2) {   // out of the base's entry: each word looked up by itself (the search, as the helper finds it), 0 in no pool
+                    uint32_t FB = fresh(m), Mx = fresh(m), head = cl, fb[4];
+                    E(o, OpSelectionMerge, Mx, 0); E(o, OpBranchConditional, inr, Mx, FB);
+                    E(o, OpLabel, FB);
+                    for (uint32_t k = 0; k < S->n; k++) {
+                        uint32_t ak = k ? fresh(m) : a; if (k) E(o, OpIAdd, tl, ak, a, c_u64(m, tl, 4ull * k));
+                        uint32_t ek = search(&cx, ak), v[3]; entry_words(&cx, ek, v);
+                        uint32_t g1 = fresh(m), a4 = fresh(m), g2 = fresh(m), ok = fresh(m), pd = fresh(m), pp = fresh(m), ptr = fresh(m), ld = fresh(m);
+                        E(o, OpULessThanEqual, tb, g1, v[0], ak); E(o, OpIAdd, tl, a4, ak, c_u64(m, tl, 4)); E(o, OpULessThanEqual, tb, g2, a4, v[1]); E(o, OpLogicalAnd, tb, ok, g1, g2);
+                        E(o, OpIAdd, tl, pd, ak, v[2]); E(o, OpSelect, tl, pp, ok, pd, sink); E(o, OpConvertUToPtr, ppsb, ptr, pp); E(o, OpLoad, tu, ld, ptr, 2, 4);
+                        fb[k] = fresh(m); E(o, OpSelect, tu, fb[k], ok, ld, U0);
+                    }
+                    E(o, OpBranch, Mx);
+                    E(o, OpLabel, Mx);
+                    for (uint32_t k = 0; k < S->n; k++) { uint32_t ph = fresh(m); mine[nmine++] = o->n; E(o, OpPhi, tu, ph, wd[k], head, fb[k], FB); wd[k] = ph; }
+                    tailof[2 * ntail] = cl; tailof[2 * ntail + 1] = Mx; ntail++; cl = Mx;
+                }
                 uint32_t rty = S->ty, r = mp[S->r];
                 if (op_at(m, rty) == OpTypeInt) {
                     if (rty == tu) E(o, OpCopyObject, rty, r, wd[0]); else E(o, OpBitcast, rty, r, wd[0]);
@@ -377,8 +405,8 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
                     }
                     uint32_t x[6] = {rty, r, comp[0], comp[1], comp[2], comp[3]}; emit(o, OpCompositeConstruct, x, 2 + nc);
                 }
-                uint32_t m0 = fresh(m), nn = fresh(m), m1 = fresh(m);
-                E(o, OpLoad, tb, m0, miss); E(o, OpLogicalNot, tb, nn, inr); E(o, OpLogicalOr, tb, m1, m0, nn); E(o, OpStore, miss, m1);
+                if (mode != 2) { uint32_t m0 = fresh(m), nn = fresh(m), m1 = fresh(m);
+                                 E(o, OpLoad, tb, m0, miss); E(o, OpLogicalNot, tb, nn, inr); E(o, OpLogicalOr, tb, m1, m0, nn); E(o, OpStore, miss, m1); }
                 continue;
             }
             // any other instruction: renamed (its ids defined in the entry function, not its literals)
@@ -387,10 +415,13 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
             if (i == me) break;
         }
         if (copy) {   // a phi whose parent block was split names the split's last block
+            size_t mk = 0;
             for (size_t i = 0; i < o->n; i += o->w[i] >> 16)
-                if ((o->w[i] & 0xffff) == OpPhi) for (uint32_t j = 4; j < (o->w[i] >> 16); j += 2)
+                if (mk < nmine && mine[mk] == i) mk++;   // (the phis made here name their own blocks)
+                else if ((o->w[i] & 0xffff) == OpPhi) for (uint32_t j = 4; j < (o->w[i] >> 16); j += 2)
                     for (size_t t = 0; t < ntail; t++) if (tailof[2 * t] == o->w[i + j]) o->w[i + j] = tailof[2 * t + 1];   // (in order: a block split twice ends in the second's)
         }
+        free(mine);
     }
     if (fast.oom || slow.oom || m->gl.oom) FAIL("out of memory");
     // the module: up to the first function (the entry point's interface with the miss flag from SPIR-V 1.4; decorations and names of the entry function's ids
@@ -399,10 +430,10 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
     putn(&out, w, 5);
     for (size_t i = 5; i < m->fn0;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
-        if (i == ep_at && v14) { put(&out, (len + 1) << 16 | op); putn(&out, &w[i + 1], len - 1); put(&out, miss); i += len; continue; }
+        if (i == ep_at && v14 && mode != 2) { put(&out, (len + 1) << 16 | op); putn(&out, &w[i + 1], len - 1); put(&out, miss); i += len; continue; }
         if ((op == OpDecorate || op == OpName || op == OpDecorateId || op == OpDecorateString) && len >= 2 && w[i + 1] < bound && mapS[w[i + 1]] && w[i + 1] != entry) {
-            put(&out, w[i]); put(&out, mapS[w[i + 1]]); putn(&out, &w[i + 2], len - 2);
-            if (op != OpName) { put(&out, w[i]); put(&out, mapF[w[i + 1]]); putn(&out, &w[i + 2], len - 2); }
+            if (mode != 2) { put(&out, w[i]); put(&out, mapS[w[i + 1]]); putn(&out, &w[i + 2], len - 2); }
+            if (op != OpName || mode == 2) { put(&out, w[i]); put(&out, mapF[w[i + 1]]); putn(&out, &w[i + 2], len - 2); }
             i += len; continue;
         }
         putn(&out, &w[i], len); i += len;
@@ -412,7 +443,7 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
         if (i == ma) { i = me + (w[me] >> 16); continue; }
         putn(&out, &w[i], w[i] >> 16); i += w[i] >> 16;
     }
-    {
+    if (mode != 2) {
         uint32_t L0 = fresh(m), x = fresh(m), mv = fresh(m), Ls = fresh(m), y = fresh(m), Le = fresh(m);
         putn(&out, &w[ma], 5);
         E(&out, OpLabel, L0); E(&out, OpStore, miss, cfalse); E(&out, OpFunctionCall, tvoid, x, ffast); E(&out, OpLoad, tb, mv, miss);
