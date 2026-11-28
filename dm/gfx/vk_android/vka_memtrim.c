@@ -90,7 +90,7 @@ static uint64_t mt_kgsl_file(const char *what) {   // /sys/class/kgsl/kgsl/proc/
     char p[96], b[64]; snprintf(p, sizeof p, "/sys/class/kgsl/kgsl/proc/%d/%s", (int)getpid(), what);
     size_t n = mt_slurp(p, b, sizeof b); return n ? strtoull(b, NULL, 10) : UINT64_MAX;
 }
-typedef struct { uint64_t out, back, hint_out, pass_ns, chunks, hot, noswap; } mt_stat;
+typedef struct { uint64_t out, back, hint_out, pass_ns, chunks, hot, noswap, prefetch; } mt_stat;
 static mt_stat g_st, g_st_line;   // totals; at the last pager line
 static void mt_line(const vkmt_sys *s, int level, const char *why) {
     double pg = (double)getpagesize();
@@ -188,10 +188,12 @@ static uint32_t mt_chunk(int k, uint64_t clo, int ask) {
     return r;
 }
 // The chunks in turn from g_cur, until the budget (pages) or `visits` chunks are used
-static void mt_walk(uint64_t g_lo, uint64_t *budget, uint32_t pass, size_t pg, int visits, int urgent) {
+// (observe: the chunks only looked at, so a chunk's calm time is known before the pager is needed; nothing is paged)
+static void mt_walk(uint64_t g_lo, uint64_t *budget, uint32_t pass, size_t pg, int visits, int urgent, uint32_t now, uint32_t quiet, int observe) {
+    (void)urgent;
     uint32_t minp = (uint32_t)((256u << 10) / pg);   // fewer than 256 KiB resident: not worth a visit's pageout
     int wraps = 0;
-    while (*budget && visits-- > 0 && g_nrun) {
+    while ((*budget || observe) && visits-- > 0 && g_nrun) {
         int k = mt_first_run(g_cur);
         if (k >= g_nrun) { g_cur = g_lo; if (++wraps > 1) break; continue; }
         uint64_t clo = (g_cur > g_run[k].lo ? g_cur : g_run[k].lo) & ~(VKMT_CHUNK - 1);
@@ -201,9 +203,12 @@ static void mt_walk(uint64_t g_lo, uint64_t *budget, uint32_t pass, size_t pg, i
         if (!c->out && c->until > pass) continue;   // cooling, nothing to learn: not even looked at
         while (k > 0 && g_run[k - 1].hi > clo) k--;
         uint32_t res = mt_chunk(k, clo, 0), back = 0;
-        int d = vkmt_visit(c, res, minp, pass, urgent, &back);
+        int d = vkmt_visit(c, res, minp, pass, now, quiet, &back);
+        // pages coming back: the rest of what was moved read in ahead (MADV_WILLNEED starts the swap-in) instead of one major fault at a time on the game's threads
+        if (back >= 16 && !observe && VKA_ENV("DM_MEM_TRIM_PREFETCH", 1)) { uint64_t chi = clo + VKMT_CHUNK; for (int j = k; j < g_nrun && g_run[j].lo < chi; j++) {
+            uint64_t a = clo > g_run[j].lo ? clo : g_run[j].lo, e = chi < g_run[j].hi ? chi : g_run[j].hi; if (e > a && !madvise((void *)(uintptr_t)a, e - a, MADV_WILLNEED)) g_st.prefetch++; } }
         g_st.back += back;
-        if (d != VKMT_PAGE) continue;
+        if (d != VKMT_PAGE || observe) continue;
         uint32_t after = mt_chunk(k, clo, 1);
         int was_hot = c->heat >= 3; vkmt_paged(c, res, after, pass);
         g_st.hot += (c->heat >= 3) - was_hot;
@@ -246,7 +251,7 @@ static void *mt_main(void *arg) {
     { int nv = VKA_ENV("DM_VK_MEM_TRIM_NICE", 0); if (nv > 0) setpriority(PRIO_PROCESS, (id_t)gettid(), nv); }
     int stat_on = VKA_ENV("DM_MEM_STAT", 1) != 0, pager = atomic_load(&g_on);
     size_t pg = (size_t)getpagesize();
-    uint64_t last_line = 0, last_rss = 0, last_urgent_line = 0, last_pager_line = 0, last_extras = 0, burst_until = 0; uint32_t pass = 0; int last_level = 0, maps_age = 0, reds = 0;
+    uint64_t last_line = 0, last_rss = 0, last_urgent_line = 0, last_pager_line = 0, last_extras = 0, burst_until = 0, t_start = mt_now(); uint32_t pass = 0, idle_n = 0; int last_level = 0, maps_age = 0, reds = 0;
     uint64_t h_rss[MT_HIST] = {0}, h_alias[MT_HIST] = {0}; unsigned hn = 0;
     uint64_t h_back[MT_HIST] = {0}, pause_until = 0, raise = 0, last_thrash = 0, last_raise_decay = 0, ceil_until = 0; int thrash_logs = 0;
     for (;;) {
@@ -289,6 +294,15 @@ static void *mt_main(void *arg) {
             else if (level == VKMT_URGENT && last_level != VKMT_URGENT && now - last_urgent_line >= 10000000000ull) { why = "the pager turned urgent"; last_urgent_line = now; }
             if (why) { mt_line(&s, level, why); last_line = now; last_rss = s.rss; }
         }
+        // plus60: the chunks are looked at every 2 s while the pager is idle too (DM_MEM_TRIM_OBSERVE), so each one's calm time is known when it is needed
+        uint32_t now_ds = (uint32_t)((now - t_start) / 100000000ull), quiet = (uint32_t)VKA_ENV("DM_MEM_TRIM_QUIET_S", 8) * 10;
+        if (pager && gb && !g_ch) { g_nch = (size_t)(gs / VKMT_CHUNK) + 1; g_ch = calloc(g_nch, sizeof *g_ch); g_cur = (uint64_t)(uintptr_t)gb; g_hint_lo = g_cur; g_hint_hi = g_cur + gs; if (!g_ch) { VRED("[mem] pager: no memory for its table: off"); atomic_store(&g_on, 0); pager = 0; continue; } }
+        if (pager && gb && level == VKMT_NONE && ++idle_n % 4 == 0 && VKA_ENV("DM_MEM_TRIM_OBSERVE", 1)) {
+            uint64_t g_lo = (uint64_t)(uintptr_t)gb, nob = 0;
+            if (g_stale || ++maps_age >= 8) { uint8_t *st; size_t ss, heap; uint64_t alias; svc_guest_regions(&st, &ss, &heap, &alias);
+                if (!mt_runs(g_lo, g_lo + gs, (uint64_t)(uintptr_t)st, (uint64_t)(uintptr_t)st + ss) && !reds++) VRED("[mem] pager: /proc/self/maps not read whole"); g_stale = 0; maps_age = 0; }
+            mt_walk(g_lo, &nob, pass, pg, 4096, 0, now_ds, quiet, 1);
+        }
         if (pager && gb && level != VKMT_NONE) {
             uint64_t t0 = now, g_lo = (uint64_t)(uintptr_t)gb, g_hi = g_lo + gs;
             if (!g_ch) { g_nch = (size_t)(gs / VKMT_CHUNK) + 1; g_ch = calloc(g_nch, sizeof *g_ch); g_cur = g_lo; g_hint_lo = g_lo; g_hint_hi = g_hi; if (!g_ch) { VRED("[mem] pager: no memory for its table: off"); atomic_store(&g_on, 0); pager = 0; continue; } }
@@ -302,19 +316,19 @@ static void *mt_main(void *arg) {
             if (now < pause_until) budget = 0;
             if (!vkmt_swap_ok(&s, &c)) { g_st.noswap++; budget = 0; }   // (no room in swap: nothing; lmkd counts low swap as a reason to kill)
             if (budget && VKA_ENV("DM_MEM_TRIM_HINTS", 1)) g_st.hint_out += mt_hints(&budget, pg);
-            mt_walk(g_lo, &budget, pass, pg, level == VKMT_URGENT ? 8192 : 2048, level == VKMT_URGENT);
+            mt_walk(g_lo, &budget, pass, pg, level == VKMT_URGENT ? 8192 : 2048, level == VKMT_URGENT, now_ds, quiet, 0);
             g_st.pass_ns += mt_now() - t0;
             if (atomic_load(&g_madv_ok) == 0 && atomic_load(&g_einval) >= 64) { VRED("[mem] pager: the kernel refuses MADV_PAGEOUT (64 times, none taken): off"); atomic_store(&g_on, 0); pager = 0; }
             if (now - last_pager_line >= 10000000000ull || (level == VKMT_URGENT && last_level != VKMT_URGENT && now - last_pager_line >= 3000000000ull)) {
                 mt_stat d = g_st;
-                LOG("[mem] pager %s%s%s (resident %.0f MiB, target %.0f, MemAvailable %.0f, MemFree %.0f, swap free %.0f of %.0f%s, PSI some %.1f): %.0f MiB moved to swap in the last %.1f s (%.0f by upload hints), %.0f MiB came back, %llu chunks paged, %llu hot; %.1f ms of work; in all %.0f MiB out",
+                LOG("[mem] pager %s%s%s (resident %.0f MiB, target %.0f, MemAvailable %.0f, MemFree %.0f, swap free %.0f of %.0f%s, PSI some %.1f): %.0f MiB moved to swap in the last %.1f s (%.0f by upload hints), %.0f MiB came back, %llu chunks paged, %llu hot; %.1f ms of work; in all %.0f MiB out; %llu read-aheads of chunks coming back",
                     level == VKMT_URGENT ? "urgent" : "gentle", burst ? ", burst" : "", now < pause_until ? ", paused (pages coming back)" : "", s.rss / (double)VKMT_MIB, c.rss_target / (double)VKMT_MIB, s.mem_avail / (double)VKMT_MIB,
                     s.mem_free / (double)VKMT_MIB, s.swap_free / (double)VKMT_MIB, s.swap_total / (double)VKMT_MIB,
                     d.noswap != g_st_line.noswap ? ": too little swap free, paused" : "", s.psi_some10,
                     (d.out + d.hint_out - g_st_line.out - g_st_line.hint_out) * pg / (double)VKMT_MIB, last_pager_line ? (now - last_pager_line) / 1e9 : 0.0,
                     (d.hint_out - g_st_line.hint_out) * pg / (double)VKMT_MIB, (d.back - g_st_line.back) * pg / (double)VKMT_MIB,
                     (unsigned long long)(d.chunks - g_st_line.chunks), (unsigned long long)d.hot,
-                    (d.pass_ns - g_st_line.pass_ns) / 1e6, (d.out + d.hint_out) * pg / (double)VKMT_MIB);
+                    (d.pass_ns - g_st_line.pass_ns) / 1e6, (d.out + d.hint_out) * pg / (double)VKMT_MIB, (unsigned long long)(d.prefetch - g_st_line.prefetch));
                 g_st_line = d; last_pager_line = now;
             }
             pass++;

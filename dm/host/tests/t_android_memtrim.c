@@ -104,31 +104,44 @@ int main(void) {
     // A chunk's learning (urgent: any chunk)
     {
         vkmt_chunk c; memset(&c, 0, sizeof c); uint32_t back;
-        CHECK(vkmt_visit(&c, 512, 64, 0, 1, &back) == VKMT_PAGE && !back, "a full chunk: paged");
+        CHECK(vkmt_visit(&c, 512, 64, 0, 0, 0, &back) == VKMT_PAGE && !back, "a full chunk: paged");
         vkmt_paged(&c, 512, 0, 0);
         CHECK(c.out == 512 && c.base == 0 && c.heat == 0 && c.seen == 1, "out %u base %u seen %u", c.out, c.base, c.seen);
-        CHECK(vkmt_visit(&c, 10, 64, 1, 1, &back) == VKMT_SKIP && back == 10 && c.heat == 0, "stayed out (10 pages back): cold, under the minimum: skipped");
-        CHECK(vkmt_visit(&c, 300, 64, 2, 1, &back) == VKMT_PAGE && !back, "grown again later (not since a pageout): paged");
+        CHECK(vkmt_visit(&c, 10, 64, 1, 0, 0, &back) == VKMT_SKIP && back == 10 && c.heat == 0, "stayed out (10 pages back): cold, under the minimum: skipped");
+        CHECK(vkmt_visit(&c, 300, 64, 2, 0, 0, &back) == VKMT_PAGE && !back, "grown again later (not since a pageout): paged");
         vkmt_paged(&c, 300, 0, 2);
-        CHECK(vkmt_visit(&c, 200, 64, 3, 1, &back) == VKMT_SKIP && back == 200 && c.heat == 1 && c.until == 5, "came back: hot, left alone 2 passes (until %u heat %u)", c.until, c.heat);
-        CHECK(vkmt_visit(&c, 200, 64, 4, 1, &back) == VKMT_SKIP, "still cooling");
-        CHECK(vkmt_visit(&c, 200, 64, 5, 1, &back) == VKMT_PAGE, "tried again");
+        CHECK(vkmt_visit(&c, 200, 64, 3, 0, 0, &back) == VKMT_SKIP && back == 200 && c.heat == 1 && c.until == 5, "came back: hot, left alone 2 passes (until %u heat %u)", c.until, c.heat);
+        CHECK(vkmt_visit(&c, 200, 64, 4, 0, 0, &back) == VKMT_SKIP, "still cooling");
+        CHECK(vkmt_visit(&c, 200, 64, 5, 0, 0, &back) == VKMT_PAGE, "tried again");
         vkmt_paged(&c, 200, 0, 5);
-        CHECK(vkmt_visit(&c, 200, 64, 6, 1, &back) == VKMT_SKIP && c.heat == 2 && c.until == 10, "back again: twice as long (until %u)", c.until);
-        for (int i = 0; i < 20; i++) { c.until = 0; vkmt_paged(&c, 200, 0, 0); vkmt_visit(&c, 200, 64, 100, 1, &back); }
+        CHECK(vkmt_visit(&c, 200, 64, 6, 0, 0, &back) == VKMT_SKIP && c.heat == 2 && c.until == 10, "back again: twice as long (until %u)", c.until);
+        for (int i = 0; i < 20; i++) { c.until = 0; vkmt_paged(&c, 200, 0, 0); vkmt_visit(&c, 200, 64, 100, 0, 0, &back); }
         CHECK(c.heat == VKMT_HEAT_MAX && c.until == 100 + (1u << VKMT_HEAT_MAX), "heat capped at %d (until %u)", VKMT_HEAT_MAX, c.until);
         vkmt_chunk p; memset(&p, 0, sizeof p);
         vkmt_paged(&p, 400, 400, 7);
         CHECK(p.out == 0 && p.heat == 1 && p.until == 9, "nothing moved (pinned): left alone as if it came back");
-        CHECK(vkmt_visit(&p, 400, 64, 8, 1, &back) == VKMT_SKIP && vkmt_visit(&p, 400, 64, 9, 1, &back) == VKMT_PAGE, "until it cooled");
+        CHECK(vkmt_visit(&p, 400, 64, 8, 0, 0, &back) == VKMT_SKIP && vkmt_visit(&p, 400, 64, 9, 0, 0, &back) == VKMT_PAGE, "until it cooled");
     }
     // Gentle takes the same chunks as urgent (plus27): a chunk just filled by a load is paged at its first visit
     {
         vkmt_chunk c; memset(&c, 0, sizeof c); uint32_t back;
-        CHECK(vkmt_visit(&c, 512, 64, 0, 0, &back) == VKMT_PAGE && c.seen == 513, "never seen: paged");
+        CHECK(vkmt_visit(&c, 512, 64, 0, 0, 0, &back) == VKMT_PAGE && c.seen == 513, "never seen: paged");
         vkmt_paged(&c, 512, 0, 0);
-        CHECK(vkmt_visit(&c, 0, 64, 1, 0, &back) == VKMT_SKIP && !back && c.heat == 0, "stayed out: nothing left to page");
-        CHECK(vkmt_visit(&c, 300, 64, 2, 0, &back) == VKMT_PAGE, "filled again later: paged again");
+        CHECK(vkmt_visit(&c, 0, 64, 1, 0, 0, &back) == VKMT_SKIP && !back && c.heat == 0, "stayed out: nothing left to page");
+        CHECK(vkmt_visit(&c, 300, 64, 2, 0, 0, &back) == VKMT_PAGE, "filled again later: paged again");
+    }
+    // plus60: a chunk is taken only once it stopped growing for `quiet` tenths of a second (what a load fills now it reads next)
+    {
+        vkmt_chunk c; memset(&c, 0, sizeof c); uint32_t back;
+        CHECK(vkmt_visit(&c, 512, 64, 0, 100, 80, &back) == VKMT_SKIP && c.calm == 100, "first seen at 10.0 s: calm from then, not taken");
+        CHECK(vkmt_visit(&c, 512, 64, 1, 150, 80, &back) == VKMT_SKIP, "5 s later, not grown: still too fresh");
+        CHECK(vkmt_visit(&c, 512, 64, 2, 181, 80, &back) == VKMT_PAGE, "8.1 s quiet: taken");
+        vkmt_chunk d; memset(&d, 0, sizeof d);
+        vkmt_visit(&d, 100, 64, 0, 0, 80, &back);
+        CHECK(vkmt_visit(&d, 300, 64, 1, 90, 80, &back) == VKMT_SKIP && d.calm == 90, "grew (a load writing there): calm starts again");
+        CHECK(vkmt_visit(&d, 304, 64, 2, 171, 80, &back) == VKMT_PAGE, "4 pages more is noise: quiet since 9.0 s, taken at 17.1 s");
+        vkmt_chunk e; memset(&e, 0, sizeof e);
+        CHECK(vkmt_visit(&e, 512, 64, 0, 0, 0, &back) == VKMT_PAGE, "quiet 0: the plus27 rule, taken at once");
     }
     // The hints' inner pages
     {

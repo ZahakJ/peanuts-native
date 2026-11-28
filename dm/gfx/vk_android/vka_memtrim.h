@@ -163,17 +163,22 @@ static inline int vkmt_swap_ok(const vkmt_sys *s, const vkmt_cfg *c) { return s-
 
 // ---------- A chunk's learning ----------
 // base: its resident pages just after the pager's last pageout of it; out: the pages that pageout moved (0 = not paged out since the last visit); seen: its resident pages
-// at the last visit + 1 (0 = never visited); heat: how often it came back (0-VKMT_HEAT_MAX); until: the pass before which it is left alone
+// at the last visit + 1 (0 = never visited); heat: how often it came back (0-VKMT_HEAT_MAX); until: the pass before which it is left alone; calm: when (in tenths of a
+// second of the pager's clock) its resident pages last grew, or it was first seen
 #define VKMT_HEAT_MAX 7
-typedef struct { uint16_t base, out, seen; uint8_t heat, pad; uint32_t until; } vkmt_chunk;
+#define VKMT_GROW_SLACK 8   // pages: growth under this is noise, not use
+typedef struct { uint16_t base, out, seen; uint8_t heat, pad; uint32_t until, calm; } vkmt_chunk;
 enum { VKMT_SKIP, VKMT_PAGE };
-// A visit at pass `pass` that finds `resident` pages of the chunk's pageable ranges resident: whether to page it out now. min_pages: fewer resident than this is not worth it.
-// A chunk whose pages came back (a quarter or more of what was moved, resident again at the next visit) is hot: heat + 1, left alone 2^heat passes (at most 128). One
-// that stayed out cools down one heat step. Gentle and urgent take the same chunks (until plus26 a gentle pass took only chunks seen before that had not grown since:
-// in the phone run it moved 87 MiB while a load added 2 GiB, and what a load fills is what should go once read); urgent only moves more. *back: the pages that came back
-static inline int vkmt_visit(vkmt_chunk *c, uint32_t resident, uint32_t min_pages, uint32_t pass, int urgent, uint32_t *back) {
+// A visit at pass `pass`, time now (tenths of a second), that finds `resident` pages of the chunk's pageable ranges resident: whether to page it out now. min_pages: fewer
+// resident than this is not worth it. A chunk whose pages came back (a quarter or more of what was moved, resident again at the next visit) is hot: heat + 1, left alone
+// 2^heat passes (at most 128); one that stayed out cools down one heat step. plus60: a chunk is taken only once quiet tenths of a second passed since its pages last grew (or
+// since it was first seen): what a load is filling now is what it reads next. plus27 took a chunk at its first visit, and in the plus59 runs that died while loading
+// the pager moved what the load had just written, took it back as major faults (27,525 in one 404 ms frame), paused for the faults, and the stall ended the game.
+// quiet 0: no such rule. *back: the pages that came back
+static inline int vkmt_visit(vkmt_chunk *c, uint32_t resident, uint32_t min_pages, uint32_t pass, uint32_t now, uint32_t quiet, uint32_t *back) {
     *back = 0;
-    (void)urgent; c->seen = (uint16_t)(resident + 1);
+    uint32_t prev = c->seen; c->seen = (uint16_t)(resident + 1);
+    if (!prev || resident > prev - 1 + VKMT_GROW_SLACK) c->calm = now;
     if (c->out) {
         uint32_t b = resident > c->base ? resident - c->base : 0; if (b > c->out) b = c->out;
         *back = b;
@@ -182,6 +187,7 @@ static inline int vkmt_visit(vkmt_chunk *c, uint32_t resident, uint32_t min_page
         c->out = 0;
     }
     if (c->until > pass || resident < min_pages) return VKMT_SKIP;
+    if (quiet && now - c->calm < quiet) return VKMT_SKIP;
     return VKMT_PAGE;
 }
 // After the pageout at pass `pass`: resident before and after it
