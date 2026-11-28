@@ -1770,6 +1770,11 @@ static void fb_line(char *b, size_t n) {   // (caller holds g_fbmu) the state fo
              g_fb.n, vkfb_tab_bytes(&g_fb) / 1048576.0, g_fbs.moved / 1048576.0, (unsigned long long)g_fbs.pools, g_fbs.back / 1048576.0, g_fbs.cut / 1048576.0, d >= 0 ? d / 1048576.0 : -1.0,
              wb >= 0 && g_fbs.wb0 >= 0 ? (wb - g_fbs.wb0) / 1048576.0 : -1.0, (unsigned long long)(g_fbs.fails + g_fbs.back_fails));
 }
+uint64_t vka_fileback_bytes(void) {   // PEANUTS(plus): the bytes still mapped from the file (vka_memtrim.c's memory line)
+    if (!atomic_load_explicit(&g_fb_n, memory_order_relaxed)) return 0;
+    pthread_mutex_lock(&g_fbmu); uint64_t b = vkfb_tab_bytes(&g_fb); pthread_mutex_unlock(&g_fbmu);
+    return b;
+}
 int dm_gfx_fileback_line(char *b, size_t n) {   // hle_nvn.c shp_report: the totals line (0: no pool was moved and none failed)
     pthread_mutex_lock(&g_fbmu);
     int any = g_fbs.pools || g_fbs.fails; if (any) fb_line(b, n);

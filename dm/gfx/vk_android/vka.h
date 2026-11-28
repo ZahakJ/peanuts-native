@@ -236,6 +236,8 @@ void vks_free(vks_img *s);                          // img_destroy, before vkDes
 void vks_queue_locked(uint32_t *nw, VkSemaphore *ws, uint64_t *wv, VkPipelineStageFlags *wst);   // before a vkQueueSubmit of the replay or an upload batch, under V.qmu
 void vks_stats(char *b, size_t n);
 uint64_t vks_bytes_nolock(void);
+void vka_memtrim_start(void);                       // PEANUTS(plus): vka_memtrim.c, the [mem] process line and the cold-page pager (once, after the device)
+void vka_memtrim_hint(const void *p, size_t n);     // PEANUTS(plus): a texture's storage was read into its image (vka_tex.c img_first_use)
 
 // ---------- Guest memory (vka_mem.c) ----------
 // Guest RAM is anonymous memory; each NVN memory pool becomes placed Vulkan memory at its own address when it is made (mtl_pool_add) and anonymous again when it goes (mtl_pool_del):

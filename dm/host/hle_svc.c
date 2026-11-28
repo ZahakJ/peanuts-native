@@ -196,6 +196,12 @@ static int64_t alias_unmapped(uint64_t off, uint64_t n) {
     return c;
 }
 static _Atomic int64_t g_alias_mapped;   // bytes mapped in the alias region (page bitmap)
+// PEANUTS(plus): for the Android memory line and the cold-page pager (vka_memtrim.c): the stack region (never paged out), the heap the game has opened, the alias
+// region's mapped bytes. All 0 before the guest block exists
+void svc_guest_regions(uint8_t **stack, size_t *stack_size, size_t *heap_open, uint64_t *alias_mapped) {
+    *stack = g_stack; *stack_size = g_stack_cap; *heap_open = g_heap ? atomic_load(&g_heap_cur) : 0;
+    int64_t m = atomic_load(&g_alias_mapped); *alias_mapped = m > 0 ? (uint64_t)m : 0;
+}
 // Readers of guest memory on the host's behalf that the guest names by address (the Vulkan replay's texture uploads from pool storage): a page the guest has not mapped
 // is inaccessible here (PROT_NONE), so it is read as zeros instead. No lock: UnmapPhysicalMemory holds g_map_lock while vka_mem_release waits for GPU fences the replay thread
 // completes, so a reader taking it could deadlock. The bitmap is read atomically, Unmap clears a range's bits before it releases the pages, and the copy itself goes through

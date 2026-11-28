@@ -149,6 +149,18 @@ DM_MEM_FILEBACK	switch	`0`/`1` (Android, read once; default 1 with the `shader` 
 DM_MEM_FILEBACK_KINDS	switch	`=shader` (default), `shader,texture`: `shader` = SHADER_CODE pools (unplaced while `DM_VK_PLACE_SHADER_POOLS=0`, the default; a range a command hands the GPU is placed and punched out of the file), `texture` = other pools of `DM_MEM_FILEBACK_MB` or more that are not physical, virtual or compressible (each area load writes what it streams into them to flash, so only when chosen)
 DM_MEM_FILEBACK_MB	switch	`=<MiB>` (64) with `DM_MEM_FILEBACK_KINDS` holding `texture`: smaller pools of that kind stay anonymous
 DM_MEM_FILEBACK_RAM_GB	switch	`=<GiB>` (Android, read once, 11) with `DM_MEM_FILEBACK` and `DM_MEM_FILEBACK_KINDS` unset, file-backed shader pools are on by default only on a phone with less RAM than this (`/proc/meminfo` MemTotal); the log says when they are off by default [PEANUTS]
+DM_MEM_STAT	diagnostic	`0` (Android) no `[mem] process` line: resident memory by kind (smaps), the guest heap and alias region, the Vulkan images and pools, MemAvailable, swap and PSI, the pager's totals; default 1, every `DM_MEM_STAT_S` and at a change of `DM_MEM_STAT_STEP_MB` (`vka_memtrim.c`) [PEANUTS(plus)]
+DM_MEM_STAT_S	diagnostic	`=<s>` (Android, 60) seconds between two `[mem] process` lines [PEANUTS(plus)]
+DM_MEM_STAT_STEP_MB	diagnostic	`=<MiB>` (Android, 384; `0` off) a `[mem] process` line as soon as the resident set moved that much since the last one (at most every 5 s) [PEANUTS(plus)]
+DM_MEM_TRIM	switch	`0`/`1` (Android, read once) the cold-page pager: guest pages not touched lately go to swap (zram) with MADV_PAGEOUT while MemAvailable is low or the process is large, learning per 2 MiB chunk which ones come back; default on for Switch 2 titles (program ID 04…), off for the rest (`vka_memtrim.c`) [PEANUTS(plus)]
+DM_MEM_TRIM_AVAIL_PCT	switch	`=<percent>` (Android, 30) the pager works (gentle) while MemAvailable is under this share of MemTotal [PEANUTS(plus)]
+DM_MEM_TRIM_HINTS	switch	`0` (Android, 1) the pager takes no hints from the texture cache (the storage of a texture just read into its image, paged out first) [PEANUTS(plus)]
+DM_MEM_TRIM_MB	switch	`=<MiB>` (Android, 16) the most the gentle pager moves to swap a pass (`DM_MEM_TRIM_MS`) [PEANUTS(plus)]
+DM_MEM_TRIM_MS	switch	`=<ms>` (Android, 500) the pager's pass while it works (1 s while idle) [PEANUTS(plus)]
+DM_MEM_TRIM_RSS_MB	switch	`=<MiB>` (Android, 0 = 38 % of MemTotal) the pager works (gentle) while the resident set is over this [PEANUTS(plus)]
+DM_MEM_TRIM_SWAP_PCT	switch	`=<percent>` (Android, 25) no anonymous pages to swap while SwapFree is under this share of SwapTotal (lmkd counts low swap as a reason to kill) [PEANUTS(plus)]
+DM_MEM_TRIM_URGENT_MB	switch	`=<MiB>` (Android, 128) the most the urgent pager moves to swap a pass [PEANUTS(plus)]
+DM_MEM_TRIM_URGENT_PCT	switch	`=<percent>` (Android, 20) urgent under this share of MemTotal available, or under `DM_MEM_TRIM_AVAIL_PCT` while PSI some avg10 is 10 % or full 3 % [PEANUTS(plus)]
 DM_METAL_CAPTURE	diagnostic	`=1` makes `build_ipa.sh` produce a build that can write GPU frame captures (`MetalCaptureEnabled` in `Info.plist`), for `DM_GPU_CAPTURE`
 DM_METAL_HUD	player	`1` shows Apple's Metal performance HUD over the game (frame rate, frame and GPU time, memory)
 DM_MII_DB	path	[PEANUTS] `=<file>` (Android, set by the app) the player's own Miis from Settings › Miis ("PNMII1", a count, 0x58-byte CharInfo records, dev.peanuts.mii.MiiStore): the host's Mii database lists them as the console's own before the six default Miis; no file means none
@@ -291,6 +303,7 @@ DM_OODLE_SERVE	switch	`=1`: the host answers decode requests on stdin / stdout w
 DM_OOT_FPS_UNLOCK	player	`1` (Ocarina of Time v131072, restart and rewritten main required): use elapsed guest time for the game's fractional update step, with a 100 ms cap per update; presentation still follows the frame-rate settings
 DM_OOT_MAX_RESOLUTION	player	`1` (Ocarina of Time v131072, restart and rewritten main required): force the current mode's full 3D resolution and enable Texture Pool x2
 DM_OOT_TEXTURE_POOL_X2	player	`1` (Ocarina of Time v131072, restart and rewritten main required): double the initial graphics allocation, independently of dynamic resolution
+DM_OOT_WIDE_KEEP	diagnostic	`=<hex>` (Ocarina of Time, Android) the camera gate's keep mask instead of the screens' own, for testing (`oot_wide.c`) [PEANUTS(plus)]
 DM_OPMODE	player	The operation mode the game sees: `0` handheld, `1` console (default: the profile's `op_mode`, console unless set); read once at startup
 DM_OPTION_PATCHES	switch	Selected restart options: exact-build literal main text words, expected-byte transaction before executable sealing; independent of FPS or Game owned.
 DM_OPUS_DUMP	diagnostic	[PEANUTS] `=<file>` writes each decode of the hardware Opus decoder's C interface: `OPKT`, the decoder's address (64-bit), rate, channels, packet bytes, samples, 0 (32-bit each), the packet (Nintendo's 8-byte header included), then the PCM it returned (16-bit): to decode the same packets with libopus elsewhere and compare (`hle_codec.c`)

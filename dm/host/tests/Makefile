@@ -798,3 +798,11 @@ peanuts-host: peanuts-audren-svc
 $(B)/t_peanuts_audren_svc: t_peanuts_audren_svc.c ../hle_audren_svc.c ../hle_sf.c ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wall -Wno-unused-function -fsanitize=address,undefined $(PN_ASIF) -D_GNU_SOURCE -I.. $(GINC) -o $@ t_peanuts_audren_svc.c -lpthread -lm
 # PEANUTS end
+# PEANUTS(plus): the memory line's and the cold-page pager's pure parts (vka_memtrim.h; vka_memtrim.c): maps and smaps by kind, what the pager may ask, the system's numbers,
+# the pressure level and a chunk's learning
+.PHONY: memtrim
+memtrim: $(B)/t_android_memtrim
+	$(B)/t_android_memtrim
+run: memtrim
+$(B)/t_android_memtrim: t_android_memtrim.c $(VKA)/vka_memtrim.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_memtrim.c
