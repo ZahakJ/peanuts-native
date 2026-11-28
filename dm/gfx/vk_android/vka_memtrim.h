@@ -125,24 +125,34 @@ static inline double vkmt_avg10(const char *t, size_t n, const char *which) {   
 static inline void vkmt_psi(const char *t, size_t n, vkmt_sys *s) { s->psi_some10 = vkmt_avg10(t, n, "some"); s->psi_full10 = vkmt_avg10(t, n, "full"); }
 
 // ---------- The pager's level ----------
-//   gentle  MemAvailable under avail_pct of MemTotal, or the process's resident set over rss_max: gentle_mb a pass
-//   urgent  MemAvailable under urgent_pct, or under avail_pct while the system stalls (PSI some avg10 at psi_some or full at psi_full): urgent_mb a pass
+// The resident set is the measure: lmkd ends the heaviest process when free memory falls under the watermarks, and in the phone runs that came with PSI at 0 and
+// MemAvailable still 4.5 GiB (Ocarina of Time, plus26: killed at 6.17 GB resident, 134 MB of swap used). target = the resident set to hold (rss_target)
+//   urgent  over target; or a burst (the resident set or the alias region growing fast, vkmt_burst) over 3/4 of it; or MemAvailable under urgent_pct; or under
+//           avail_pct while the system stalls (PSI some avg10 at psi_some or full at psi_full): urgent_mb a pass
+//   gentle  over 3/4 of target, or MemAvailable under avail_pct: gentle_mb a pass
 //   none    otherwise, and for anonymous memory while swap is off or SwapFree is under swap_keep_pct of SwapTotal (lmkd counts low swap as a reason to kill)
 // The stall alone never starts it: the pager's own mistakes (a hot chunk read back) stall too, and would feed it
-typedef struct { int avail_pct, urgent_pct, swap_keep_pct; uint64_t rss_max; double psi_some, psi_full; uint32_t gentle_mb, urgent_mb; } vkmt_cfg;
+typedef struct { int avail_pct, urgent_pct, swap_keep_pct; uint64_t rss_target; double psi_some, psi_full; uint32_t gentle_mb, urgent_mb; } vkmt_cfg;
 static inline vkmt_cfg vkmt_cfg_default(uint64_t mem_total) {
-    vkmt_cfg c = {30, 20, 25, mem_total / 100 * 38, 10.0, 3.0, 16, 128};
+    vkmt_cfg c = {30, 20, 25, mem_total / 100 * 30, 10.0, 3.0, 32, 192};   // (30 %: 4.5 GiB on the 15.2 GiB AYN Thor)
     return c;
 }
 enum { VKMT_NONE, VKMT_GENTLE, VKMT_URGENT };
-static inline int vkmt_level(const vkmt_sys *s, const vkmt_cfg *c) {
+static inline int vkmt_level(const vkmt_sys *s, const vkmt_cfg *c, int burst) {
     if (!s->mem_total) return VKMT_NONE;
-    uint64_t gentle = s->mem_total / 100 * (uint64_t)c->avail_pct, urgent = s->mem_total / 100 * (uint64_t)c->urgent_pct;
+    uint64_t gentle = s->mem_total / 100 * (uint64_t)c->avail_pct, urgent = s->mem_total / 100 * (uint64_t)c->urgent_pct, t = c->rss_target, t3 = t / 4 * 3;
     int low = s->mem_avail && s->mem_avail < gentle;
+    if (t && s->rss > t) return VKMT_URGENT;
+    if (t && burst && s->rss > t3) return VKMT_URGENT;
     if (s->mem_avail && s->mem_avail < urgent) return VKMT_URGENT;
     if (low && (s->psi_some10 >= c->psi_some || s->psi_full10 >= c->psi_full)) return VKMT_URGENT;
-    if (low || (c->rss_max && s->rss > c->rss_max)) return VKMT_GENTLE;
+    if (low || (t && s->rss > t3)) return VKMT_GENTLE;
     return VKMT_NONE;
+}
+// A burst: over the last `window` of samples (oldest first: resident set and alias region mapped bytes), the resident set grew by rss_step or the alias region by
+// alias_step. Ocarina of Time's New Game: 3.7 → 5.6 GB resident and 1.05 → 2.05 GiB mapped within one 5 s line
+static inline int vkmt_burst(uint64_t rss_old, uint64_t rss_now, uint64_t alias_old, uint64_t alias_now, uint64_t rss_step, uint64_t alias_step) {
+    return (rss_now > rss_old && rss_now - rss_old >= rss_step) || (alias_now > alias_old && alias_now - alias_old >= alias_step);
 }
 // Swap room for anonymous pages: swap on and SwapFree at least swap_keep_pct of it
 static inline int vkmt_swap_ok(const vkmt_sys *s, const vkmt_cfg *c) { return s->swap_total && s->swap_free >= s->swap_total / 100 * (uint64_t)c->swap_keep_pct; }
@@ -155,11 +165,11 @@ typedef struct { uint16_t base, out, seen; uint8_t heat, pad; uint32_t until; } 
 enum { VKMT_SKIP, VKMT_PAGE };
 // A visit at pass `pass` that finds `resident` pages of the chunk's pageable ranges resident: whether to page it out now. min_pages: fewer resident than this is not worth it.
 // A chunk whose pages came back (a quarter or more of what was moved, resident again at the next visit) is hot: heat + 1, left alone 2^heat passes (at most 128). One
-// that stayed out cools down one heat step. Gentle (urgent 0): only a chunk seen before whose resident pages did not grow since (new pages are pages in use: the game is
-// writing there now); urgent: any. *back: the pages that came back (for the totals)
+// that stayed out cools down one heat step. Gentle and urgent take the same chunks (until plus26 a gentle pass took only chunks seen before that had not grown since:
+// in the phone run it moved 87 MiB while a load added 2 GiB, and what a load fills is what should go once read); urgent only moves more. *back: the pages that came back
 static inline int vkmt_visit(vkmt_chunk *c, uint32_t resident, uint32_t min_pages, uint32_t pass, int urgent, uint32_t *back) {
     *back = 0;
-    uint32_t prev = c->seen; c->seen = (uint16_t)(resident + 1);
+    (void)urgent; c->seen = (uint16_t)(resident + 1);
     if (c->out) {
         uint32_t b = resident > c->base ? resident - c->base : 0; if (b > c->out) b = c->out;
         *back = b;
@@ -168,7 +178,6 @@ static inline int vkmt_visit(vkmt_chunk *c, uint32_t resident, uint32_t min_page
         c->out = 0;
     }
     if (c->until > pass || resident < min_pages) return VKMT_SKIP;
-    if (!urgent && (!prev || resident > prev - 1)) return VKMT_SKIP;
     return VKMT_PAGE;
 }
 // After the pageout at pass `pass`: resident before and after it

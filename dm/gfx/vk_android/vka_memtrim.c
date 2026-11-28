@@ -1,11 +1,14 @@
 // PEANUTS(plus): the process's memory by kind ([mem] line) and the cold-page pager (vka_memtrim.h says why and how it learns). One thread, "dm-memtrim":
-//   every DM_MEM_TRIM_MS (500 ms; 1 s while idle) /proc/meminfo, /proc/pressure/memory and /proc/self/status (no page walk), the pager's level;
+//   every DM_MEM_TRIM_MS (250 ms; twice that while idle) /proc/meminfo, /proc/pressure/memory and /proc/self/status (no page walk), the burst (the resident set up
+//   DM_MEM_TRIM_BURST_MB (192) or the alias region up 128 MiB over the last 16 passes) and the pager's level (vka_memtrim.h vkmt_level: the resident set against
+//   DM_MEM_TRIM_RSS_MB, default 30 % of MemTotal);
 //   every DM_MEM_STAT_S (60 s), when the resident set moved by DM_MEM_STAT_STEP_MB (384) since the last line (at most every 5 s) and when the pager turns urgent (at
 //   most every 10 s): /proc/self/smaps summed by kind, one "[mem] process" line (DM_MEM_STAT=0: none);
-//   while the level is gentle or urgent: the texture cache's upload hints first, then 2 MiB chunks of the guest block in turn, at most DM_MEM_TRIM_MB (16) or
-//   DM_MEM_TRIM_URGENT_MB (128) MiB a pass. A "[mem] pager" line at most every 10 s while it works.
-// DM_MEM_TRIM: unset = on for Switch 2 titles (program ID 04…: 9 GB games on 12-16 GB phones), off for the rest; 1 on; 0 off. The thresholds: DM_MEM_TRIM_AVAIL_PCT (30),
-// DM_MEM_TRIM_URGENT_PCT (20), DM_MEM_TRIM_RSS_MB (0 = 38 % of MemTotal), DM_MEM_TRIM_SWAP_PCT (25), DM_MEM_TRIM_HINTS (1: the upload hints)
+//   while the level is gentle or urgent: the texture cache's upload hints first, then 2 MiB chunks of the guest block in turn, at most DM_MEM_TRIM_MB (32) or
+//   DM_MEM_TRIM_URGENT_MB (192) MiB a pass; at the urgent mark (every 10 s at most; DM_MEM_TRIM_EXTRAS=0 not) the data file maps marked cold and malloc purged.
+//   A "[mem] pager" line every 10 s while it works and when it turns urgent.
+// DM_MEM_TRIM: unset = on for Switch 2 titles (program ID 04…: 9 GB games on 12-16 GB phones), off for the rest; 1 on; 0 off. The other thresholds: DM_MEM_TRIM_AVAIL_PCT
+// (30), DM_MEM_TRIM_URGENT_PCT (20), DM_MEM_TRIM_SWAP_PCT (25), DM_MEM_TRIM_HINTS (1: the upload hints)
 #if defined(__ANDROID__)
 #include "vka.h"
 #include "vka_memtrim.h"
@@ -16,11 +19,15 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <malloc.h>
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 #ifndef MADV_PAGEOUT
 #define MADV_PAGEOUT 21
+#endif
+#ifndef MADV_COLD
+#define MADV_COLD 20
 #endif
 
 void svc_guest_range(uint8_t **base, size_t *size);                                                   // hle_svc.c
@@ -204,21 +211,49 @@ static int mt_default_on(void) {
     if (e && *e) return atoi(e) > 0;
     return (DM_GAME_PROGRAM_ID >> 56) == 0x04;   // a Switch 2 title
 }
+// At the urgent mark (at most every 10 s): the file maps outside the guest block that are not code nor an app's or the system's own (the RomFS, a NUP's temporary
+// file, caches) to the inactive list (MADV_COLD: nothing is dropped now, the kernel takes them first when it reclaims), and malloc's free pages back (M_PURGE)
+typedef struct { uint64_t g_lo, g_hi, bytes; int n; } mt_cctx;
+static void mt_cold_line(void *c, const char *s, const char *e) {
+    mt_cctx *x = c; vkmt_line l;
+    if (!vkmt_parse_line(s, e, &l) || vkmt_kind(&l, x->g_lo, x->g_hi) != VKMT_FILE || l.perms[0] != 'r' || l.perms[1] == 'w' || l.perms[2] == 'x') return;
+    if (vkmt_starts(&l, "/system/") || vkmt_starts(&l, "/apex/") || vkmt_starts(&l, "/vendor/") || vkmt_starts(&l, "/product/") || vkmt_starts(&l, "/data/app/") || vkmt_has(&l, ".so")) return;
+    if (!madvise((void *)(uintptr_t)l.lo, l.hi - l.lo, MADV_COLD)) { x->bytes += l.hi - l.lo; x->n++; }
+}
+#ifndef M_PURGE
+#define M_PURGE (-101)
+#endif
+static void mt_urgent_extras(uint64_t g_lo, uint64_t g_hi, const vkmt_sys *s) {
+    mt_cctx x = {g_lo, g_hi, 0, 0};
+    uint64_t t0 = mt_now(); mt_lines("/proc/self/maps", mt_cold_line, &x);
+    int purged = mallopt(M_PURGE, 0);
+    vkmt_sys a; mt_sys(&a);
+    LOG("[mem] pager urgent: %d file maps (%.0f MiB of addresses) marked cold, malloc purge %s; resident %.0f -> %.0f MiB (%.1f ms)", x.n, x.bytes / (double)VKMT_MIB,
+        purged == 1 ? "done" : "not supported", s->rss / (double)VKMT_MIB, a.rss / (double)VKMT_MIB, (mt_now() - t0) / 1e6);
+}
+#define MT_HIST 16   // the passes the burst looks back over (with DM_MEM_TRIM_MS 250: 4 s)
 static void *mt_main(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "dm-memtrim");
     int stat_on = VKA_ENV("DM_MEM_STAT", 1) != 0, pager = atomic_load(&g_on);
     size_t pg = (size_t)getpagesize();
-    uint64_t last_line = 0, last_rss = 0, last_urgent_line = 0, last_pager_line = 0; uint32_t pass = 0; int last_level = 0, maps_age = 0, reds = 0;
+    uint64_t last_line = 0, last_rss = 0, last_urgent_line = 0, last_pager_line = 0, last_extras = 0, burst_until = 0; uint32_t pass = 0; int last_level = 0, maps_age = 0, reds = 0;
+    uint64_t h_rss[MT_HIST] = {0}, h_alias[MT_HIST] = {0}; unsigned hn = 0;
     for (;;) {
         vkmt_sys s; mt_sys(&s);
         vkmt_cfg c = vkmt_cfg_default(s.mem_total);
         c.avail_pct = VKA_ENV("DM_MEM_TRIM_AVAIL_PCT", c.avail_pct); c.urgent_pct = VKA_ENV("DM_MEM_TRIM_URGENT_PCT", c.urgent_pct);
         c.swap_keep_pct = VKA_ENV("DM_MEM_TRIM_SWAP_PCT", c.swap_keep_pct);
-        { int r = VKA_ENV("DM_MEM_TRIM_RSS_MB", 0); if (r > 0) c.rss_max = (uint64_t)r << 20; }
+        { int r = VKA_ENV("DM_MEM_TRIM_RSS_MB", 0); if (r > 0) c.rss_target = (uint64_t)r << 20; }
         c.gentle_mb = (uint32_t)VKA_ENV("DM_MEM_TRIM_MB", (int)c.gentle_mb); c.urgent_mb = (uint32_t)VKA_ENV("DM_MEM_TRIM_URGENT_MB", (int)c.urgent_mb);
-        int level = pager ? vkmt_level(&s, &c) : VKMT_NONE;
         uint64_t now = mt_now();
         uint8_t *gb; size_t gs; svc_guest_range(&gb, &gs);
+        // The burst: growth over the last MT_HIST passes, held 10 s after it
+        { uint8_t *st; size_t ss, heap; uint64_t alias = 0; if (gb) svc_guest_regions(&st, &ss, &heap, &alias);
+          unsigned o = hn >= MT_HIST ? hn % MT_HIST : 0;
+          if (hn && vkmt_burst(h_rss[o], s.rss, h_alias[o], alias, (uint64_t)VKA_ENV("DM_MEM_TRIM_BURST_MB", 192) << 20, 128 * VKMT_MIB)) burst_until = now + 10000000000ull;
+          h_rss[hn % MT_HIST] = s.rss; h_alias[hn % MT_HIST] = alias; hn++; }
+        int burst = now < burst_until;
+        int level = pager ? vkmt_level(&s, &c, burst) : VKMT_NONE;
         if (stat_on && gb) {
             uint64_t d = s.rss > last_rss ? s.rss - last_rss : last_rss - s.rss, step = (uint64_t)VKA_ENV("DM_MEM_STAT_STEP_MB", 384) << 20;
             const char *why = NULL;
@@ -230,6 +265,7 @@ static void *mt_main(void *arg) {
         if (pager && gb && level != VKMT_NONE) {
             uint64_t t0 = now, g_lo = (uint64_t)(uintptr_t)gb, g_hi = g_lo + gs;
             if (!g_ch) { g_nch = (size_t)(gs / VKMT_CHUNK) + 1; g_ch = calloc(g_nch, sizeof *g_ch); g_cur = g_lo; g_hint_lo = g_lo; g_hint_hi = g_hi; if (!g_ch) { VRED("[mem] pager: no memory for its table: off"); atomic_store(&g_on, 0); pager = 0; continue; } }
+            if (level == VKMT_URGENT && now - last_extras >= 10000000000ull && VKA_ENV("DM_MEM_TRIM_EXTRAS", 1)) { mt_urgent_extras(g_lo, g_hi, &s); last_extras = now; }
             if (g_stale || ++maps_age >= 8) {
                 uint8_t *st; size_t ss, heap; uint64_t alias; svc_guest_regions(&st, &ss, &heap, &alias);
                 if (!mt_runs(g_lo, g_hi, (uint64_t)(uintptr_t)st, (uint64_t)(uintptr_t)st + ss) && !reds++) VRED("[mem] pager: /proc/self/maps not read whole");
@@ -238,13 +274,14 @@ static void *mt_main(void *arg) {
             uint64_t budget = (uint64_t)(level == VKMT_URGENT ? c.urgent_mb : c.gentle_mb) * VKMT_MIB / pg;
             if (!vkmt_swap_ok(&s, &c)) { g_st.noswap++; budget = 0; }   // (no room in swap: nothing; lmkd counts low swap as a reason to kill)
             if (budget && VKA_ENV("DM_MEM_TRIM_HINTS", 1)) g_st.hint_out += mt_hints(&budget, pg);
-            mt_walk(g_lo, &budget, pass, pg, level == VKMT_URGENT ? 4096 : 1024, level == VKMT_URGENT);
+            mt_walk(g_lo, &budget, pass, pg, level == VKMT_URGENT ? 8192 : 2048, level == VKMT_URGENT);
             g_st.pass_ns += mt_now() - t0;
             if (atomic_load(&g_madv_ok) == 0 && atomic_load(&g_einval) >= 64) { VRED("[mem] pager: the kernel refuses MADV_PAGEOUT (64 times, none taken): off"); atomic_store(&g_on, 0); pager = 0; }
-            if (now - last_pager_line >= 10000000000ull) {
+            if (now - last_pager_line >= 10000000000ull || (level == VKMT_URGENT && last_level != VKMT_URGENT && now - last_pager_line >= 3000000000ull)) {
                 mt_stat d = g_st;
-                LOG("[mem] pager %s (MemAvailable %.0f MiB, resident %.0f, swap free %.0f of %.0f%s, PSI some %.1f): %.0f MiB moved to swap in the last %.0f s (%.0f by upload hints), %.0f MiB came back, %llu chunks paged, %llu hot; %.1f ms of work; in all %.0f MiB out",
-                    level == VKMT_URGENT ? "urgent" : "gentle", s.mem_avail / (double)VKMT_MIB, s.rss / (double)VKMT_MIB, s.swap_free / (double)VKMT_MIB, s.swap_total / (double)VKMT_MIB,
+                LOG("[mem] pager %s%s (resident %.0f MiB, target %.0f, MemAvailable %.0f, MemFree %.0f, swap free %.0f of %.0f%s, PSI some %.1f): %.0f MiB moved to swap in the last %.1f s (%.0f by upload hints), %.0f MiB came back, %llu chunks paged, %llu hot; %.1f ms of work; in all %.0f MiB out",
+                    level == VKMT_URGENT ? "urgent" : "gentle", burst ? ", burst" : "", s.rss / (double)VKMT_MIB, c.rss_target / (double)VKMT_MIB, s.mem_avail / (double)VKMT_MIB,
+                    s.mem_free / (double)VKMT_MIB, s.swap_free / (double)VKMT_MIB, s.swap_total / (double)VKMT_MIB,
                     d.noswap != g_st_line.noswap ? ": too little swap free, paused" : "", s.psi_some10,
                     (d.out + d.hint_out - g_st_line.out - g_st_line.hint_out) * pg / (double)VKMT_MIB, last_pager_line ? (now - last_pager_line) / 1e9 : 0.0,
                     (d.hint_out - g_st_line.hint_out) * pg / (double)VKMT_MIB, (d.back - g_st_line.back) * pg / (double)VKMT_MIB,
@@ -255,7 +292,7 @@ static void *mt_main(void *arg) {
             pass++;
         }
         last_level = level;
-        usleep(level != VKMT_NONE ? (useconds_t)VKA_ENV("DM_MEM_TRIM_MS", 500) * 1000 : 1000000);
+        usleep((useconds_t)VKA_ENV("DM_MEM_TRIM_MS", 250) * (level != VKMT_NONE ? 1000 : 2000));
     }
     return NULL;
 }

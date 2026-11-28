@@ -77,20 +77,29 @@ int main(void) {
         CHECK(s.rss == 7700000ull << 10 && s.rss_anon == 5000000ull << 10 && s.rss_file == 2600000ull << 10 && s.rss_shmem == 100000ull << 10 && s.vm_swap == 0, "status");
         CHECK(vkmt_field("XMemTotal: 5 kB\n", 16, "MemTotal:") == 0, "a key only at a line start");
     }
-    // The level: the AYN Thor (15.2 GiB)
+    // The level: the AYN Thor (15.2 GiB; target 30 %, 4.5 GiB)
     {
         uint64_t tot = 15255 * MIB; vkmt_cfg c = vkmt_cfg_default(tot);
+        CHECK(c.rss_target == tot / 100 * 30, "target %llu", (unsigned long long)c.rss_target);
         vkmt_sys s = {.mem_total = tot, .mem_avail = 10 * GIB, .swap_total = 4 * GIB, .swap_free = 3 * GIB, .psi_some10 = 0, .psi_full10 = 0, .rss = 3 * GIB};
-        CHECK(vkmt_level(&s, &c) == VKMT_NONE, "a launch with 10 GiB available: idle");
-        s.rss = 6200 * MIB; CHECK(vkmt_level(&s, &c) == VKMT_GENTLE, "6.2 GiB resident (over 38 %% of MemTotal): gentle");
-        s.rss = 3 * GIB; s.mem_avail = 4574 * MIB; CHECK(vkmt_level(&s, &c) == VKMT_GENTLE, "4.5 GiB available (Ocarina of Time before its scene load): gentle");
-        s.psi_some10 = 15; CHECK(vkmt_level(&s, &c) == VKMT_URGENT, "and stalling: urgent");
-        s.psi_some10 = 0; s.mem_avail = 2500 * MIB; CHECK(vkmt_level(&s, &c) == VKMT_URGENT, "2.5 GiB available: urgent");
-        s.mem_avail = 8 * GIB; s.psi_some10 = 50; CHECK(vkmt_level(&s, &c) == VKMT_NONE, "a stall alone with RAM free does not start it");
-        s.mem_total = 0; CHECK(vkmt_level(&s, &c) == VKMT_NONE, "MemTotal not known: idle");
+        CHECK(vkmt_level(&s, &c, 0) == VKMT_NONE, "the title screen at 3.0 GiB: idle");
+        CHECK(vkmt_level(&s, &c, 1) == VKMT_NONE, "a burst under 3/4 of the target: idle");
+        s.rss = 3738 * MIB; CHECK(vkmt_level(&s, &c, 0) == VKMT_GENTLE, "3.7 GiB (over 3/4): gentle");
+        CHECK(vkmt_level(&s, &c, 1) == VKMT_URGENT, "3.7 GiB in a burst (Ocarina of Time's New Game, plus26): urgent");
+        s.rss = 5599 * MIB; s.mem_avail = 6043 * MIB; CHECK(vkmt_level(&s, &c, 0) == VKMT_URGENT, "over the target with 6 GiB available: urgent");
+        s.rss = 3 * GIB; s.mem_avail = 4574 * MIB; CHECK(vkmt_level(&s, &c, 0) == VKMT_GENTLE, "4.5 GiB available: gentle");
+        s.psi_some10 = 15; CHECK(vkmt_level(&s, &c, 0) == VKMT_URGENT, "and stalling: urgent");
+        s.psi_some10 = 0; s.mem_avail = 2500 * MIB; CHECK(vkmt_level(&s, &c, 0) == VKMT_URGENT, "2.5 GiB available: urgent");
+        s.mem_avail = 8 * GIB; s.psi_some10 = 50; CHECK(vkmt_level(&s, &c, 0) == VKMT_NONE, "a stall alone with RAM free does not start it");
+        s.mem_total = 0; CHECK(vkmt_level(&s, &c, 1) == VKMT_NONE, "MemTotal not known: idle");
         s.mem_total = tot; s.swap_free = 1 * GIB / 2; CHECK(!vkmt_swap_ok(&s, &c), "an eighth of swap free: no anonymous pageout");
         s.swap_free = 2 * GIB; CHECK(vkmt_swap_ok(&s, &c), "half free: ok");
         s.swap_total = 0; s.swap_free = 0; CHECK(!vkmt_swap_ok(&s, &c), "no swap");
+        // The burst
+        CHECK(vkmt_burst(3738 * MIB, 5599 * MIB, 0, 0, 192 * MIB, 128 * MIB), "the resident set up 1.8 GiB");
+        CHECK(vkmt_burst(3 * GIB, 3 * GIB, 1 * GIB, 1 * GIB + 200 * MIB, 192 * MIB, 128 * MIB), "the alias region up 200 MiB");
+        CHECK(!vkmt_burst(3 * GIB, 3 * GIB + 100 * MIB, 1 * GIB, 1 * GIB + 64 * MIB, 192 * MIB, 128 * MIB), "small growth: none");
+        CHECK(!vkmt_burst(5 * GIB, 3 * GIB, 2 * GIB, 1 * GIB, 192 * MIB, 128 * MIB), "shrinking: none");
     }
     // A chunk's learning (urgent: any chunk)
     {
@@ -113,17 +122,13 @@ int main(void) {
         CHECK(p.out == 0 && p.heat == 1 && p.until == 9, "nothing moved (pinned): left alone as if it came back");
         CHECK(vkmt_visit(&p, 400, 64, 8, 1, &back) == VKMT_SKIP && vkmt_visit(&p, 400, 64, 9, 1, &back) == VKMT_PAGE, "until it cooled");
     }
-    // Gentle: a chunk is paged only when seen before and not grown since
+    // Gentle takes the same chunks as urgent (plus27): a chunk just filled by a load is paged at its first visit
     {
         vkmt_chunk c; memset(&c, 0, sizeof c); uint32_t back;
-        CHECK(vkmt_visit(&c, 512, 64, 0, 0, &back) == VKMT_SKIP && c.seen == 513, "never seen: only looked at");
-        CHECK(vkmt_visit(&c, 512, 64, 1, 0, &back) == VKMT_PAGE, "the same at the next visit: paged");
-        CHECK(vkmt_visit(&c, 500, 64, 2, 0, &back) == VKMT_PAGE, "shrank: paged");
-        CHECK(vkmt_visit(&c, 512, 64, 3, 0, &back) == VKMT_SKIP, "grew since the last visit (the game writes there): left");
-        CHECK(vkmt_visit(&c, 512, 64, 4, 0, &back) == VKMT_PAGE, "steady again: paged");
-        vkmt_paged(&c, 512, 0, 4);
-        CHECK(vkmt_visit(&c, 0, 64, 5, 0, &back) == VKMT_SKIP && !back && c.heat == 0, "stayed out: nothing left to page");
-        CHECK(vkmt_visit(&c, 300, 64, 6, 0, &back) == VKMT_SKIP, "filled again since: in use, left");
+        CHECK(vkmt_visit(&c, 512, 64, 0, 0, &back) == VKMT_PAGE && c.seen == 513, "never seen: paged");
+        vkmt_paged(&c, 512, 0, 0);
+        CHECK(vkmt_visit(&c, 0, 64, 1, 0, &back) == VKMT_SKIP && !back && c.heat == 0, "stayed out: nothing left to page");
+        CHECK(vkmt_visit(&c, 300, 64, 2, 0, &back) == VKMT_PAGE, "filled again later: paged again");
     }
     // The hints' inner pages
     {
