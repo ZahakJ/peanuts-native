@@ -76,9 +76,61 @@ static void lab_keep(uint64_t m, uint64_t key, const uint32_t *w, size_t n) {   
 // One variant's words. 0 original, 1 noshfl (shuffles become their value), 2 noballot (ballots undefined), 3 nosub (both), 4 noload (loads through physical
 // pointers undefined), 5 noderiv (derivatives become their operand), 6 nodyn (every non-constant index into a Function, Private or UniformConstant (descriptor
 // array) object becomes 0), 7 nokill (discard and demote taken out), 8 noidiv (integer division and remainder become their dividend), 9 nonan (IsNan / IsInf false)
-enum { LAB_NV = 10 };
-static const char *const g_labn[LAB_NV] = {"original", "noshfl", "noballot", "nosub", "noload", "noderiv", "nodyn", "nokill", "noidiv", "nonan"};
+enum { LAB_NV = 13 };
+static const char *const g_labn[LAB_NV] = {"original", "noshfl", "noballot", "nosub", "noload", "noderiv", "nodyn", "nokill", "noidiv", "nonan", "relaxall", "halfconv", "halfconv+relaxall"};
+// Precision variants (v 10 relaxall: every 32-bit float arithmetic result RelaxedPrecision; 11 halfconv: the translator's UnpackHalf2x16 / PackHalf2x16 (its HADD2 /
+// HFMA2 emulation) as 16-bit vectors converted to and from 32-bit (OpBitcast + OpFConvert), the Float16 capability added; 12 both)
+static uint32_t *lab_f16(const uint32_t *w, size_t n, int v, size_t *on, uint32_t *changed) {
+    uint32_t bound = w[3], nx = bound; *changed = 0;
+    uint8_t *f32t = calloc(bound ? bound : 1, 1); if (!f32t) return NULL;   // 1: a 32-bit float scalar or vector type
+    uint32_t glsl = 0, t_v2f32 = 0, t_u32 = 0, t_f16 = 0, t_v2f16 = 0; size_t fn0 = 0, decend = 0, capend = 0; int has_cap16 = 0;
+    uint32_t *rel = malloc(n * 4), nrel = 0; if (!rel) { free(f32t); return NULL; }
+    for (size_t i = 5; i < n;) {
+        uint32_t wc = w[i] >> 16, op = w[i] & 0xffff; if (!wc || i + wc > n) break;
+        if (op == 17) { capend = i + wc; if (w[i + 1] == 9) has_cap16 = 1; }
+        if (op == 11 && wc >= 3 && !strncmp((const char *)&w[i + 2], "GLSL.std.450", 12)) glsl = w[i + 1];
+        if (op == 22 && wc >= 3 && w[i + 1] < bound) { if (w[i + 2] == 32) f32t[w[i + 1]] = 1; if (w[i + 2] == 16) t_f16 = w[i + 1]; }
+        if (op == 21 && wc >= 4 && w[i + 2] == 32 && !w[i + 3] && !t_u32) t_u32 = w[i + 1];
+        if (op == 23 && wc >= 4 && w[i + 1] < bound && w[i + 2] < bound && f32t[w[i + 2]]) { f32t[w[i + 1]] = 1; if (w[i + 3] == 2) t_v2f32 = w[i + 1]; }
+        if (op == 23 && wc >= 4 && t_f16 && w[i + 2] == t_f16 && w[i + 3] == 2) t_v2f16 = w[i + 1];
+        if ((op == 71 || op == 72 || op == 332 || op == 5632 || op == 5633 || op == 74 || op == 75) && !fn0) decend = i + wc;
+        if (op == 54 && !fn0) fn0 = i;
+        if ((v == 10 || v == 12) && wc >= 4 && w[i + 1] < bound && f32t[w[i + 1]]) {
+            int ar = op == 127 || op == 129 || op == 131 || op == 133 || op == 136 || op == 142 || op == 148;
+            if (op == 12 && wc >= 5 && w[i + 3] == glsl) { uint32_t e = w[i + 4]; ar = e == 4 || e == 8 || e == 9 || e == 10 || e == 26 || e == 29 || e == 30 || e == 31 || e == 32 || e == 37 || e == 40 || e == 43 || e == 46 || e == 50; }
+            if (ar) rel[nrel++] = w[i + 2];
+        }
+        i += wc;
+    }
+    if (!fn0 || ((v == 11 || v == 12) && (!glsl || !t_v2f32 || !t_u32))) { free(f32t); free(rel); return NULL; }
+    if (!decend) decend = capend;
+    uint32_t *o = malloc((n + 8 + 3 * (size_t)nrel + 64) * 4 + n * 4); if (!o) { free(f32t); free(rel); return NULL; }
+    size_t k = 5; memcpy(o, w, 20);
+    int need16 = v == 11 || v == 12; uint32_t nf16 = t_f16, nv2 = t_v2f16;
+    if (need16 && !nf16) nf16 = nx++;
+    if (need16 && !nv2) nv2 = nx++;
+    for (size_t i = 5; i < n;) {
+        uint32_t wc = w[i] >> 16, op = w[i] & 0xffff;
+        if (i == fn0 && need16) {   // the 16-bit types, before the first function
+            if (!t_f16) { o[k++] = 3u << 16 | 22; o[k++] = nf16; o[k++] = 16; }
+            if (!t_v2f16) { o[k++] = 4u << 16 | 23; o[k++] = nv2; o[k++] = nf16; o[k++] = 2; }
+        }
+        if (need16 && op == 12 && wc == 6 && w[i + 3] == glsl && w[i + 4] == 62) {   // UnpackHalf2x16 x
+            uint32_t t = nx++; o[k++] = 4u << 16 | 124; o[k++] = nv2; o[k++] = t; o[k++] = w[i + 5];
+            o[k++] = 4u << 16 | 115; o[k++] = w[i + 1]; o[k++] = w[i + 2]; o[k++] = t; (*changed)++; i += wc; continue;
+        }
+        if (need16 && op == 12 && wc == 6 && w[i + 3] == glsl && w[i + 4] == 58) {   // PackHalf2x16 v
+            uint32_t t = nx++; o[k++] = 4u << 16 | 115; o[k++] = nv2; o[k++] = t; o[k++] = w[i + 5];
+            o[k++] = 4u << 16 | 124; o[k++] = w[i + 1]; o[k++] = w[i + 2]; o[k++] = t; (*changed)++; i += wc; continue;
+        }
+        memcpy(o + k, w + i, wc * 4); k += wc; i += wc;
+        if (i == capend && need16 && !has_cap16) { o[k++] = 2u << 16 | 17; o[k++] = 9; }   // OpCapability Float16
+        if (i == decend) for (uint32_t r = 0; r < nrel; r++) { o[k++] = 3u << 16 | 71; o[k++] = rel[r]; o[k++] = 0; (*changed)++; }
+    }
+    o[3] = nx; free(f32t); free(rel); *on = k; return o;
+}
 static uint32_t *lab_words(const uint32_t *w, size_t n, int v, size_t *on, uint32_t *changed) {
+    if (v >= 10) return lab_f16(w, n, v, on, changed);
     uint32_t *o = malloc(n * 4 + 64); if (!o) return NULL;
     uint32_t bound = w[3]; uint8_t *phys = calloc(bound ? bound : 1, 1), *sc = calloc(bound ? bound : 1, 1), *cst = calloc(bound ? bound : 1, 1);
     if (!phys || !sc || !cst) { free(o); free(phys); free(sc); free(cst); return NULL; }
