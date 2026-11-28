@@ -60,6 +60,13 @@ void vka_gp_count(char k) {
     if (k == 'q') g_w.nq++; else if (k == 'f') g_w.nfb++; else if (k == 'k') g_w.nclr++; else if (k == 't') g_w.ntess++;
 }
 void vka_gp_tag(const char *tag) { if (vka_gp_active) g_w.tag = tag; }
+// PEANUTS: a tag made at run time (a shader key in it), kept for the run: the summary reads tags after the frame's fence. At most 512 distinct, then "(more)"
+const char *vka_gp_intern(const char *s) {
+    static char pool[512][80]; static int n;
+    for (int i = 0; i < n; i++) if (!strcmp(pool[i], s)) return pool[i];
+    if (n == 512) return "(more tags than the profile keeps)";
+    snprintf(pool[n], sizeof pool[n], "%s", s); return pool[n++];
+}
 static void extra_str(const gp_what *w, char *o, size_t on) {   // the step's notes past what_str's, for the step lines
     size_t n = 0; o[0] = 0;
     if (w->tag && n < on) n += (size_t)snprintf(o + n, on - n, "; host %s", w->tag);

@@ -46,6 +46,8 @@ static int memu_nowrite(const vka_shader *s) {
     return 1;
 }
 extern int vka_memu_rc_crossed;   // vka_exec.c
+extern int vka_memu_rt_crossed;   // vka_exec.c (memu_rtx)
+uint64_t vka_memu_n_rtx, vka_memu_n_rtxstop;   // PEANUTS: entries made past another pass's SET_RT, look-aheads stopped there by a shader that is not hoistable
 // A game barrier the replay met (vka_exec.c); kept: taken inside the open pass (vka_rp_game_barrier). One not taken there ended the pass with a full barrier, or came
 // with no pass open: the entries the look-ahead made past it would have run before the work it orders, so they go (the next mesh draw looks ahead again from there)
 void vka_memu_bar_met(int kept) {
@@ -110,6 +112,15 @@ static void memu_bar(int last) {
     if (vka_gp_active) vka_gp_mark(g_cb, last ? "vka_memu_draw.inc (last)" : "vka_memu_draw.inc", __LINE__ + last);   // (DM_VK_GPUPROF: a step ends here; PEANUTS: the last named, for the summary)
 }
 enum { MEMU_BEGIN, MEMU_ADD, MEMU_SETUP, MEMU_TASK, MEMU_DIST, MEMU_MESH, MEMU_END };
+// PEANUTS: DM_VK_GPUPROF_MESH=1 (live; default 1): in a profiled frame (DM_VK_GPUPROF) each task and mesh dispatch is its own step (a full barrier after it, that frame only),
+// named by its shader: the summary's "host mesh compute task <key>" / "mesh <key>" rows; the helpers and the copies before a batch have rows of their own
+static inline int memu_gp(void) { return vka_gp_active && VKA_ENV("DM_VK_GPUPROF_MESH", 1); }
+static void memu_gp_tag(const char *t) { if (memu_gp()) vka_gp_tag(t); }
+static void memu_gp_one(const char *kind, const vka_shader *s) {
+    if (!memu_gp() || !s) return;
+    char b[64]; snprintf(b, sizeof b, "mesh compute %s %016llx", kind, (unsigned long long)s->key);
+    vka_gp_tag(vka_gp_intern(b)); vka_barrier(g_cb);
+}
 // Phase MEMU_ADD returns 0 when the look-ahead stops before this draw (bars: the game barriers the look-ahead crossed before it; its shaders are not hoistable), else 1
 int vka_memu_batch(int phase, const vka_dstate *d, const p_draw *dw, const uint8_t *p, int idx, int bars) {
     if (phase == MEMU_BEGIN) { vka_memu_order_reset(&MB.o); MB.live = 0; MB.ntask = 0; MB.bars = 0; g_memu_cur = NULL; return 1; }
@@ -122,6 +133,8 @@ int vka_memu_batch(int phase, const vka_dstate *d, const p_draw *dw, const uint8
         if (bars > 0 && (!res || !memu_hoistable(ts) || !memu_hoistable(ms))) return 0;
         if (vka_memu_rc_crossed && (!res || !memu_nowrite(ts) || !memu_nowrite(ms))) { vka_memu_n_rcstop++; return 0; }   // PEANUTS (memu_nowrite)
         if (vka_memu_rc_crossed) vka_memu_n_rc++;
+        if (vka_memu_rt_crossed && (!res || !memu_hoistable(ts) || !memu_hoistable(ms))) { vka_memu_n_rtxstop++; return 0; }   // PEANUTS (memu_rtx)
+        if (vka_memu_rt_crossed) vka_memu_n_rtx++;
         if (!MB.live) {
             MB.live = -1;
             int sa = V.sb_align > 64 ? (int)V.sb_align : 64;
@@ -155,10 +168,10 @@ int vka_memu_batch(int phase, const vka_dstate *d, const p_draw *dw, const uint8
     }
     if (MB.live <= 0 || !MB.o.n) return 1;
     switch (phase) {
-    case MEMU_SETUP: vka_barrier(g_cb); memu_helper(0); memu_bar(0); break;
-    case MEMU_TASK: if (idx < MB.o.n && MB.e[idx].ok && MB.e[idx].tcs) memu_dispatch(d, 6, MB.e[idx].tcs, &MB.e[idx].tl, MB.e[idx].tp, idx, VKA_MEMU_R_TASK_X); break;
-    case MEMU_DIST: if (MB.ntask) { memu_bar(0); memu_helper(1); memu_bar(0); } break;
-    case MEMU_MESH: if (idx < MB.o.n && MB.e[idx].ok) memu_dispatch(d, 7, MB.e[idx].mcs, &MB.e[idx].ml, MB.e[idx].mp, idx, VKA_MEMU_R_MESH_X); break;
+    case MEMU_SETUP: memu_gp_tag("mesh compute: the batch's indirect records copied, the work before it"); vka_barrier(g_cb); memu_helper(0); memu_gp_tag("mesh compute: setup helper"); memu_bar(0); break;
+    case MEMU_TASK: if (idx < MB.o.n && MB.e[idx].ok && MB.e[idx].tcs) { memu_dispatch(d, 6, MB.e[idx].tcs, &MB.e[idx].tl, MB.e[idx].tp, idx, VKA_MEMU_R_TASK_X); memu_gp_one("task", MB.e[idx].ts); } break;
+    case MEMU_DIST: if (MB.ntask) { memu_bar(0); memu_helper(1); memu_gp_tag("mesh compute: distribution helper"); memu_bar(0); } break;
+    case MEMU_MESH: if (idx < MB.o.n && MB.e[idx].ok) { memu_dispatch(d, 7, MB.e[idx].mcs, &MB.e[idx].ml, MB.e[idx].mp, idx, VKA_MEMU_R_MESH_X); memu_gp_one("mesh", MB.e[idx].ms); } break;
     case MEMU_END: memu_bar(1); vka_memu_n_batches++; vka_memu_n_draws += (uint64_t)MB.o.n; break;
     }
     return 1;

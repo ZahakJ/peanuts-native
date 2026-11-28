@@ -450,9 +450,10 @@ enum { VKA_GPX_COPY_BUF, VKA_GPX_UPDATE_BUF, VKA_GPX_FILL_BUF, VKA_GPX_BUF2IMG, 
 void vka_gp_xfer(VkCommandBuffer cb, int kind);   // a transfer command recorded into the profiled command buffer (vka_gbar.c's wrappers)
 void vka_gp_count(char k);                         // in the open step: 'q' an occlusion query begun, 'f' a draw announcing a feedback loop, 'k' a clear inside a pass, 't' a tessellated draw
 void vka_gp_tag(const char *tag);                  // the open step is the host's own work of this name (the upscalers): the summary's rows by name
+const char *vka_gp_intern(const char *s);         // PEANUTS: a tag built at run time, kept for the run
 // The profile's vk_opt bits (dm/games/game.py VK_OPT_BITS, dm/games/README.md): the defaults of opt-in mechanisms, off for every game whose profile does not name them; each
 // has a DM_VK_* switch that wins (vka_dev.c vka_opt)
-enum { VKA_OPT_DISCARD = 1, VKA_OPT_MESH_RC = 2, VKA_OPT_MESH_RT = 4, VKA_OPT_PASS_SPLIT_BUSY = 8, VKA_OPT_GPU_SUMMARY = 16 };
+enum { VKA_OPT_DISCARD = 1, VKA_OPT_MESH_RC = 2, VKA_OPT_MESH_RT = 4, VKA_OPT_PASS_SPLIT_BUSY = 8, VKA_OPT_GPU_SUMMARY = 16, VKA_OPT_MESH_RTX = 32 };
 int vka_opt(int bit);
 // PEANUTS end
 void vka_img_barrier(VkCommandBuffer cb, VkImage img, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to);
