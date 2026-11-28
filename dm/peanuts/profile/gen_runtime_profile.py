@@ -46,6 +46,7 @@ SCALAR = {
     'LOW_RAM_IMG_CACHE_MAX_MB': ('low_ram_img_cache_max_mb', 'int'), 'LOW_RAM_APP_POOL_MB': ('low_ram_app_pool_mb', 'int'),
     'PLACE_JOIN_MB': ('place_join_mb', 'int'), 'PSO_PREP_MEM_MB': ('pso_prep_mem_mb', 'int'), 'PSO_PREP_MAX': ('pso_prep_max', 'int'), 'VK_OPT': ('vk_opt', 'int'),   # PEANUTS(plus): the last two
     'RENDER_DEFAULT_OUT': ('render_default_out', 'str'), 'NRENDER_CFG': ('nrender_cfg', 'int'), 'NRT_POOL': ('nrt_pool', 'int'),
+    'VK_TUNE': ('vk_tune', 'str'),   # PEANUTS(plus)
 }
 # PRESENCE: macros header() emits only when the game.tsv key is set (optional; absent means "the host decides some other way", e.g. by SDK version).
 PRESENCE = {'SHARED_FONT_TTF': 'shared_font_ttf', 'NVN_API_MAJOR': 'nvn_api_major', 'NVN_API_MINOR': 'nvn_api_minor'}
@@ -80,6 +81,7 @@ LAYOUT = [
     ('render_default_out', 'char[16]'), ('render_quality', 'u32[4]'),
     ('nrender_cfg', 'u32'), ('render_cfg', 'row[4]:char[48]+u64+u32x4+u32[8][4]+u32x5'),
     ('nrt_pool', 'u32'), ('rt_pool', 'row[4]:char[48]+char[16]+u64+u32x3+u32[4]x3+u32'),
+    ('vk_tune', 'char[512]'),   # PEANUTS(plus)
 ]
 
 
@@ -455,6 +457,7 @@ def build_profile_bytes(g, modules_override=None):
     p.u32(nrt)
     zrt = row_rt_pool('', '', 0, 0, 0, 0, [], [], [], 0)
     b, a = pack_rows([row_rt_pool(*r) for r in rt], CAPS['rt_pool'], zrt); p.sub(b, a)
+    p.raw(unq(val('VK_TUNE')), 512)   # PEANUTS(plus)
 
     out, _ = p.finish()
     return out

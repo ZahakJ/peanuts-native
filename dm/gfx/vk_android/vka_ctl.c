@@ -19,6 +19,10 @@
 #include <zlib.h>
 #include <math.h>
 #include <sys/stat.h>
+#include "game_profile.h"   // PEANUTS(plus): DM_GAME_VK_TUNE
+#ifndef DM_GAME_VK_TUNE
+#define DM_GAME_VK_TUNE ""
+#endif
 
 _Atomic uint32_t vka_env_gen = 1;   // 1: call sites' zeroed caches read their switch on the first call
 // The launcher's environment set (nxlaunch.c, after its setenv lines): a switch read before it (the present thread starts with the window, before the game's environment:
@@ -39,11 +43,24 @@ static const char *ovr_find(const char *key, int *found) {   // under g_emu
     for (int i = 0; i < g_novr; i++) if (!strcmp(g_ovr[i].key, key)) { *found = 1; return g_ovr[i].set ? g_ovr[i].val : NULL; }
     *found = 0; return NULL;
 }
+// PEANUTS(plus): the profile's defaults of these switches (game.tsv vk_tune: KEY=VALUE pairs, spaces between; checked by game.py), for a switch that live
+// control, env.txt and the environment leave unset or empty (a live "env KEY=" falls back to it too): one game's tuning, every other game as before
+static const char *tune_find(const char *key, char *buf, size_t n) {
+    const char *t = DM_GAME_VK_TUNE; size_t kl = strlen(key);
+    while (t && *t) {
+        while (*t == ' ') t++;
+        const char *e = strchr(t, ' '); size_t len = e ? (size_t)(e - t) : strlen(t);
+        if (len > kl + 1 && !strncmp(t, key, kl) && t[kl] == '=') { size_t vl = len - kl - 1; if (vl >= n) vl = n - 1; memcpy(buf, t + kl + 1, vl); buf[vl] = 0; return buf; }
+        t = e;
+    }
+    return NULL;
+}
 static int str_get(const char *key, char *out, size_t n) {   // 1 = set (out holds the value)
     pthread_mutex_lock(&g_emu);
     int found; const char *v = ovr_find(key, &found);
     if (!found) v = getenv(key);
     int r = v && *v; if (r) snprintf(out, n, "%s", v);
+    else if (n && tune_find(key, out, n)) r = 1;   // PEANUTS(plus): the profile's vk_tune
     pthread_mutex_unlock(&g_emu);
     return r;
 }

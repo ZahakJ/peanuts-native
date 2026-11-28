@@ -172,6 +172,8 @@ SWITCH_BINDING = [
      'why': "the same: a bound by the parts' measured memory would replace a count"}),
     ('vk_opt', '', {'what': "opt-in Vulkan replay mechanisms (mesh look-ahead past render conditions and same-target SET_RT, no in-pass part split while the GPU is busy, NVN discards as DONT_CARE loads, the GPU time summary)", 'now': 'game', 'goal': 'host', 'purpose': 'frame rate',   # PEANUTS(plus)
      'why': "each changes the replay for every game that has mesh draws through compute or discards; on for one game until smoke runs of the others hold, then the default"}),
+    ('vk_tune', '', {'what': "defaults of the Vulkan replay's switches (pixel shaders at reduced precision, the samplers' anisotropy and LOD bias)", 'now': 'game', 'goal': 'host', 'purpose': 'frame rate',   # PEANUTS(plus)
+     'why': "each changes how every game's shaders or textures are computed; on for one game until A/B runs and smoke runs of the others hold, then the default"}),
     ('tex_soft', '', {'what': 'large block-compressed textures kept without their finest level', 'now': 'game', 'goal': 'game', 'purpose': 'memory',
      'why': 'a loss of detail chosen for a game that does not fit a device otherwise'}),
     ('occlusion_split_pass', 'on', {'what': 'split Qualcomm depth passes after counted occlusion queries', 'now': 'game', 'goal': 'host', 'purpose': 'rendering',

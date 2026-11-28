@@ -222,6 +222,10 @@ def header(g):
     for w in g.get('vk_opt', '').split():
         if w not in VK_OPT_BITS: sys.exit(f'{g.id}: vk_opt: unknown option {w} (known: {" ".join(VK_OPT_BITS)})')
         vko |= VK_OPT_BITS[w]
+    vkt = ' '.join(g.get('vk_tune', '').split())   # PEANUTS(plus): Android: defaults of the replay's DM_VK_* switches (vka_ctl.c tune_find; the environment, env.txt and live control win)
+    for kv in vkt.split():
+        if not re.fullmatch(r'DM_VK_[A-Z0-9_]+=[0-9A-Za-z_.,:+-]+', kv): sys.exit(f'{g.id}: vk_tune takes DM_VK_<NAME>=<value> pairs (letters, digits, . , : + - _): {kv}')   # PEANUTS(plus)
+    if len(vkt) > 511: sys.exit(f'{g.id}: vk_tune is {len(vkt)} characters, at most 511')   # PEANUTS(plus)
     vcr = g.get('vconv_range', 'off')   # vertex attributes converted on the CPU only over the vertices each draw reads (nvn_mtl.m vc_draw_range): on / off
     if vcr not in ('on', 'off'): sys.exit(f'{g.id}: vconv_range must be on or off: {vcr}')
     mml = g.get('mem_map_limit', 'on')   # MapPhysicalMemory refused beyond the application pool, as on Horizon (hle_svc.c): on / off
@@ -463,7 +467,7 @@ def header(g):
          f'#define DM_GAME_AV1_DAV1D {int(av1 == "dav1d")}',
          f'#define DM_GAME_LOW_RAM_PLACE_PART_MB {int(lpp)}', f'#define DM_GAME_LOW_RAM_IMG_CACHE_MAX_MB {int(lic)}', f'#define DM_GAME_LOW_RAM_APP_POOL_MB {int(lap)}',
          f'#define DM_GAME_PLACE_JOIN_MB {int(pjm)}',   # PEANUTS: place_join_mb (0 = the host's 256)
-         f'#define DM_GAME_PSO_PREP_MEM_MB {int(ppm)}', f'#define DM_GAME_PSO_PREP_MAX {int(ppx)}', f'#define DM_GAME_VK_OPT {vko}',   # PEANUTS(plus): pso_prep_mem_mb (0 = the host's 10000), pso_prep_max (0 = no cap)
+         f'#define DM_GAME_PSO_PREP_MEM_MB {int(ppm)}', f'#define DM_GAME_PSO_PREP_MAX {int(ppx)}', f'#define DM_GAME_VK_OPT {vko}', f'#define DM_GAME_VK_TUNE {q(vkt)}',   # PEANUTS(plus): pso_prep_mem_mb (0 = the host's 10000), pso_prep_max (0 = no cap), vk_opt, vk_tune
          f'#define DM_GAME_ROMFS_SUBST {q(rsub)}',
          f'#define DM_GAME_WINDOW_FN {{{", ".join(wfn) or "{\"\", 0, 0, 0, 0}"}}}', f'#define DM_GAME_NWINDOW_FN {len(wfn)}',
          '#define DM_GAME_SUBGROUP_ONE_LANE {' + (', '.join(sol) or '0') + '}', f'#define DM_GAME_NSUBGROUP_ONE_LANE {len(sol)}',

@@ -85,6 +85,7 @@ int main(int argc, char **argv) {
     printf("low_ram_app_pool_mb=%d\n", (int)p->low_ram_app_pool_mb); printf("render_default_out=%s\n", p->render_default_out);
     printf("place_join_mb=%d\n", (int)p->place_join_mb);
     printf("pso_prep_mem_mb=%d\n", (int)p->pso_prep_mem_mb);   // PEANUTS(plus)
+    printf("vk_tune=%s\n", p->vk_tune);   // PEANUTS(plus)
     printf("pso_prep_max=%d\n", (int)p->pso_prep_max);   // PEANUTS(plus)
     printf("vk_opt=%d\n", (int)p->vk_opt);   // PEANUTS(plus)
     printf("render_quality=%d,%d,%d,%d\n", (int)p->render_quality[0], (int)p->render_quality[1], (int)p->render_quality[2], (int)p->render_quality[3]);
