@@ -274,7 +274,9 @@ static int init_once(void) {
     VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f11};
     vk.vkGetPhysicalDeviceFeatures2(V.pd, &f2);
     f2.features.robustBufferAccess = VK_FALSE; f13.robustImageAccess = VK_FALSE;
-    f12.bufferDeviceAddressCaptureReplay = VK_FALSE; f12.bufferDeviceAddressMultiDevice = VK_FALSE;
+    int vka_bda_probe_on(void); void vka_bda_probe(int);   // PEANUTS(plus): DM_VK_BDA_PROBE (vka_bdaprobe.c) keeps capture-replay addresses to ask for them
+    int bda_cr = f12.bufferDeviceAddressCaptureReplay && vka_bda_probe_on();
+    f12.bufferDeviceAddressCaptureReplay = bda_cr ? VK_TRUE : VK_FALSE; f12.bufferDeviceAddressMultiDevice = VK_FALSE;
     frob.robustBufferAccess2 = VK_FALSE; frob.robustImageAccess2 = VK_FALSE;   // only nullDescriptor: unbound slots read a null descriptor
     ffault.deviceFaultVendorBinary = VK_FALSE; g_fault_on = x_fault && ffault.deviceFault;   // (the vendor's binary dump: not read)
     // Mesh shading: the task and mesh stages only (multiview, shading-rate and query support each need more of the device than the replay enables or uses)
@@ -423,6 +425,7 @@ static int init_once(void) {
     }
     // PEANUTS end
     V.upload_type = V.guest_type;
+    vka_bda_probe(bda_cr);   // PEANUTS(plus): DM_VK_BDA_PROBE (the guest memory type known)
     V.local_type = vka_mem_type(~0u, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
 
     VkSemaphoreTypeCreateInfo st = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE};

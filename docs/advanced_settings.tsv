@@ -151,14 +151,17 @@ DM_MEM_FILEBACK	advanced	Memory	RAM saver		toggle			game		Game settings > RAM sa
 DM_MEM_FILEBACK_KINDS	developer	Memory			text			both						
 DM_MEM_FILEBACK_MB	developer	Memory			text			both						
 DM_MEM_FILEBACK_RAM_GB	developer	Memory			text			both						
+DM_MEM_FILEBACK_SW2	developer	Memory			text			both						
 DM_MEM_STAT	developer	Diagnostics			text			both						
 DM_MEM_STAT_S	developer	Diagnostics			text			both						
 DM_MEM_STAT_STEP_MB	developer	Diagnostics			text			both						
 DM_MEM_TRIM	developer	Memory			text			both						
 DM_MEM_TRIM_AVAIL_PCT	developer	Memory			text			both						
+DM_MEM_TRIM_BACK_MB	developer	Memory			text			both						
 DM_MEM_TRIM_BURST_MB	developer	Memory			text			both						
 DM_MEM_TRIM_EXTRAS	developer	Memory			text			both						
 DM_MEM_TRIM_HINTS	developer	Memory			text			both						
+DM_MEM_TRIM_IMG_MB	developer	Memory			text			both						
 DM_MEM_TRIM_MB	developer	Memory			text			both						
 DM_MEM_TRIM_MS	developer	Memory			text			both						
 DM_MEM_TRIM_RSS_MB	developer	Memory			text			both						
@@ -494,6 +497,7 @@ DM_VK_BAR_KEEP	developer	Diagnostics			text			both
 DM_VK_BAR_NARROW	developer	Graphics			text			both						
 DM_VK_BAR_SCOPED	developer	Graphics			text			both						
 DM_VK_BC_RT	developer	Graphics			text			both						
+DM_VK_BDA_PROBE	developer	Diagnostics			text			both						
 DM_VK_BIGIMG_MB	developer	Diagnostics			text			both						
 DM_VK_BIND_LOG	developer	Diagnostics			text			both						
 DM_VK_BISECT	developer	Diagnostics			text			both						
