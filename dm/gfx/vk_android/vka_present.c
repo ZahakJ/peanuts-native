@@ -845,7 +845,7 @@ static VkFormat present_fmt(const pq_item *it, const vka_img *im) {
                                       (unsigned long long)it->t.serial, it->t.d.format, wf.vk, im->f.vk);
     return w;
 }
-// PEANUTS begin: the present's own GPU time (DM_VK_PRESENT_TS, live; default 60, 0 = off): one present in n has a timestamp at its command buffer's start and end
+// PEANUTS begin: the present's own GPU time (DM_VK_PRESENT_TS, live; default 60 with the profile's vk_opt gpu_summary, else 0 = off): one present in n has a timestamp at its command buffer's start and end
 // (frame slot k's pair of queries, read without waiting at the slot's next use, after its fence); every 30 s a "present GPU" line: the copy's GPU time by how it was
 // made (FSR, the CRT look, the rotated copy, the blit), the scaling the game's frame takes on its way to the screen. The scene's own upscalers (NDSR, DLSS stand-ins) are
 // steps of the frame: DM_VK_GPUPROF's summary has them
@@ -865,7 +865,7 @@ static void pts_take(unsigned k) {   // frame slot k's fence is signalled
     }
 }
 static int pts_begin(VkCommandBuffer cb, unsigned k) {   // 1: this present is timed
-    static uint64_t cnt; int every = VKA_ENV("DM_VK_PRESENT_TS", 60);
+    static uint64_t cnt; int every = VKA_ENV("DM_VK_PRESENT_TS", vka_opt(VKA_OPT_GPU_SUMMARY) ? 60 : 0);
     if (every <= 0 || (cnt++ % (uint64_t)every)) return 0;
     if (!g_pts.ok) {
         VkQueryPoolCreateInfo ci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2 * NFRAME};

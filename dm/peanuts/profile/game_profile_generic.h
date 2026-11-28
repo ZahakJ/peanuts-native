@@ -84,6 +84,7 @@
 #define DM_GAME_PLACE_JOIN_MB (g_profile.place_join_mb)
 #define DM_GAME_PSO_PREP_MEM_MB (g_profile.pso_prep_mem_mb)   // PEANUTS(plus)
 #define DM_GAME_PSO_PREP_MAX (g_profile.pso_prep_max)   // PEANUTS(plus)
+#define DM_GAME_VK_OPT (g_profile.vk_opt)   // PEANUTS(plus): vk_opt (vka.h VKA_OPT)
 #define DM_GAME_RENDER_DEFAULT_OUT (g_profile.render_default_out)
 #define DM_GAME_NRENDER_CFG (g_profile.nrender_cfg)
 #define DM_GAME_NRT_POOL (g_profile.nrt_pool)

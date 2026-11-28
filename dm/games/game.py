@@ -216,6 +216,12 @@ def header(g):
     if not ppm.isdigit() or int(ppm) and not 1024 <= int(ppm) <= 1048576: sys.exit(f'{g.id}: pso_prep_mem_mb must be 0 (not set) or 1024 to 1048576 MiB: {ppm}')   # PEANUTS(plus)
     ppx = g.get('pso_prep_max', '0')   # PEANUTS(plus): Android: the most programs one start's preparing step compiles (vka_pso.c pp_prepare; DM_VK_PSO_PREP_MAX overrides). 0 = no cap
     if not ppx.isdigit() or int(ppx) > 1000000: sys.exit(f'{g.id}: pso_prep_max must be 0 (no cap) to 1000000 programs: {ppx}')   # PEANUTS(plus)
+    # PEANUTS(plus): vk_opt: the Vulkan replay's opt-in mechanisms this game turns on (each a DM_VK_* switch whose default is the profile's bit; dm/games/README.md)
+    VK_OPT_BITS = {'discard': 1, 'mesh_rc': 2, 'mesh_rt': 4, 'pass_split_busy': 8, 'gpu_summary': 16}
+    vko = 0
+    for w in g.get('vk_opt', '').split():
+        if w not in VK_OPT_BITS: sys.exit(f'{g.id}: vk_opt: unknown option {w} (known: {" ".join(VK_OPT_BITS)})')
+        vko |= VK_OPT_BITS[w]
     vcr = g.get('vconv_range', 'off')   # vertex attributes converted on the CPU only over the vertices each draw reads (nvn_mtl.m vc_draw_range): on / off
     if vcr not in ('on', 'off'): sys.exit(f'{g.id}: vconv_range must be on or off: {vcr}')
     mml = g.get('mem_map_limit', 'on')   # MapPhysicalMemory refused beyond the application pool, as on Horizon (hle_svc.c): on / off
@@ -457,7 +463,7 @@ def header(g):
          f'#define DM_GAME_AV1_DAV1D {int(av1 == "dav1d")}',
          f'#define DM_GAME_LOW_RAM_PLACE_PART_MB {int(lpp)}', f'#define DM_GAME_LOW_RAM_IMG_CACHE_MAX_MB {int(lic)}', f'#define DM_GAME_LOW_RAM_APP_POOL_MB {int(lap)}',
          f'#define DM_GAME_PLACE_JOIN_MB {int(pjm)}',   # PEANUTS: place_join_mb (0 = the host's 256)
-         f'#define DM_GAME_PSO_PREP_MEM_MB {int(ppm)}', f'#define DM_GAME_PSO_PREP_MAX {int(ppx)}',   # PEANUTS(plus): pso_prep_mem_mb (0 = the host's 10000), pso_prep_max (0 = no cap)
+         f'#define DM_GAME_PSO_PREP_MEM_MB {int(ppm)}', f'#define DM_GAME_PSO_PREP_MAX {int(ppx)}', f'#define DM_GAME_VK_OPT {vko}',   # PEANUTS(plus): pso_prep_mem_mb (0 = the host's 10000), pso_prep_max (0 = no cap)
          f'#define DM_GAME_ROMFS_SUBST {q(rsub)}',
          f'#define DM_GAME_WINDOW_FN {{{", ".join(wfn) or "{\"\", 0, 0, 0, 0}"}}}', f'#define DM_GAME_NWINDOW_FN {len(wfn)}',
          '#define DM_GAME_SUBGROUP_ONE_LANE {' + (', '.join(sol) or '0') + '}', f'#define DM_GAME_NSUBGROUP_ONE_LANE {len(sol)}',

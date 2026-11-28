@@ -826,7 +826,7 @@ void vka_rp_bar_stats(char *b, size_t n, double frames) {
 // (the pattern "set the targets, discard, draw over them"); one inside an open pass over its target waits for the pass's end ("draw, discard, set other targets"; the
 // pass's own stores were fixed at its begin) and is dropped by any draw or clear the pass records after it. The set is emptied by work that may write a texture outside a
 // pass (copies into textures, texture clears, dispatches, DLSS, GPU waits: vka_exec.c), by a pass whose shaders write memory, and at the submission's end.
-// DM_VK_DISCARD=0 (live): every load stays LOAD, as before
+// DM_VK_DISCARD (live; default the profile's vk_opt discard, off without it: every load stays LOAD, as before). The calls are recorded and counted in every game
 enum { NDEAD = 16 };
 typedef struct { const tex_t *t; uint64_t serial; view_t v; uint8_t has_v; } dead_t;
 static dead_t g_dead[NDEAD], g_dpass[NDEAD]; static int g_ndead, g_ndpass;
@@ -844,7 +844,7 @@ static int dead_take(const tex_t *t, const view_t *v, int has_v) {   // 1: t (th
 void vka_rp_discard(const p_set_rt *rt, int has_rt, uint32_t mask) {
     if (!has_rt || !rt || !mask) return;
     int in = R.on && rt_same(rt, has_rt, &R.rt, R.has_rt);
-    if (!VKA_ENV("DM_VK_DISCARD", 1)) { g_disc[2]++; return; }
+    if (!VKA_ENV("DM_VK_DISCARD", vka_opt(VKA_OPT_DISCARD))) { g_disc[2]++; return; }
     g_disc[in ? 0 : 1]++;
     dead_t *set = in ? g_dpass : g_dead; int *n = in ? &g_ndpass : &g_ndead;
     for (int i = 0; i < rt->n && i < 8; i++) if (mask >> i & 1) dead_add(set, n, rt->color[i], &rt->cview[i], rt->has_cview[i]);
@@ -870,6 +870,7 @@ void vka_rp_disc_stats(char *b, size_t n, double frames) {
 }
 // PEANUTS end
 int vka_rp_is_open(void) { return R.on; }
+int vka_rt_same_bound(const p_set_rt *rt, const p_set_rt *cur, int has_cur) { return has_cur && rt_same(rt, 1, cur, 1); }   // PEANUTS: a SET_RT of the targets already bound (vka_exec.c memu_rt_cross)
 int vka_rp_open_for(const p_set_rt *rt, int has_rt) { return R.on && rt_same(rt, has_rt, &R.rt, R.has_rt); }
 // The open pass has a depth or stencil attachment; *w, *h: its render area (vka_exec.c chunk_check: a pass ended to split a submission is begun again with LOAD)
 int vka_rp_depth(uint32_t *w, uint32_t *h) { if (w) *w = R.area.extent.width; if (h) *h = R.area.extent.height; return R.on && (R.df || R.sf); }

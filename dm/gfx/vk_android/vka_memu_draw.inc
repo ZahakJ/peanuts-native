@@ -21,7 +21,7 @@ enum { MEMU_MAX = VKA_MEMU_ORDER_MAX };
 typedef struct { int ok, rec, indexed, points; vka_shader *vs, *ts, *ms, *tcs, *mcs; vka_layout tl, ml; VkPipeline tp, mp; } memu_ent;
 static struct { int live, ntask, bars; vka_memu_order o; memu_ent e[MEMU_MAX]; uint16_t bar[MEMU_MAX]; vka_span rec; VkBuffer arena, ctl; uint32_t cap; } MB;
 static memu_ent *g_memu_cur;
-uint64_t vka_memu_n_cross, vka_memu_n_dropped, vka_memu_n_nbar;   // entries made past a game barrier, entries dropped at a barrier not taken in the pass, the batches' own barriers
+uint64_t vka_memu_n_cross, vka_memu_n_dropped, vka_memu_n_nbar; uint64_t vka_memu_n_rc, vka_memu_n_rcstop;   // PEANUTS: entries made past a render condition, look-aheads stopped there by a shader that writes memory   // entries made past a game barrier, entries dropped at a barrier not taken in the pass, the batches' own barriers
 // A task or mesh shader whose compute may run before draws that came before a game barrier in the pass: it writes no memory (those draws may read what it overwrites)
 // and samples no texture or image (one may be what they draw into). Reads of buffers are fine: those draws write none (a draw that writes memory makes the next game
 // barrier end the pass, vka_rp_game_barrier, and the entries past it go). 378 of OoT's 495 mesh shaders bind neither
@@ -35,6 +35,17 @@ static int memu_hoistable(const vka_shader *s) {
     }
     return 1;
 }
+// PEANUTS: a task or mesh shader that writes no memory (vka_exec.c memu_rc_cross: its draw may come after a render condition that skips it)
+static int memu_nowrite(const vka_shader *s) {
+    if (!s || !s->e || !s->b) return 1;
+    for (unsigned i = 0; i < s->e->bind_count; i++) switch (s->b[i].kind) {
+        case DMSH_VK_KIND_SBUF: case DMSH_VK_KIND_SBUF_UBO: if (s->b[i].flags & DMSH_VK_BF_RW) return 0; break;
+        case DMSH_VK_KIND_IMG: case DMSH_VK_KIND_GMEM_LOG: case DMSH_VK_KIND_UNKNOWN: return 0;
+        default: break;
+    }
+    return 1;
+}
+extern int vka_memu_rc_crossed;   // vka_exec.c
 // A game barrier the replay met (vka_exec.c); kept: taken inside the open pass (vka_rp_game_barrier). One not taken there ended the pass with a full barrier, or came
 // with no pass open: the entries the look-ahead made past it would have run before the work it orders, so they go (the next mesh draw looks ahead again from there)
 void vka_memu_bar_met(int kept) {
@@ -96,7 +107,7 @@ static void memu_bar(int last) {
     vk.vkCmdPipelineBarrier(g_cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | (last ? VK_PIPELINE_STAGE_TRANSFER_BIT : 0),
                             last ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     vka_memu_n_nbar++;
-    if (vka_gp_active) vka_gp_mark(g_cb, __FILE_NAME__, __LINE__ + last);   // (DM_VK_GPUPROF: a step ends here)
+    if (vka_gp_active) vka_gp_mark(g_cb, last ? "vka_memu_draw.inc (last)" : "vka_memu_draw.inc", __LINE__ + last);   // (DM_VK_GPUPROF: a step ends here; PEANUTS: the last named, for the summary)
 }
 enum { MEMU_BEGIN, MEMU_ADD, MEMU_SETUP, MEMU_TASK, MEMU_DIST, MEMU_MESH, MEMU_END };
 // Phase MEMU_ADD returns 0 when the look-ahead stops before this draw (bars: the game barriers the look-ahead crossed before it; its shaders are not hoistable), else 1
@@ -109,6 +120,8 @@ int vka_memu_batch(int phase, const vka_dstate *d, const p_draw *dw, const uint8
         { vka_shader *m = NULL; unsigned b2 = 0; if (d->bst[1] && d->bst[1] != mp && resolve(d->bst[1], 7, &m, &b2) && (m || (b2 & 1u << 7))) mp = d->bst[1]; }
         int res = resolve(mp, 6, &ts, &bad) && resolve(mp, 7, &ms, &bad) && !bad && ms;
         if (bars > 0 && (!res || !memu_hoistable(ts) || !memu_hoistable(ms))) return 0;
+        if (vka_memu_rc_crossed && (!res || !memu_nowrite(ts) || !memu_nowrite(ms))) { vka_memu_n_rcstop++; return 0; }   // PEANUTS (memu_nowrite)
+        if (vka_memu_rc_crossed) vka_memu_n_rc++;
         if (!MB.live) {
             MB.live = -1;
             int sa = V.sb_align > 64 ? (int)V.sb_align : 64;

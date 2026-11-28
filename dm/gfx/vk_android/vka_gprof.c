@@ -17,6 +17,7 @@
 #include "vka.h"
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>   // PEANUTS: fabs (ab_round_check)
 
 enum { NQ = 8192, DESC = 160 };   // NQ: room for DM_VK_GPUPROF_SPLIT=1 over a frame of ~4,000 draws
 enum { NK = 4 };
@@ -108,7 +109,7 @@ static int by_ms(const void *a, const void *b) { double d = ((const step *)b)->m
 // recorded), then the costliest rows by GPU ms a frame: render passes by shape (size and layers, each attachment's VkFormat with its load and store: C clear, L load,
 // D don't care; S store, - don't care; x<n> samples), with their draws, occlusion queries and feedback-loop draws (Turnip renders those passes in system memory);
 // dispatches by compute shader; the host's own work by name (the upscalers: vka_gp_tag); transfers by Vulkan command. Unset, DM_VK_GPUPROF profiles one frame in
-// DM_VK_GPUPROF_AUTO (live; default 120, 0 = none) for the summary only, without the per-frame lines: one stall-free set of timestamps after barriers the replay records
+// DM_VK_GPUPROF_AUTO (live; default 120 with the profile's vk_opt gpu_summary, else 0 = none) for the summary only, without the per-frame lines: one stall-free set of timestamps after barriers the replay records
 // anyway, and the command encoder thread off for that frame's recording
 enum { NAGG = 768, AKEY = DESC + 48 };
 typedef struct { uint64_t h; char key[AKEY]; char kind; double ms, ms_max; uint64_t n, draws, nq, nfb, nclr, ntess; } agg_t;   // kind: 'p' pass, 'c' dispatch, 'h' host, 'x' transfer, 'b' other
@@ -130,7 +131,8 @@ static void agg_frame(const step *s, int ns) {   // the steps of one profiled fr
         char key[AKEY]; char kind; int ki;
         uint32_t nx = 0; for (int i = 0; i < VKA_GPX_N; i++) nx += w->nx[i];
         if (w->tag) { kind = 'h'; ki = 1; snprintf(key, sizeof key, "%s", w->tag); }
-        else if (b->passes > a->passes) { kind = 'p'; ki = 0; snprintf(key, sizeof key, "%s", b->desc[0] ? b->desc : "(a pass begun in an earlier step)"); g_agg_npass += b->passes - a->passes; }
+        else if (b->passes > a->passes) { kind = 'p'; ki = 0; snprintf(key, sizeof key, "%s", b->desc[0] ? b->desc : "(a pass begun in an earlier step)"); if (w->nfb) { size_t l = strlen(key); snprintf(key + l, sizeof key - l, " [feedback loop: system memory]"); } g_agg_npass += b->passes - a->passes; }
+        else if (!strncmp(b->file, "vka_memu_draw.inc", 17)) { kind = 'c'; ki = 1; snprintf(key, sizeof key, "mesh draws through compute: %s", strstr(b->file, "(last)") ? "the batch's last step (mesh dispatches)" : "a batch step (setup, task, distribution)"); }
         else if (w->nc) { kind = 'c'; ki = 1; if (w->nk == 1) snprintf(key, sizeof key, "%016llx", (unsigned long long)w->key[0].key); else snprintf(key, sizeof key, "%u dispatches, most %016llx", w->nc, (unsigned long long)w->key[0].key); }
         else if (nx || b->ops > a->ops || b->draws > a->draws) {
             kind = 'x'; ki = 2; size_t n = (size_t)snprintf(key, sizeof key, "%s:%d", b->file, b->line);
@@ -166,7 +168,7 @@ static void agg_print(const char *label, uint64_t frame, int lim) {   // lim: ro
         char ex[200]; size_t en = 0; ex[0] = 0;
         if (g->draws && en < sizeof ex) en += (size_t)snprintf(ex + en, sizeof ex - en, ", %.0f draws each", (double)g->draws / g->n);
         if (g->nq && en < sizeof ex) en += (size_t)snprintf(ex + en, sizeof ex - en, ", %.0f occlusion queries each", (double)g->nq / g->n);
-        if (g->nfb && en < sizeof ex) en += (size_t)snprintf(ex + en, sizeof ex - en, ", %.0f feedback-loop draws each (system memory on a tiler)", (double)g->nfb / g->n);
+        if (g->nfb && en < sizeof ex) en += (size_t)snprintf(ex + en, sizeof ex - en, ", %.1f feedback-loop draws each (their pass in system memory on a tiler)", (double)g->nfb / g->n);
         if (g->nclr && en < sizeof ex) en += (size_t)snprintf(ex + en, sizeof ex - en, ", %.1f clears in the pass each", (double)g->nclr / g->n);
         if (g->ntess && en < sizeof ex) en += (size_t)snprintf(ex + en, sizeof ex - en, ", %.0f tessellated draws each", (double)g->ntess / g->n);
         VLOG("gpu sum %s: #%d %.2f ms a frame (%.0f %%, %.0f %% cumulative), %.1f a frame, %.3f ms each (max %.3f): %s %s%s", label, k + 1, g->ms / nf, 100 * g->ms / g_agg_tot, 100 * cum / g_agg_tot,
@@ -246,7 +248,7 @@ static struct {
     int nv, nk, cur, round, rounds; char name[AB_NV][32]; char key[AB_NK][64]; char orig[AB_NK][128]; int has_orig[AB_NK];
     char val[AB_NV][AB_NK][128]; uint8_t sets[AB_NV][AB_NK];
     uint64_t t_start, t_phase, f_count0, d_count0, t_count0; int counting; double gpu[AB_NG]; int ng; uint64_t f_seen;
-    double res[AB_NV][AB_NR][3];   // fps, GPU p50, counted
+    double res[AB_NV][AB_NR][5];   // fps, GPU p50, counted, draws a frame, GPU ms per 1,000 draws
 } AB;
 static int ab_cmp(const void *a, const void *b) { double d = *(const double *)a - *(const double *)b; return d > 0 ? 1 : d < 0 ? -1 : 0; }
 static double ab_pct(double *v, int n, int p) { if (!n) return 0; qsort(v, (size_t)n, sizeof *v, ab_cmp); int i = (n - 1) * p / 100; return v[i]; }
@@ -289,18 +291,32 @@ static void ab_phase_end(uint64_t now, uint64_t frame) {
     double dpf = nf ? (ab_draws() - AB.d_count0) / nf : 0, fps = s > 0 ? nf / s : 0;
     int ng = AB.ng; double p90 = ab_pct(AB.gpu, ng, 90), p50 = ab_pct(AB.gpu, ng, 50);
     int ok = nf > 0 && ng > 0 && dpf >= VKA_ENV("DM_VK_AB_MIN_DRAWS", 300);
-    AB.res[AB.cur][AB.round][0] = fps; AB.res[AB.cur][AB.round][1] = p50; AB.res[AB.cur][AB.round][2] = ok;
-    VLOG("ab phase: round %d %s: %.1f s counted, %.1f fps, GPU busy p50/p90 %.1f/%.1f ms (%d frames), %.0f draws a frame%s", AB.round + 1, AB.name[AB.cur], s, fps, p50, p90, ng, dpf,
-         ok ? "" : " (not counted: too few draws or frames, a menu or a load)");
+    double *r = AB.res[AB.cur][AB.round]; r[0] = fps; r[1] = p50; r[2] = ok; r[3] = dpf; r[4] = dpf > 0 ? p50 * 1000.0 / dpf : 0;
+    VLOG("ab phase: round %d %s: %.1f s counted, %.1f fps, GPU busy p50/p90 %.1f/%.1f ms (%d frames), %.0f draws a frame, %.2f ms of GPU per 1,000 draws%s", AB.round + 1, AB.name[AB.cur], s, fps,
+         p50, p90, ng, dpf, r[4], ok ? "" : " (not counted: too few draws or frames, a menu or a load)");
     char lb[64]; snprintf(lb, sizeof lb, "ab %s r%d", AB.name[AB.cur], AB.round + 1);
     agg_print(lb, frame, VKA_ENV("DM_VK_AB_ROWS", 12)); agg_reset(now, frame);
 }
+// PEANUTS: a round's phases are compared only when the scene stayed the same: a phase whose draws a frame differ from the round's median by more than DM_VK_AB_DRAW_TOL
+// percent (live; default 25) is not counted (a load, a cutscene, the camera turned). The result line also gives each variant's GPU time per 1,000 draws and its change
+// against the first variant (the base), over the phases both have counted in the same rounds
+static void ab_round_check(int r) {
+    double d[AB_NV]; int n = 0;
+    for (int v = 0; v < AB.nv; v++) if (AB.res[v][r][2]) d[n++] = AB.res[v][r][3];
+    double med = ab_pct(d, n, 50), tol = VKA_ENVF("DM_VK_AB_DRAW_TOL", 25) / 100.0;
+    for (int v = 0; v < AB.nv; v++) { double *x = AB.res[v][r];
+        if (x[2] && med > 0 && fabs(x[3] - med) > tol * med) { x[2] = 0; VLOG("ab round %d %s: not counted: %.0f draws a frame against the round's median %.0f (DM_VK_AB_DRAW_TOL)", r + 1, AB.name[v], x[3], med); } }
+}
 static void ab_report(int upto) {   // the medians over the counted phases of rounds 0..upto
     for (int v = 0; v < AB.nv; v++) {
-        double f[AB_NR], g[AB_NR]; int n = 0;
-        for (int r = 0; r <= upto; r++) if (AB.res[v][r][2]) { f[n] = AB.res[v][r][0]; g[n] = AB.res[v][r][1]; n++; }
-        double fm = ab_pct(f, n, 50), gm = ab_pct(g, n, 50);
-        VLOG("ab %s: %s: %.1f fps, GPU busy p50 %.1f ms (medians of %d counted phases)", upto + 1 == AB.rounds ? "result" : "round", AB.name[v], fm, gm, n);
+        double f[AB_NR], g[AB_NR], k[AB_NR], rel[AB_NR], relk[AB_NR]; int n = 0, nr = 0;
+        for (int r = 0; r <= upto; r++) if (AB.res[v][r][2]) {
+            f[n] = AB.res[v][r][0]; g[n] = AB.res[v][r][1]; k[n] = AB.res[v][r][4]; n++;
+            if (v && AB.res[0][r][2] && AB.res[0][r][1] > 0 && AB.res[0][r][4] > 0) { rel[nr] = 100 * (AB.res[v][r][1] / AB.res[0][r][1] - 1); relk[nr] = 100 * (AB.res[v][r][4] / AB.res[0][r][4] - 1); nr++; }
+        }
+        char vs[120] = ""; if (v && nr) snprintf(vs, sizeof vs, "; against %s in the same rounds: GPU %+.1f %%, per 1,000 draws %+.1f %% (%d rounds)", AB.name[0], ab_pct(rel, nr, 50), ab_pct(relk, nr, 50), nr);
+        VLOG("ab %s: %s: %.1f fps, GPU busy p50 %.1f ms, %.2f ms per 1,000 draws (medians of %d counted phases)%s", upto + 1 == AB.rounds ? "result" : "round", AB.name[v], ab_pct(f, n, 50), ab_pct(g, n, 50),
+             ab_pct(k, n, 50), n, vs);
     }
 }
 static void ab_tick(uint64_t frame) {
@@ -320,7 +336,7 @@ static void ab_tick(uint64_t frame) {
     if (!AB.counting && now - AB.t_phase >= warm) { AB.counting = 1; AB.t_count0 = now; AB.f_count0 = frame; AB.d_count0 = ab_draws(); AB.f_seen = frame; AB.ng = 0; agg_reset(now, frame); }
     if (now - AB.t_phase < len) return;
     ab_phase_end(now, frame);
-    if (++AB.cur == AB.nv) { AB.cur = 0; ab_report(AB.round); if (++AB.round == AB.rounds) { AB.state = 3; ab_set(-1); VLOG("ab: done at frame %llu; the run's own switches again", (unsigned long long)frame); return; } }
+    if (++AB.cur == AB.nv) { AB.cur = 0; ab_round_check(AB.round); ab_report(AB.round); if (++AB.round == AB.rounds) { AB.state = 3; ab_set(-1); VLOG("ab: done at frame %llu; the run's own switches again", (unsigned long long)frame); return; } }
     ab_set(AB.cur); AB.t_phase = now; AB.counting = 0; AB.ng = 0;
     VLOG("ab: phase round %d %s begins at frame %llu", AB.round + 1, AB.name[AB.cur], (unsigned long long)frame);
 }
@@ -346,7 +362,7 @@ void vka_gp_sub_begin(VkCommandBuffer cb, uint64_t frame) {
     if (g_state == 2 && vka_done() >= g_fence) { report(); g_state = 0; }
     if (g_state == 0) {
         int every = VKA_ENV("DM_VK_GPUPROF", 0); g_quiet = every <= 0;   // PEANUTS: unset, one frame in DM_VK_GPUPROF_AUTO for the summary (above)
-        if (g_quiet) every = ab_running() ? VKA_ENV("DM_VK_GPUPROF_AUTO_AB", 20) : VKA_ENV("DM_VK_GPUPROF_AUTO", 120);
+        if (g_quiet) every = ab_running() ? VKA_ENV("DM_VK_GPUPROF_AUTO_AB", 20) : VKA_ENV("DM_VK_GPUPROF_AUTO", vka_opt(VKA_OPT_GPU_SUMMARY) ? 120 : 0);
         if (every <= 0 || frame == g_frame || (g_last_frame && frame < g_last_frame + (uint64_t)every) || !init()) return;
         g_state = 1; g_frame = g_last_frame = frame; g_n = 0; vka_gp_active = 1; g_pass_new = 0; memset(&g_w, 0, sizeof g_w);
         g_split = VKA_ENV("DM_VK_GPUPROF_SPLIT", 0); if (g_split < 0) g_split = 0;

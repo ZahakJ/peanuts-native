@@ -814,7 +814,11 @@ static inline void chunk_check(void) {
     // sooner: a frame whose GPU work is longer than its recording ends its start time plus its GPU time later (Breath of the Wild handheld on Qualcomm's driver: GPU start
     // 2.3 ms after the recording's, GPU busy 14.9, span 17.8; the game waits for each frame's fence before the next, so the span is the frame)
     int us = g_nx == 0 && g_chunk_us_first > 0 && g_chunk_us > 0 && g_chunk_us_first < g_chunk_us ? g_chunk_us_first : g_chunk_us;
-    vkc_cfg c = {g_chunk_draws, us, VKA_ENV("DM_VK_CHUNK_PASS", VKA_CHUNK_PASS_DEFAULT), NCHUNK - g_nx};   // PEANUTS: the default above
+    // PEANUTS: DM_VK_CHUNK_PASS_BUSY=1 (live; default vk_opt pass_split_busy, off without it): no split inside a pass while an earlier submission is still on the GPU: the part would wait behind it anyway, and the
+    // split costs the pass a store, a load and (on a tiler) another binning pass of its targets. Ocarina of Time on the AYN Thor (Turnip T30) is GPU-bound (busy 93-97 % of
+    // the frame) with 4.4 such splits a frame of its 960x540 scene pass
+    int gbusy = VKA_ENV("DM_VK_CHUNK_PASS_BUSY", vka_opt(VKA_OPT_PASS_SPLIT_BUSY)) && g_cur_fence > 1 && vka_done() + 1 < g_cur_fence;
+    vkc_cfg c = {g_chunk_draws, us, gbusy ? 0 : VKA_ENV("DM_VK_CHUNK_PASS", VKA_CHUNK_PASS_DEFAULT), NCHUNK - g_nx};   // PEANUTS: the default above
     uint64_t in = g_stat_draws - g_chunk_d0;
     int boundary = vka_rp_split_ok(&S.rt, S.has_rt), inp = 0; uint64_t area = 0;
     if (!boundary && c.pass > 0 && in >= (uint64_t)c.pass && (inp = vka_rp_open_for(&S.rt, S.has_rt))) { uint32_t w = 0, h = 0; vka_rp_depth(&w, &h); area = (uint64_t)w * h; }
@@ -1875,6 +1879,15 @@ static int g_memu_cover; static uint64_t g_memu_sub = ~0ull; static vka_dstate g
 enum { MEMU_STOP_BARRIER, MEMU_STOP_UB, MEMU_STOP_RT, MEMU_STOP_DISPATCH, MEMU_STOP_COPY, MEMU_STOP_WAIT, MEMU_STOP_COND, MEMU_STOP_OTHER, MEMU_STOP_LIMIT, MEMU_STOP_HOIST, MEMU_STOP_N };
 static uint64_t g_memu_stop[MEMU_STOP_N];
 static int memu_cross(void) { return VKA_ENV("DM_VK_MESH_EMU_BAR", 1) && VKA_ENV("DM_VK_BAR_KEEP", 1); }
+// PEANUTS: render conditions and render targets the look-ahead crosses (Ocarina of Time on the AYN Thor, Turnip T30: agl puts a render condition before most model
+// draws, and the look-ahead stopped at every one: 21 stops a frame, 2.2 mesh draws a batch, 11.5 render passes split a frame for a mesh draw the look-ahead had not
+// reached, the 960x540 scene pass opened 30-50 times a frame, each time stored and loaded again). DM_VK_MESH_EMU_RC=1 (live; default the profile's vk_opt mesh_rc, off without it): the look-ahead goes on past a
+// render condition, and takes the mesh draws after one whatever the condition will say (unknown when the look-ahead runs: a draw the replay then skips only leaves its
+// compute work unused, its entry taken: vka_exec.c OP_DRAW); a draw whose task or mesh shader writes memory after a crossed condition stops it (the write must not happen
+// for a skipped draw). DM_VK_MESH_EMU_RT=1 (live; default vk_opt mesh_rt): a SET_RT of the targets already bound (the pass goes on: DM_VK_PASS_KEEP) does not stop it either
+static int memu_rc_cross(void) { return VKA_ENV("DM_VK_MESH_EMU_RC", vka_opt(VKA_OPT_MESH_RC)) != 0; }
+static int memu_rt_cross(const void *a) { int vka_rt_same_bound(const p_set_rt *rt, const p_set_rt *cur, int has_cur); return VKA_ENV("DM_VK_MESH_EMU_RT", vka_opt(VKA_OPT_MESH_RT)) && VKA_ENV("DM_VK_PASS_KEEP", 1) && vka_rt_same_bound((const p_set_rt *)a, &S.rt, S.has_rt); }
+int vka_memu_rc_crossed;   // the walk crossed a render condition before the draw it hands over (vka_memu_draw.inc MEMU_ADD)
 static int memu_stop_kind(uint32_t op) {
     switch (op) {
     case OP_BARRIER: return MEMU_STOP_BARRIER;
@@ -1912,7 +1925,7 @@ static int memu_allowed(uint32_t op) {
 // One walk from record p; phase MEMU_ADD counts the mesh draws it hands over (the later walks meet the same ones in the same order, and pass over those MEMU_ADD did not
 // take); phase -1 only says whether there is one, without the state. Game barriers are crossed when memu_cross (counted: each draw's entry keeps how many it crossed)
 static int memu_walk(const uint8_t *p, int phase) {
-    const uint8_t *ret[17]; int nret = g_nxret, n = 0, bars = 0, cross = memu_cross(), stop = -1; memcpy(ret, g_xret, sizeof(ret[0]) * (size_t)nret);
+    const uint8_t *ret[17]; int nret = g_nxret, n = 0, bars = 0, cross = memu_cross(), stop = -1; int rcs = 0, rcx = memu_rc_cross();   // PEANUTS: rcs, rcx (above) memcpy(ret, g_xret, sizeof(ret[0]) * (size_t)nret);
     if (phase >= 0) memcpy(&g_memu_st, &S.d, sizeof g_memu_st);
     for (int guard = 0; guard < 200000; guard++) {
         op_hdr h; memcpy(&h, p, sizeof h); const void *a = p + 8;
@@ -1920,11 +1933,14 @@ static int memu_walk(const uint8_t *p, int phase) {
         if (h.op == OP_JUMP) { memcpy(&p, a, 8); continue; }
         if (h.op == OP_CALL) { if (nret == 17) break; ret[nret++] = p + h.size; memcpy(&p, a, 8); continue; }
         if (h.op == OP_BARRIER && cross && h.size >= 8) { bars++; p += h.size; continue; }
+        if (h.op == OP_RENDER_COND && rcx && h.size >= 8) { rcs++; p += h.size; continue; }   // PEANUTS (memu_rc_cross)
+        if (h.op == OP_SET_RT && h.size >= 8 && memu_rt_cross(a)) { p += h.size; continue; }   // PEANUTS: the targets already bound (memu_rt_cross)
         if (!memu_allowed(h.op) || h.size < 8) { stop = memu_stop_kind(h.op); break; }
         if (h.op == OP_DRAW) { p_draw t; const p_draw *d = draw_rec(a, h.size, &t);
             if (d->prim == NVN_PRIM_MESH && !d->mdi_cnt) {
                 if (n == 128) { stop = MEMU_STOP_LIMIT; break; }
                 if (phase < 0) return 1;
+                vka_memu_rc_crossed = rcs > 0;   // PEANUTS
                 if (!vka_memu_batch(phase, &g_memu_st, d, p, n, bars)) { stop = MEMU_STOP_HOIST; break; }
                 n++; } }
         else if (h.op != OP_DRAW_IDX && phase >= 0) vka_state_op(&g_memu_st, h.op, a);
@@ -1973,7 +1989,8 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         op_hdr h; memcpy(&h, p, sizeof h);
         const void *a = p + 8;
         if ((h.op == OP_DRAW || h.op == OP_DRAW_IDX) && h.size >= 8 && mdi_rest(h.op, a, h.size)) { p += h.size; continue; }
-        if (g_memu_cover && !memu_allowed(h.op) && !(h.op == OP_BARRIER && memu_cross())) g_memu_cover = 0;   // (mesh draws through compute: the look-ahead stopped here)
+        if (g_memu_cover && !memu_allowed(h.op) && !(h.op == OP_BARRIER && memu_cross()) && !(h.op == OP_RENDER_COND && memu_rc_cross()) && !(h.op == OP_SET_RT && memu_rt_cross(a)))   // PEANUTS: RENDER_COND, SET_RT
+            g_memu_cover = 0;   // (mesh draws through compute: the look-ahead stopped here)
         int bar_kept = 0;   // a game barrier taken inside the open pass (vka_rp_game_barrier): no pass end, no full barrier
         switch (h.op) {   // GPU work other than a dispatch: after the barrier the dispatches before it left pending (vka_draw.c "Dispatch order"), and before a part ends at a draw
         case OP_DRAW: case OP_DRAW_IDX: case OP_DRAW_TEX: case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_CLEAR_TEX: case OP_CLEAR_BUF: case OP_COPY_B2B: case OP_COPY_B2T:
@@ -2063,7 +2080,9 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         case OP_BARRIER: if (g_cb && !bar_kept) { int32_t bits; memcpy(&bits, a, 4); if (!vka_gbar_game(g_cb, (uint32_t)bits)) vka_barrier(g_cb); } break;   // (vka_gbar.c: between dispatches, a compute-to-compute barrier at the next one)
         case OP_DRAW: if (S.rc_skip) vka_rtlog_skip(&S.rt, S.has_rt, &S.d, "skipped by a render condition");
                       if (!S.rc_skip && g_cb) { p_draw t; const p_draw *d = draw_rec(a, h.size, &t); g_stat_draws++; mdx_before_draw(p, d); memu_before_draw(p, d); uint64_t sk = 0; if (g_oq_count) vka_draw_stats(NULL, &sk, NULL, NULL);
-                          vka_draw(&S.d, &S.rt, S.has_rt, &S.sc, S.has_sc, d, NULL); oq_lost(sk); } else if (!S.rc_skip && g_oq_count) g_oq_lost++; break;
+                          vka_draw(&S.d, &S.rt, S.has_rt, &S.sc, S.has_sc, d, NULL); oq_lost(sk); } else if (!S.rc_skip && g_oq_count) g_oq_lost++;
+                      if (S.rc_skip && g_cb && vka_memu_on()) { p_draw t; const p_draw *d = draw_rec(a, h.size, &t); if (d->prim == NVN_PRIM_MESH && vka_memu_has(p)) vka_memu_cur(p); }   // PEANUTS: a skipped mesh draw the look-ahead prepared past a render condition takes its entry (memu_rc_cross)
+                      break;
         case OP_DRAW_IDX: if (S.rc_skip) vka_rtlog_skip(&S.rt, S.has_rt, &S.d, "skipped by a render condition");
                           if (!S.rc_skip && g_cb) { p_draw_idx t; g_stat_draws++; mdx_before_draw(p, NULL); memu_before_draw(p, NULL); uint64_t sk = 0; if (g_oq_count) vka_draw_stats(NULL, &sk, NULL, NULL);
                           vka_draw(&S.d, &S.rt, S.has_rt, &S.sc, S.has_sc, NULL, draw_idx_rec(a, h.size, &t)); oq_lost(sk); } else if (!S.rc_skip && g_oq_count) g_oq_lost++; break;

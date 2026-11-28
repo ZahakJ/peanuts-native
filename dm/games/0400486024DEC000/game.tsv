@@ -44,6 +44,9 @@ sys_resource	0x3000000
 # draws missed are learned and prepared, at most 1,000 a start (DM_VK_PSO_PREP_MEM_MB=1 brings the whole lists back)
 pso_prep_mem_mb	1048576
 pso_prep_max	1000
+# Vulkan replay mechanisms this profile turns on (dm/games/README.md vk_opt; plus29): the mesh look-ahead past render conditions and same-target SET_RT (21 stops,
+# 31 batches of 2.2 draws and 17 render passes split a frame in Kokiri Forest on the AYN Thor, Turnip T30), no in-pass part split while the GPU is busy, the GPU summary
+vk_opt	mesh_rc mesh_rt pass_split_busy gpu_summary
 
 # ---- Shader split (shader_split.py) ----
 shader_groups	/Shader/=shader /Effect/=effect /Lib/=lib /UI/=layout

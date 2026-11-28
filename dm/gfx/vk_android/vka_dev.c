@@ -518,6 +518,11 @@ static void *tls_main(void *arg) {
     }
     return NULL;
 }
+// PEANUTS(plus): the profile's vk_opt bits (vka.h)
+#ifndef DM_GAME_VK_OPT
+#define DM_GAME_VK_OPT 0
+#endif
+int vka_opt(int bit) { return (DM_GAME_VK_OPT & bit) != 0; }
 // PEANUTS begin: the GPU timestamp period measured (DM_VK_TS_CAL, default 1; 0 = the driver's). Two timestamps written by two small submissions DM_VK_TS_CAL_MS apart
 // (default 100) against CLOCK_MONOTONIC: each submission's host time is the middle of its submit and its fence, so the error is at most half a round trip each (well under
 // 1 % over 100 ms). A period more than 10 % off the reported one is replaced, logged. PurpleVK T30 (git-62ac221a33) reports 33.11 ns (30.2 MHz) while its queries count the

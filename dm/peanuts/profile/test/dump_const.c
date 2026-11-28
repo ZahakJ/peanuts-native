@@ -92,6 +92,7 @@ int main(void) {
     printf("place_join_mb=%d\n", (int)DM_GAME_PLACE_JOIN_MB);
     printf("pso_prep_mem_mb=%d\n", (int)DM_GAME_PSO_PREP_MEM_MB);   // PEANUTS(plus)
     printf("pso_prep_max=%d\n", (int)DM_GAME_PSO_PREP_MAX);   // PEANUTS(plus)
+    printf("vk_opt=%d\n", (int)DM_GAME_VK_OPT);   // PEANUTS(plus)
     { static const int q[4] = DM_GAME_RENDER_QUALITY; printf("render_quality=%d,%d,%d,%d\n", q[0], q[1], q[2], q[3]); }
     printf("nrender_cfg=%d\n", (int)DM_GAME_NRENDER_CFG);
     { static const struct { const char *build; unsigned long long table; unsigned n, stride, out_off, ren_off, sz[8][4], ow, oh, mw, mh, min; } r[] = DM_GAME_RENDER_CFG;
