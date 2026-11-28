@@ -558,6 +558,7 @@ static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dms
         else if (e2[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("pixel shader %016llx: per-primitive inputs not made flat (%s): its pipelines are refused", (unsigned long long)e->key, e2); }
     }
     if (w) relax_words(e, &w, nb);   // PEANUTS(plus): DM_VK_SH_RELAX
+    if (w && e) { void vka_shst_key(uint64_t); vka_shst_key(e->key); }   // PEANUTS(plus): DM_VK_SH_STATS names the module made from these words
     return w;
 }
 // Turnip/A740 intermittently interpolates the Trails SC terrain normal sideways across 16-pixel squares. // PEANUTS (PR #164)
