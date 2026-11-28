@@ -41,6 +41,7 @@ void vka_gp_note(char k, uint64_t key, uint64_t pkey, uint64_t work) {
     uint32_t i = 0; while (i < g_w.nk && !(g_w.key[i].k == k && g_w.key[i].key == key && g_w.key[i].pkey == pkey)) i++;
     if (i == g_w.nk) { if (g_w.nk == NK) return; g_w.key[g_w.nk++] = (gp_key){k, key, pkey, 0, 0}; }
     g_w.key[i].n++; g_w.key[i].work += work;
+    if (vka_acct_on()) vka_acct_note(k, work);   // PEANUTS(plus)
 }
 static void what_str(const gp_what *w, char *o, size_t on) {
     size_t n = (size_t)snprintf(o, on, "; %uv %um %uc", w->nv, w->nm, w->nc);
@@ -100,12 +101,14 @@ static void mark(VkCommandBuffer cb, int kind, const char *file, int line) {
     if (g_pass_new) { memcpy(m->desc, g_pass, DESC); g_pass_new = 0; } else m->desc[0] = 0;
     m->w = g_w; memset(&g_w, 0, sizeof g_w);
     vka_enc_sync();
+    vka_acct_mark(cb, (uint32_t)g_n, kind);   // PEANUTS(plus): DM_VK_ACCT: the step's queries end here, the next one's begin
     g_write(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_qp, (uint32_t)g_n);
     g_n++;
 }
 void vka_gp_mark(VkCommandBuffer cb, const char *file, int line) { if (cb == g_cb) mark(cb, 0, file, line); }
 void vka_gp_pass(const char *desc) { if (vka_gp_active) { snprintf(g_pass, DESC, "%s", desc); g_pass_new = 1; } }
 void vka_gp_part(VkCommandBuffer cb) { if (!vka_gp_active) return; g_cb = cb; mark(cb, 2, "part", 0); }
+void vka_gp_part_end(VkCommandBuffer cb) { if (vka_gp_active && cb == g_cb) mark(cb, 4, "part end", 0); }   // PEANUTS(plus): DM_VK_ACCT: a part's last step ends in its own command buffer
 
 typedef struct step_ { int i; double ms; } step;
 // DM_VK_GPUPROF_SPLIT: the draw steps' time by draw key, above each pass shape's floor (its cheapest step with draws: the split's own load / store)
@@ -125,6 +128,7 @@ typedef struct { uint64_t h; char key[AKEY]; char kind; double ms, ms_max; uint6
 static agg_t g_agg[NAGG]; static int g_nagg; static uint64_t g_agg_frames, g_agg_drop, g_agg_t0, g_agg_f0;
 static double g_agg_tot, g_agg_kind[5], g_agg_fmin = 1e9, g_agg_fmax; static uint64_t g_agg_npass, g_agg_draws, g_agg_xn[VKA_GPX_N]; static double g_agg_xms[VKA_GPX_N];
 static int g_quiet;   // the profiled frame is the summary's only (DM_VK_GPUPROF unset): no per-frame lines
+static int g_split_quiet;   // PEANUTS(plus): split_report for the accounting only (no lines)
 static uint64_t agg_hash(const char *s) { uint64_t h = 1469598103934665603ull; for (; *s; s++) { h ^= (uint8_t)*s; h *= 1099511628211ull; } return h; }
 static agg_t *agg_get(char kind, const char *key) {
     uint64_t h = agg_hash(key) ^ (uint64_t)kind;
@@ -135,6 +139,7 @@ static agg_t *agg_get(char kind, const char *key) {
 }
 static void agg_frame(const step *s, int ns) {   // the steps of one profiled frame, in GPU order
     double tot = 0;
+    vka_acct_frame_begin();   // PEANUTS(plus)
     for (int k = 0; k < ns; k++) {
         const gp_mark *a = &g_m[s[k].i - 1], *b = &g_m[s[k].i]; const gp_what *w = &b->w; double ms = s[k].ms;
         char key[AKEY]; char kind; int ki;
@@ -150,7 +155,10 @@ static void agg_frame(const step *s, int ns) {   // the steps of one profiled fr
         } else { kind = 'b'; ki = 3; snprintf(key, sizeof key, "%s:%d", b->file, b->line); }
         g_agg_kind[ki] += ms; tot += ms;
         g_agg_draws += b->draws - a->draws;
-        agg_t *g = agg_get(kind, key); if (!g) continue;
+        agg_t *g = agg_get(kind, key);
+        vka_acct_step(g ? (int)(g - g_agg) : -1, (uint32_t)s[k].i, kind, key, ms);   // PEANUTS(plus): DM_VK_ACCT
+        if (kind == 'c' && w->nk == 1 && strncmp(b->file, "vka_memu_draw.inc", 17)) vka_acct_key_ms('c', w->key[0].key, ms, 0);
+        if (!g) continue;
         g->ms += ms; if (ms > g->ms_max) g->ms_max = ms; g->n++; g->draws += b->draws - a->draws; g->nq += w->nq; g->nfb += w->nfb; g->nclr += w->nclr; g->ntess += w->ntess;
     }
     g_agg_tot += tot; g_agg_frames++; if (tot < g_agg_fmin) g_agg_fmin = tot; if (tot > g_agg_fmax) g_agg_fmax = tot;
@@ -159,6 +167,7 @@ static int agg_by_ms(const void *x, const void *y) { double d = (*(const agg_t *
 static void agg_reset(uint64_t now, uint64_t frame) {
     g_nagg = 0; g_agg_frames = g_agg_drop = 0; g_agg_tot = 0; memset(g_agg_kind, 0, sizeof g_agg_kind); g_agg_fmin = 1e9; g_agg_fmax = 0; g_agg_npass = g_agg_draws = 0;
     memset(g_agg_xn, 0, sizeof g_agg_xn); memset(g_agg_xms, 0, sizeof g_agg_xms); g_agg_t0 = now; g_agg_f0 = frame;
+    vka_acct_rows_reset();   // PEANUTS(plus)
 }
 // One summary block (label: the window, or an A/B phase)
 static void agg_print(const char *label, uint64_t frame, int lim) {   // lim: rows at most
@@ -188,6 +197,12 @@ static void agg_print(const char *label, uint64_t frame, int lim) {   // lim: ro
     for (int i = 0; i < VKA_GPX_N && xn < sizeof xl; i++) if (g_agg_xn[i]) xn += (size_t)snprintf(xl + xn, sizeof xl - xn, " %s %.1f a frame %.3f ms;", gpx_name[i], g_agg_xn[i] / nf, g_agg_xms[i] / nf);
     VLOG("gpu sum %s: transfers by command (a step's time shared by its commands):%s", label, xn ? xl : " none");
     vka_memu_gp_print(label, nf);   // PEANUTS
+    if (vka_acct_on()) {   // PEANUTS(plus): DM_VK_ACCT: the accounting's block over the same rows
+        static int ri[NAGG]; static const char *rk[NAGG]; static char rc[NAGG]; static double rm[NAGG];
+        for (int k = 0; k < n; k++) { ri[k] = (int)(o[k] - g_agg); rk[k] = o[k]->key; rc[k] = o[k]->kind; rm[k] = o[k]->ms; }
+        uint64_t now_ns(void); double wall = frame > g_agg_f0 ? (now_ns() - g_agg_t0) / 1e6 / (double)(frame - g_agg_f0) : 0;
+        vka_acct_print(label, nf, n, ri, rk, rc, rm, wall, g_agg_tot / nf);
+    }
 }
 // PEANUTS end
 static void report(void) {
@@ -195,7 +210,7 @@ static void report(void) {
     if (g_get(V.dev, g_qp, 0, (uint32_t)g_n, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT)) { VLOG("gpu prof: frame %llu: results not ready", (unsigned long long)g_frame); return; }
     static step s[NQ]; int ns = 0; double tot = 0, pass = 0, xfer = 0, disp = 0, bare = 0, first = 0; int npass = 0, ndisp = 0;
     for (int i = 1; i < g_n; i++) {
-        if (g_m[i].kind == 1 || g_m[i].kind == 2) continue;   // the gap before a submission or part: the GPU waited for recording
+        if (g_m[i].kind == 1 || g_m[i].kind == 2) { if (t[i] > t[i - 1]) vka_acct_gap((t[i] - t[i - 1]) * g_tick_ns / 1e6); continue; }   // the gap before a submission or part: the GPU waited for recording
         double ms = t[i] > t[i - 1] ? (t[i] - t[i - 1]) * g_tick_ns / 1e6 : 0;
         tot += ms; s[ns++] = (step){i, ms};
         // a dispatch counts neither as a draw nor as an op: its step is told by what it recorded (vka_gp_note), or it would be taken for a bare barrier
@@ -203,8 +218,10 @@ static void report(void) {
         else if (g_m[i].ops > g_m[i - 1].ops || g_m[i].draws > g_m[i - 1].draws) xfer += ms; else bare += ms;
         if (g_m[i - 1].kind == 1) first += ms;
     }
+    vka_acct_read((uint32_t)g_n);   // PEANUTS(plus): DM_VK_ACCT: the steps' queries, before the summary takes them
     agg_frame(s, ns);   // PEANUTS: the summary (above)
     vka_memu_gp_frame_done(g_frame);   // PEANUTS: the mesh emulation's workgroups of this frame
+    if (g_quiet && g_split && vka_acct_on()) { g_split_quiet = 1; split_report(s, ns); g_split_quiet = 0; }   // PEANUTS(plus): the accounting's shader times
     if (g_quiet) return;   // PEANUTS: DM_VK_GPUPROF_AUTO: the summary only
     VLOG("gpu prof: frame %llu: %d timestamps, %.2f ms GPU: passes %.2f ms (%d), dispatches %.2f ms (%d), clears / copies %.2f ms, steps with nothing recorded (barriers, uploads, writebacks) %.2f ms",
          (unsigned long long)g_frame, g_n, tot, pass, npass, disp, ndisp, xfer, bare);
@@ -373,16 +390,18 @@ void vka_gp_sub_begin(VkCommandBuffer cb, uint64_t frame) {
     if (g_state == 2 && vka_done() >= g_fence) { report(); g_state = 0; }
     if (g_state == 0) {
         int every = VKA_ENV("DM_VK_GPUPROF", 0); g_quiet = every <= 0;   // PEANUTS: unset, one frame in DM_VK_GPUPROF_AUTO for the summary (above)
-        if (g_quiet) every = ab_running() ? VKA_ENV("DM_VK_GPUPROF_AUTO_AB", 20) : VKA_ENV("DM_VK_GPUPROF_AUTO", vka_opt(VKA_OPT_GPU_SUMMARY) ? 120 : 0);
+        if (g_quiet) every = ab_running() ? VKA_ENV("DM_VK_GPUPROF_AUTO_AB", 20) : VKA_ENV("DM_VK_GPUPROF_AUTO", vka_opt(VKA_OPT_GPU_SUMMARY) || vka_acct_on() ? 120 : 0);
         if (every <= 0 || frame == g_frame || (g_last_frame && frame < g_last_frame + (uint64_t)every) || !init()) return;
         g_state = 1; g_frame = g_last_frame = frame; g_n = 0; vka_gp_active = 1; g_pass_new = 0; memset(&g_w, 0, sizeof g_w);
         g_split = VKA_ENV("DM_VK_GPUPROF_SPLIT", 0); if (g_split < 0) g_split = 0;
         g_reset(cb, g_qp, 0, NQ);
+        vka_acct_reset(cb);   // PEANUTS(plus)
     }
     if (g_state == 1) { g_cb = cb; mark(cb, 1, "submission", 0); }
 }
 void vka_gp_commit(VkCommandBuffer cb, uint64_t fence) { if (g_state == 1 && cb == g_cb) { mark(cb, 3, "commit", 0); g_fence = fence; } }
 static void split_report(const step *s, int ns) {
+#define SVLOG(...) do { if (!g_split_quiet) VLOG(__VA_ARGS__); } while (0)   // PEANUTS(plus): quiet for the accounting
     enum { NSH = 128, NSK = 1024 };
     static char shape[NSH][DESC]; static double floor_ms[NSH], shape_ms[NSH]; static int shape_n[NSH], shape_d[NSH]; int nsh = 0;
     static int sh_of[NQ];
@@ -410,13 +429,13 @@ static void split_report(const step *s, int ns) {
             kk[j].n += g->n; kk[j].work += g->work; kk[j].ms += s[k].ms * f; kk[j].over += ov * f;
         }
     }
-    VLOG("gpu prof split: frame %llu, %d draws a step at most: draw steps %.2f ms, %.2f ms above the floors; %d pass shapes:", (unsigned long long)g_frame, g_split, tot, over, nsh);
+    SVLOG("gpu prof split: frame %llu, %d draws a step at most: draw steps %.2f ms, %.2f ms above the floors; %d pass shapes:", (unsigned long long)g_frame, g_split, tot, over, nsh);
     for (int j = 0; j < nsh; j++)
-        VLOG("gpu prof split:  shape %s: %d steps, %d draws, %.2f ms, floor %.3f ms a step, %.2f ms above it", shape[j], shape_n[j], shape_d[j], shape_ms[j], floor_ms[j],
+        SVLOG("gpu prof split:  shape %s: %d steps, %d draws, %.2f ms, floor %.3f ms a step, %.2f ms above it", shape[j], shape_n[j], shape_d[j], shape_ms[j], floor_ms[j],
              shape_ms[j] - floor_ms[j] * shape_n[j]);
     qsort(kk, (size_t)nk, sizeof *kk, sp_by_over);
     for (int j = 0; j < nk && j < 40; j++)
-        VLOG("gpu prof split:  %c %016llx/%016llx x%u (%llu %s): %.3f ms, %.3f above the floor (%.1f %%)", kk[j].k, (unsigned long long)kk[j].key, (unsigned long long)kk[j].pkey,
+        SVLOG("gpu prof split:  %c %016llx/%016llx x%u (%llu %s): %.3f ms, %.3f above the floor (%.1f %%)", kk[j].k, (unsigned long long)kk[j].key, (unsigned long long)kk[j].pkey,
              kk[j].n, (unsigned long long)kk[j].work, kk[j].k == 'v' ? "vertices" : "workgroups", kk[j].ms, kk[j].over, over > 0 ? 100 * kk[j].over / over : 0);
     // by pixel key alone
     static sp_key pk[NSK]; int np = 0;
@@ -426,6 +445,9 @@ static void split_report(const step *s, int ns) {
     qsort(pk, (size_t)np, sizeof *pk, sp_by_over);
     char line[1400]; size_t ln = 0; line[0] = 0;
     for (int j = 0; j < np && j < 24 && ln < sizeof line; j++) ln += (size_t)snprintf(line + ln, sizeof line - ln, " %016llx x%u %.2f/%.2fms;", (unsigned long long)pk[j].pkey, pk[j].n, pk[j].over, pk[j].ms);
-    VLOG("gpu prof split: by pixel shader (above the floor / all):%s", line);
+    SVLOG("gpu prof split: by pixel shader (above the floor / all):%s", line);
+    for (int j = 0; j < np; j++) vka_acct_key_ms('p', pk[j].pkey, pk[j].ms, pk[j].over);   // PEANUTS(plus): DM_VK_ACCT: each pixel shader's time in this split frame
+    vka_acct_split_frame();
+#undef SVLOG
 }
 #endif

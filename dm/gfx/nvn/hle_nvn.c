@@ -1063,6 +1063,8 @@ static int keys_hash(const NVNshaderData *sd, int mapped, uint8_t out[8]) {
     } else plat_sha256_update(&hc, sd->control, nctl);
     if (code) plat_sha256_update(&hc, (const void *)(uintptr_t)sd->data, ncode);
     plat_sha256_final(md, &hc); memcpy(out, md, 8);
+    { extern void nvn_acct_guest(const uint8_t k8[8], const void *code, uint32_t n) __attribute__((weak));   // PEANUTS(plus): DM_VK_ACCT (vk_android/vka_acct.c): the guest code's length
+      if (code && nvn_acct_guest) nvn_acct_guest(out, (const void *)(uintptr_t)sd->data, ncode); }
     return 1;
 }
 // PEANUTS: the Android replay notes what a shader's control section says it captures by transform feedback (vka_tf.c), where the shader's key is made: the section

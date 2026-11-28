@@ -451,6 +451,15 @@ void vka_gp_xfer(VkCommandBuffer cb, int kind);   // a transfer command recorded
 void vka_gp_count(char k);                         // in the open step: 'q' an occlusion query begun, 'f' a draw announcing a feedback loop, 'k' a clear inside a pass, 't' a tessellated draw
 void vka_gp_tag(const char *tag);                  // the open step is the host's own work of this name (the upscalers): the summary's rows by name
 const char *vka_gp_intern(const char *s);         // PEANUTS: a tag built at run time, kept for the run
+// PEANUTS(plus): first-principles accounting (vka_acct.c, DM_VK_ACCT=1)
+int vka_acct_on(void); int vka_acct_perf_on(void);
+void vka_acct_dev_ext(int has, const char **dext, uint32_t *ndext, uint32_t room); void *vka_acct_chain(void *chain); void vka_acct_dev_ready(void);
+void vka_acct_note(char k, uint64_t work); void vka_acct_mark(VkCommandBuffer cb, uint32_t i, int kind); void vka_acct_reset(VkCommandBuffer cb); void vka_acct_read(uint32_t n);
+void vka_acct_rows_reset(void); void vka_acct_frame_begin(void); void vka_acct_gap(double ms); void vka_acct_step(int row, uint32_t mi, char kind, const char *key, double ms);
+void vka_acct_spv(uint64_t key, const uint32_t *w, size_t nw); void vka_acct_ir3(uint64_t key, const char *stage, const VkPipelineExecutableStatisticKHR *s, uint32_t ns);
+void vka_acct_split_frame(void); void vka_acct_key_ms(char k, uint64_t key, double ms, double over);
+void vka_acct_print(const char *label, double nf, int nrows, const int *row, const char *const *key, const char *kind, const double *ms, double wall_ms, double gpu_ms);
+void vka_gp_part_end(VkCommandBuffer cb);
 // The profile's vk_opt bits (dm/games/game.py VK_OPT_BITS, dm/games/README.md): the defaults of opt-in mechanisms, off for every game whose profile does not name them; each
 // has a DM_VK_* switch that wins (vka_dev.c vka_opt)
 enum { VKA_OPT_DISCARD = 1, VKA_OPT_MESH_RC = 2, VKA_OPT_MESH_RT = 4, VKA_OPT_PASS_SPLIT_BUSY = 8, VKA_OPT_GPU_SUMMARY = 16, VKA_OPT_MESH_RTX = 32, VKA_OPT_MESH_PACK = 64, VKA_OPT_MESH_PACK_MESH = 128 };

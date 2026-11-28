@@ -35,6 +35,7 @@ int vka_shst_init(void) {
         }
         char m[16]; if (vka_env_str("DM_VK_SH_STATS_MAX", m, sizeof m)) g_max = atoi(m);
     }
+    if (!g_on && vka_acct_on()) { g_on = 2; g_max = 1; }   // PEANUTS(plus): DM_VK_ACCT: every shader's statistics, one line each (vka_acct.c takes the counts)
     free(b);
     return g_on;
 }
@@ -54,6 +55,7 @@ static uint64_t key_of(VkShaderModule mod) {   // under g_mu
 static VkResult VKAPI_CALL st_csm(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *m) {
     VkResult r = g_csm(d, ci, a, m);
     if (!r && t_key) {   // every library module (a watched pipeline names all its stages), only watched pipelines report
+        if (vka_acct_on()) vka_acct_spv(t_key, ci->pCode, ci->codeSize / 4);   // PEANUTS(plus): DM_VK_ACCT: the module's instructions by kind
         pthread_mutex_lock(&g_mu);
         uint64_t h = (uint64_t)(uintptr_t)*m;
         if (g_mods && h && g_nmods < NMODS / 2) {
@@ -72,15 +74,16 @@ static void VKAPI_CALL st_dsm(VkDevice d, VkShaderModule m, const VkAllocationCa
     pthread_mutex_unlock(&g_mu);
     g_dsm(d, m, a);
 }
-static void report(VkDevice d, VkPipeline p, uint64_t key, const char *kind, const char *stages) {
+static void report(VkDevice d, VkPipeline p, uint64_t key, const char *kind, const char *stages, const uint64_t *skey, const VkShaderStageFlags *sbit, int nst) {
     pthread_mutex_lock(&g_mu);
     int i = 0; while (i < g_nseen && g_seen[i].key != key) i++;
     if (i == g_nseen && g_nseen < 1024) { g_seen[g_nseen].key = key; g_seen[g_nseen++].n = 0; }
     int go = i < g_nseen && g_seen[i].n < g_max && g_lines < 2000; if (go) g_seen[i].n++;
+    int acct = vka_acct_on();   // PEANUTS(plus): DM_VK_ACCT: the counts of every pipeline's stages, logged or not
     pthread_mutex_unlock(&g_mu);
-    if (!go) return;
+    if (!go && !acct) return;
     VkPipelineInfoKHR pi = {VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR, .pipeline = p};
-    uint32_t ne = 0; if (g_props(d, &pi, &ne, NULL) || !ne) { VLOG("shader stats %016llx (%s): the driver reports no executable", (unsigned long long)key, kind); return; }
+    uint32_t ne = 0; if (g_props(d, &pi, &ne, NULL) || !ne) { if (go) VLOG("shader stats %016llx (%s): the driver reports no executable", (unsigned long long)key, kind); return; }
     if (ne > 8) ne = 8;
     VkPipelineExecutablePropertiesKHR ep[8]; for (uint32_t k = 0; k < ne; k++) ep[k] = (VkPipelineExecutablePropertiesKHR){VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR};
     if (g_props(d, &pi, &ne, ep) < 0) return;
@@ -90,6 +93,8 @@ static void report(VkDevice d, VkPipeline p, uint64_t key, const char *kind, con
         if (ns > 48) ns = 48;
         VkPipelineExecutableStatisticKHR s[48]; for (uint32_t j = 0; j < ns; j++) s[j] = (VkPipelineExecutableStatisticKHR){VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR};
         if (g_stats(d, &ei, &ns, s) < 0) continue;
+        for (int q = 0; acct && q < nst; q++) if (sbit[q] & ep[k].stages) { vka_acct_ir3(skey[q], ep[k].name, s, ns); break; }   // PEANUTS(plus)
+        if (!go) continue;
         char line[1600]; size_t n = 0;
         for (uint32_t j = 0; j < ns && n < sizeof line - 64; j++) {
             n += (size_t)snprintf(line + n, sizeof line - n, "%s%s=", j ? ", " : "", s[j].name);
@@ -106,11 +111,13 @@ static void report(VkDevice d, VkPipeline p, uint64_t key, const char *kind, con
 }
 static VkResult VKAPI_CALL st_cgp(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *p) {
     uint64_t key[16] = {0}; int any = 0; char st[16][160];
+    uint64_t skey[16][8] = {{0}}; VkShaderStageFlags sbit[16][8] = {{0}}; int nst[16] = {0};   // PEANUTS(plus): each stage's own key (DM_VK_ACCT)
     pthread_mutex_lock(&g_mu);
     for (uint32_t i = 0; i < n && i < 16; i++) {
         size_t sn = 0; st[i][0] = 0;
         for (uint32_t s = 0; s < ci[i].stageCount; s++) {
             uint64_t k = key_of(ci[i].pStages[s].module);
+            if (nst[i] < 8) { skey[i][nst[i]] = k; sbit[i][nst[i]++] = ci[i].pStages[s].stage; }
             if (watched(k) && (!key[i] || ci[i].pStages[s].stage == VK_SHADER_STAGE_FRAGMENT_BIT)) { key[i] = k; any = 1; }   // named by the pixel shader when it is one of them
             VkShaderStageFlagBits b = ci[i].pStages[s].stage;   // every stage's own key: "; vertex <key>, fragment <key>"
             const char *nm = b == VK_SHADER_STAGE_VERTEX_BIT ? "vertex" : b == VK_SHADER_STAGE_FRAGMENT_BIT ? "fragment" : b == VK_SHADER_STAGE_GEOMETRY_BIT ? "geometry" :
@@ -123,7 +130,7 @@ static VkResult VKAPI_CALL st_cgp(VkDevice d, VkPipelineCache c, uint32_t n, con
     VkGraphicsPipelineCreateInfo cp[16]; memcpy(cp, ci, n * sizeof *ci);
     for (uint32_t i = 0; i < n; i++) if (key[i]) cp[i].flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
     VkResult r = g_cgp(d, c, n, cp, a, p);
-    if (r >= 0) for (uint32_t i = 0; i < n; i++) if (key[i] && p[i]) report(d, p[i], key[i], (ci[i].flags & VK_PIPELINE_CREATE_LIBRARY_BIT_KHR) ? "graphics library" : "graphics", st[i]);
+    if (r >= 0) for (uint32_t i = 0; i < n; i++) if (key[i] && p[i]) report(d, p[i], key[i], (ci[i].flags & VK_PIPELINE_CREATE_LIBRARY_BIT_KHR) ? "graphics library" : "graphics", st[i], skey[i], sbit[i], nst[i]);
     return r;
 }
 static VkResult VKAPI_CALL st_ccp(VkDevice d, VkPipelineCache c, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *p) {
@@ -135,7 +142,7 @@ static VkResult VKAPI_CALL st_ccp(VkDevice d, VkPipelineCache c, uint32_t n, con
     VkComputePipelineCreateInfo cp[16]; memcpy(cp, ci, n * sizeof *ci);
     for (uint32_t i = 0; i < n; i++) if (key[i]) cp[i].flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
     VkResult r = g_ccp(d, c, n, cp, a, p);
-    if (r >= 0) for (uint32_t i = 0; i < n; i++) if (key[i] && p[i]) report(d, p[i], key[i], "compute", "");
+    if (r >= 0) for (uint32_t i = 0; i < n; i++) if (key[i] && p[i]) report(d, p[i], key[i], "compute", "", &key[i], (const VkShaderStageFlags[]){VK_SHADER_STAGE_COMPUTE_BIT}, 1);
     return r;
 }
 // After the device is made with the extension (ext 1) or without it: the wrappers go over the FPCR wrappers, under the pool feedback's module hook (its rewritten

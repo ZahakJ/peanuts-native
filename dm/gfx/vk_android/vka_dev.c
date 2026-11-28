@@ -243,6 +243,7 @@ static int init_once(void) {
     int vka_shst_init(void); void vka_shst_hook(VkDevice, int);   // PEANUTS(plus): DM_VK_SH_STATS (vka_shstats.c): the driver's statistics of the shaders it compiles
     int x_pep = vka_shst_init() && has_ext(de, nde, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME) && ndext < 24;
     if (x_pep) dext[ndext++] = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
+    vka_acct_dev_ext(has_ext(de, nde, VK_KHR_PERFORMANCE_QUERY_EXTENSION_NAME), dext, &ndext, 24);   // PEANUTS(plus): DM_VK_ACCT (vka_acct.c): the hardware counters
     free(de);
 
     // Every feature the device has, but robustness and capture-replay (they cost and nothing needs them); the shader side takes what it needs from the same device
@@ -267,6 +268,7 @@ static int init_once(void) {
     LINK(x_xfb, fxfb)   // PEANUTS: transform feedback (vka_tf.c)
     LINK(x_fbl, ffbl) LINK(x_fbl, ffbd)   // PEANUTS: feedback loops (vka_draw.c)
     LINK(x_pep, fpep)   // PEANUTS(plus): DM_VK_SH_STATS
+    chain = vka_acct_chain(chain);   // PEANUTS(plus): DM_VK_ACCT
 #undef LINK
     VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = chain};
     VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &f13};
@@ -313,6 +315,7 @@ static int init_once(void) {
     fp_wrap_compiles();
     vka_shst_hook(V.dev, x_pep && fpep.pipelineExecutableInfo);   // PEANUTS(plus): over the FPCR wrappers, under the pool feedback's module hook
     vka_shader_pfb_hook();   // (over the FPCR wrapper: the module it makes is the rewritten one)
+    vka_acct_dev_ready();   // PEANUTS(plus): DM_VK_ACCT: the counters and the query pools
     if (!vk.vkMapMemory2KHR) vk.vkMapMemory2KHR = (PFN_vkMapMemory2KHR)vk.vkGetDeviceProcAddr(V.dev, "vkMapMemory2");   // core in 1.4
     if (!vk.vkUnmapMemory2KHR) vk.vkUnmapMemory2KHR = (PFN_vkUnmapMemory2KHR)vk.vkGetDeviceProcAddr(V.dev, "vkUnmapMemory2");
     if (!vk.vkMapMemory2KHR || !vk.vkUnmapMemory2KHR) V.placed = V.placed_range = 0;
@@ -654,6 +657,8 @@ static VkResult submit_x(VkCommandBuffer cb, uint64_t signal, uint32_t nwait, co
     uint64_t t1 = now_ns();
     vks_queue_locked(&nwait, ws, wv, wst);
     VkTimelineSemaphoreSubmitInfo ti = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, .waitSemaphoreValueCount = nwait, .pWaitSemaphoreValues = wv, .signalSemaphoreValueCount = ns, .pSignalSemaphoreValues = sv};
+    VkPerformanceQuerySubmitInfoKHR pqi = {VK_STRUCTURE_TYPE_PERFORMANCE_QUERY_SUBMIT_INFO_KHR, .counterPassIndex = 0};   // PEANUTS(plus): DM_VK_ACCT: the counters' one pass
+    if (vka_acct_perf_on()) ti.pNext = &pqi;
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &ti, .waitSemaphoreCount = nwait, .pWaitSemaphores = ws, .pWaitDstStageMask = wst,
                        .commandBufferCount = cb ? 1 : 0, .pCommandBuffers = &cb, .signalSemaphoreCount = ns, .pSignalSemaphores = sig};
     VkResult r = vka_hung() ? VK_ERROR_DEVICE_LOST : vk.vkQueueSubmit(V.q, 1, &si, hf && !fence ? hf : fence);

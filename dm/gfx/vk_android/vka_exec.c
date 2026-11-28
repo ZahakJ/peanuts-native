@@ -818,6 +818,7 @@ static void chunk(void) {
     vka_ub_flush();          // PEANUTS: flush outside-pass deferred inline uniform updates before part submit
     vka_up_flush(); vka_up_throttle();   // the upload batch goes first: the part may use what it made (vka_dev.c "Upload batches")
     vka_tex_gw_part();   // PEANUTS(upstream-candidate): the part's GPU writes are on the queue from here (vka_tex.c gw_src_overwritten)
+    if (vka_acct_on()) vka_gp_part_end(g_cb);   // PEANUTS(plus): DM_VK_ACCT: the part's last step and its queries end in its own command buffer
     // With the encoder the part's end, its submit and the next part's reset and begin are made on its thread, in order with the calls before: the replay thread goes on
     // With encoder lanes the next part is recorded by the next lane: its begin goes into that lane's ring, ahead of its commands
     if (vka_enc_call(part_submit, &pe, sizeof pe)) { if (nl > 1) { vka_enc_switch_lane(next); vka_enc_call(part_begin, &pb, sizeof pb); } else { vka_enc_call(part_begin, &pb, sizeof pb); vka_enc_switch(next); } }

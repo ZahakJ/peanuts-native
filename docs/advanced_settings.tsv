@@ -484,6 +484,8 @@ DM_VK_AB_ROWS	developer	Diagnostics			text			both
 DM_VK_AB_S	developer	Diagnostics			text			both						
 DM_VK_AB_START	developer	Diagnostics			text			both						
 DM_VK_AB_WARM	developer	Diagnostics			text			both						
+DM_VK_ACCT	developer	Diagnostics			text			both						
+DM_VK_ACCT_HWC	developer	Diagnostics			text			both						
 DM_VK_ADPF	developer	Graphics			text			both						
 DM_VK_ADPF_GPU	developer	Graphics			text			both						
 DM_VK_ADPF_PIPELINE	developer	Graphics			text			both						
