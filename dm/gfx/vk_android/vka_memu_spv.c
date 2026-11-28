@@ -870,3 +870,88 @@ int vka_memu_fs_input_locs(const uint32_t *w, size_t nw, uint64_t *mask) {
     if (!ok) *mask = 0;
     return ok;
 }
+
+// PEANUTS(plus): subgroup ballots and shuffles of a compute form through workgroup memory (vka_memu.c cs_of sg 1; DM_VK_MESH_SG_LDS). Turnip expands each
+// OpGroupNonUniformShuffle of a computed lane into a loop over the lanes' distinct indices and each OpGroupNonUniformBallot into a macro sequence: the mesh emulation's
+// compute forms (the guest's SHFL and VOTE) came out at 4.4-17x the guest's instruction count, 49-158 hardware loops and 4-6 waves (DM_VK_SH_LAB on the AYN Thor,
+// plus52: without them 99280b7b8aae78df went from 6 to 10 waves, 65a079a285d693a0 lost 31 % of its instructions). A compute form's workgroup (32 invocations, 64 packed)
+// is one subgroup and one hardware wave, whose lanes run each instruction together: a shuffle becomes each active lane storing its value at its lane's word and loading
+// the word of the lane it reads; a ballot becomes each active lane clearing the two mask words, ORing its bit into its half's word and loading both. Memory barriers of
+// workgroup scope (no execution barrier: divergent code may reach them) keep the compiler from moving the stores and loads across each other. Only 32-bit scalar shuffles
+// are taken (others stay). NULL with err empty when the module has none of them; *nrew the operations rewritten
+uint32_t *vka_memu_sg_lds(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t *nrew, char *err, size_t errn) {
+    err[0] = 0; *nrew = 0;
+    if (nw < 5 || w[0] != 0x07230203) { snprintf(err, errn, "not SPIR-V"); return NULL; }
+    uint32_t bound = w[3], ver = w[1];
+    uint32_t t_uint = 0, sid = 0, nsh = 0, nba = 0; size_t fn0 = 0, ep = 0;
+    uint8_t *w32 = calloc(bound, 1);   // 1: a 32-bit scalar type (int or float), 2: uint
+    if (!w32) { snprintf(err, errn, "out of memory"); return NULL; }
+    for (size_t i = 5; i < nw;) {
+        uint32_t wc = w[i] >> 16, op = w[i] & 0xffff; if (!wc || i + wc > nw) { free(w32); snprintf(err, errn, "bad words"); return NULL; }
+        if (op == OpTypeInt && wc >= 4 && w[i + 2] == 32 && w[i + 1] < bound) { w32[w[i + 1]] = w[i + 3] ? 1 : 2; if (!w[i + 3] && !t_uint) t_uint = w[i + 1]; }
+        if (op == OpTypeFloat && wc >= 3 && w[i + 2] == 32 && w[i + 1] < bound) w32[w[i + 1]] = 1;
+        if (op == OpDecorate && wc >= 4 && w[i + 2] == DecBuiltIn && w[i + 3] == 41) sid = w[i + 1];   // SubgroupLocalInvocationId
+        if (op == OpEntryPoint && !ep) ep = i;
+        if (op == OpFunction && !fn0) fn0 = i;
+        if (op == 339 && wc == 5) nba++;
+        if (op == 345 && wc == 6 && w[i + 1] < bound && w32[w[i + 1]]) nsh++;
+        i += wc;
+    }
+    if (!nba && !nsh) { free(w32); return NULL; }
+    if (!t_uint || !sid || !fn0 || !ep) { free(w32); snprintf(err, errn, "no 32-bit unsigned type, SubgroupLocalInvocationId or entry point"); return NULL; }
+    uint32_t nx = bound;
+#define NEWID() (nx++)
+    uint32_t c0 = NEWID(), c1 = NEWID(), c5 = NEWID(), c31 = NEWID(), c63 = NEWID(), c2 = NEWID(), c64 = NEWID(), csem = NEWID();
+    uint32_t t_a2 = NEWID(), t_a64 = NEWID(), t_pa2 = NEWID(), t_pa64 = NEWID(), t_pu = NEWID(), v_bal = NEWID(), v_shf = NEWID();
+    sb_t O = {0};
+    for (size_t i = 0; i < 5; i++) sb_put(&O, w[i]);
+    for (size_t i = 5; i < nw;) {
+        uint32_t wc = w[i] >> 16, op = w[i] & 0xffff;
+        if (i == ep && ver >= 0x10400) {   // (SPIR-V 1.4: the entry point lists every global variable it uses)
+            sb_put(&O, (wc + 2) << 16 | op); sb_raw(&O, w + i + 1, wc - 1); sb_put(&O, v_bal); sb_put(&O, v_shf); i += wc; continue;
+        }
+        if (i == fn0) {   // the declarations, before the first function
+            INS(&O, OpConstant, t_uint, c0, 0); INS(&O, OpConstant, t_uint, c1, 1); INS(&O, OpConstant, t_uint, c5, 5); INS(&O, OpConstant, t_uint, c31, 31);
+            INS(&O, OpConstant, t_uint, c63, 63); INS(&O, OpConstant, t_uint, c2, 2); INS(&O, OpConstant, t_uint, c64, 64); INS(&O, OpConstant, t_uint, csem, 0x108);
+            INS(&O, OpTypeArray, t_a2, t_uint, c2); INS(&O, OpTypeArray, t_a64, t_uint, c64);
+            INS(&O, OpTypePointer, t_pa2, SCWorkgroup, t_a2); INS(&O, OpTypePointer, t_pa64, SCWorkgroup, t_a64); INS(&O, OpTypePointer, t_pu, SCWorkgroup, t_uint);
+            INS(&O, OpVariable, t_pa2, v_bal, SCWorkgroup); INS(&O, OpVariable, t_pa64, v_shf, SCWorkgroup);
+        }
+        if (op == 339 && wc == 5) {   // OpGroupNonUniformBallot type result scope predicate
+            uint32_t rt = w[i + 1], r = w[i + 2], pr = w[i + 4];
+            uint32_t s = NEWID(), h = NEWID(), h1 = NEWID(), bn = NEWID(), sh = NEWID(), wv = NEWID(), p0 = NEWID(), p1 = NEWID(), ph = NEWID(), a = NEWID(), m0 = NEWID(), m1 = NEWID();
+            INS(&O, OpLoad, t_uint, s, sid);
+            INS(&O, OpShiftRightLogical, t_uint, h, s, c5); INS(&O, OpBitwiseAnd, t_uint, h1, h, c1); INS(&O, OpBitwiseAnd, t_uint, bn, s, c31);
+            INS(&O, 196, t_uint, sh, c1, bn);   // OpShiftLeftLogical
+            INS(&O, OpSelect, t_uint, wv, pr, sh, c0);
+            INS(&O, OpAccessChain, t_pu, p0, v_bal, c0); INS(&O, OpAccessChain, t_pu, p1, v_bal, c1); INS(&O, OpAccessChain, t_pu, ph, v_bal, h1);
+            INS(&O, OpStore, p0, c0); INS(&O, OpStore, p1, c0);
+            INS(&O, OpMemoryBarrier, c2, csem);
+            INS(&O, 241, t_uint, a, ph, c2, c0, wv);   // OpAtomicOr
+            INS(&O, OpMemoryBarrier, c2, csem);
+            INS(&O, OpLoad, t_uint, m0, p0); INS(&O, OpLoad, t_uint, m1, p1);
+            INS(&O, OpMemoryBarrier, c2, csem);
+            INS(&O, OpCompositeConstruct, rt, r, m0, m1, c0, c0);
+            (*nrew)++; i += wc; continue;
+        }
+        if (op == 345 && wc == 6 && w[i + 1] < bound && w32[w[i + 1]]) {   // OpGroupNonUniformShuffle type result scope value index
+            uint32_t rt = w[i + 1], r = w[i + 2], val = w[i + 4], idx = w[i + 5];
+            uint32_t s = NEWID(), sm = NEWID(), ps = NEWID(), u = val, im = NEWID(), pi = NEWID();
+            INS(&O, OpLoad, t_uint, s, sid); INS(&O, OpBitwiseAnd, t_uint, sm, s, c63); INS(&O, OpAccessChain, t_pu, ps, v_shf, sm);
+            if (rt != t_uint) { u = NEWID(); INS(&O, OpBitcast, t_uint, u, val); }
+            INS(&O, OpStore, ps, u);
+            INS(&O, OpMemoryBarrier, c2, csem);
+            INS(&O, OpBitwiseAnd, t_uint, im, idx, c63); INS(&O, OpAccessChain, t_pu, pi, v_shf, im);
+            if (rt == t_uint) INS(&O, OpLoad, t_uint, r, pi);
+            else { uint32_t l = NEWID(); INS(&O, OpLoad, t_uint, l, pi); INS(&O, OpBitcast, rt, r, l); }
+            INS(&O, OpMemoryBarrier, c2, csem);
+            (*nrew)++; i += wc; continue;
+        }
+        sb_raw(&O, w + i, wc); i += wc;
+    }
+#undef NEWID
+    free(w32);
+    if (O.oom) { free(O.w); snprintf(err, errn, "out of memory"); return NULL; }
+    O.w[3] = nx; *out_nw = O.n;
+    return O.w;
+}

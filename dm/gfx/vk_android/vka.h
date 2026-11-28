@@ -462,7 +462,7 @@ void vka_acct_print(const char *label, double nf, int nrows, const int *row, con
 void vka_gp_part_end(VkCommandBuffer cb);
 // The profile's vk_opt bits (dm/games/game.py VK_OPT_BITS, dm/games/README.md): the defaults of opt-in mechanisms, off for every game whose profile does not name them; each
 // has a DM_VK_* switch that wins (vka_dev.c vka_opt)
-enum { VKA_OPT_DISCARD = 1, VKA_OPT_MESH_RC = 2, VKA_OPT_MESH_RT = 4, VKA_OPT_PASS_SPLIT_BUSY = 8, VKA_OPT_GPU_SUMMARY = 16, VKA_OPT_MESH_RTX = 32, VKA_OPT_MESH_PACK = 64, VKA_OPT_MESH_PACK_MESH = 128 };
+enum { VKA_OPT_DISCARD = 1, VKA_OPT_MESH_RC = 2, VKA_OPT_MESH_RT = 4, VKA_OPT_PASS_SPLIT_BUSY = 8, VKA_OPT_GPU_SUMMARY = 16, VKA_OPT_MESH_RTX = 32, VKA_OPT_MESH_PACK = 64, VKA_OPT_MESH_PACK_MESH = 128, VKA_OPT_MESH_SG_LDS = 256 };
 int vka_opt(int bit);
 // PEANUTS end
 void vka_img_barrier(VkCommandBuffer cb, VkImage img, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to);
