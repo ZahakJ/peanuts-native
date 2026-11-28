@@ -37,6 +37,14 @@ mem_stack	0x10000000
 app_pool	0x240000000
 sys_resource	0x3000000
 
+# ---- Preparing step (Android) ----
+# PEANUTS(plus): the whole lists are 33,365 programs: on the AYN Thor (16 GB, Turnip T30) they took 24.5 minutes on 4 threads before the first start and a 965 MB
+# shader parts cache, which the driver reads whole into memory at every start (each object deserialized, its code uploaded): the process sat at 6.2 GB resident
+# before the first scene load, and lmkd ended the game at the next load (7.7 GB). A session sets 4,500-9,300 of them. As Splatoon Raiders: only the programs whose
+# draws missed are learned and prepared, at most 1,000 a start (DM_VK_PSO_PREP_MEM_MB=1 brings the whole lists back)
+pso_prep_mem_mb	1048576
+pso_prep_max	1000
+
 # ---- Shader split (shader_split.py) ----
 shader_groups	/Shader/=shader /Effect/=effect /Lib/=lib /UI/=layout
 shader_note	Ocarina of Time shaders

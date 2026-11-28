@@ -64,6 +64,7 @@ The GPU is already past its budget at 768x432, so the higher choices cost frame 
 
 ## Found on this game
 
+- [A Switch 2 game ended by lmkd at a scene load with swap unused](../../../docs/reference/memory.md#a-switch-2-game-ended-by-lmkd-at-a-scene-load-with-swap-unused-android): PEANUTS(plus) 0.1.9-plus26, open. On the AYN Thor the resident set went 3.2 → 6.0 GB at a level load (alias region 6.3 → 6.8 GB mapped; most of what the game maps is touched only then) and lmkd ended it; the cold-page pager (`DM_MEM_TRIM`, default on) moves untouched guest pages to zram before that.
 - [Shared fonts depend on the phone's fonts (one Roboto for six types)](../../../docs/reference/services.md#shared-fonts-depend-on-the-phones-fonts-one-roboto-for-six-types): issue #223; the APK's Noto Sans is now `standard.ttf`, per-type order in the host. Phone check open.
 - SDK 21 socket initialization and overloads, and socket poll with nothing to wait on.
 - SDK 21's `OutputStream` on a virtual output device, and SDK 21's hardware Opus decoder manager (`InitializeHardwareOpusDecoderManager`, etc. in `hle_codec.c`).
