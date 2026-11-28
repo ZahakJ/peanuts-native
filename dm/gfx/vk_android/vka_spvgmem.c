@@ -1,0 +1,436 @@
+// PEANUTS(plus): raw global memory loads of a vertex shader through one pool lookup per base pointer (DM_VK_GMEM_FAST, vka_shader.c gmem_words).
+// Why: a guest global load whose address the shader read from memory goes through the GlobalToStorage load helper (or a run function of vk_android_spv.py
+// cache_raw_loads), which looks the address up in the pool table (the entry chosen last, a 2 MiB chunk's hint, else a 13-step search) and adds its pool's delta.
+// Turnip inlines every call with its branches and its search loop: Ocarina of Time's sky layers' vertex shaders make 70 such calls, 64 of them at one pointer
+// the shader loaded plus a computed offset, and came out at 14,400-15,500 instructions with 79-81 hardware loops, up to 761 spill loads, 48 registers, 4 waves
+// (plus33, DM_VK_SH_STATS). With no lookup at all the probe's vertex shader ran in a third of the time (docs/reference/shaders.md, Raw global memory loads one
+// block each on Turnip).
+// What: the entry function becomes a dispatcher of two copies of itself. The fast copy looks each base pointer up once, right after the shader loads it (the hint,
+// else the search), and each call at that pointer plus an offset becomes a 64-bit range check against that entry, a select of the translated address or the
+// table's sink (entry 0, words 6-7: 8 KiB the host keeps for accesses out of every pool) and plain loads: no branch, no loop; a call out of its entry's range
+// notes a miss. The original copy runs after it only when it missed, so every value the shader keeps is the helpers' (the outputs are written anew: the library
+// starts each output at (0, 0, 0, 1); Private variables the entry function writes are set back to their initial values first). Calls whose base is not one loaded
+// pointer, or whose vector result is used other than by component, stay calls.
+// Not for: a module with more than one entry point or not a vertex shader, one whose entry function writes memory, uses atomics, barriers, subgroup operations,
+// image writes, kills or calls other functions than the load helpers, or a base whose loads are in a loop header. The table is the binding the library's
+// reflection names DMSH_VK_KIND_GMEM_MAP
+#include "vka_spvgmem.h"
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+
+enum { OpName = 5, OpLine = 8, OpExtInst = 12, OpEntryPoint = 15, OpCapability = 17, OpTypeVoid = 19, OpTypeBool = 20, OpTypeInt = 21, OpTypeVector = 23,
+       OpTypePointer = 32, OpConstantTrue = 41, OpConstantFalse = 42, OpConstant = 43, OpConstantNull = 46, OpFunction = 54, OpFunctionParameter = 55,
+       OpFunctionEnd = 56, OpFunctionCall = 57, OpVariable = 59, OpLoad = 61, OpStore = 62, OpCopyMemory = 63, OpCopyMemorySized = 64, OpAccessChain = 65,
+       OpInBoundsAccessChain = 66, OpDecorate = 71, OpVectorShuffle = 79, OpCompositeConstruct = 80, OpCompositeExtract = 81, OpCompositeInsert = 82,
+       OpCopyObject = 83, OpImageWrite = 99, OpConvertUToPtr = 120, OpBitcast = 124, OpIAdd = 128, OpIMul = 132, OpIEqual = 170, OpINotEqual = 171,
+       OpUGreaterThanEqual = 174, OpULessThan = 176, OpULessThanEqual = 178, OpLogicalOr = 166, OpLogicalAnd = 167, OpLogicalNot = 168, OpSelect = 169,
+       OpShiftRightLogical = 194, OpShiftLeftLogical = 196, OpBitwiseOr = 197, OpBitwiseAnd = 199, OpEmitVertex = 218, OpEndStreamPrimitive = 221,
+       OpControlBarrier = 224, OpMemoryBarrier = 225, OpAtomicLoad = 227, OpAtomicXor = 242, OpPhi = 245, OpLoopMerge = 246, OpSelectionMerge = 247,
+       OpLabel = 248, OpBranch = 249, OpBranchConditional = 250, OpSwitch = 251, OpKill = 252, OpReturn = 253, OpReturnValue = 254, OpGroupAll = 261,
+       OpGroupSMax = 276, OpGroupNonUniformElect = 333, OpGroupNonUniformQuadSwap = 366, OpDecorateId = 332, OpTerminateInvocation = 4416,
+       OpSubgroupBallotKHR = 4421, OpSubgroupReadInvocationKHR = 4432, OpDemoteToHelperInvocation = 5380, OpDecorateString = 5632 };
+enum { SCPrivate = 6, SCFunction = 7, SCOutput = 3, SCPhysicalStorageBuffer = 5349, DecDescriptorSet = 34, DecBinding = 33, CapInt64 = 11 };
+
+typedef struct { uint32_t *w; size_t n, cap; int oom; } ob;
+static void put(ob *o, uint32_t x) {
+    if (o->oom) return;
+    if (o->n == o->cap) { size_t c = o->cap ? 2 * o->cap : 4096; uint32_t *p = realloc(o->w, c * 4); if (!p) { o->oom = 1; return; } o->w = p; o->cap = c; }
+    o->w[o->n++] = x;
+}
+static void emit(ob *o, uint32_t op, const uint32_t *a, size_t n) { put(o, (uint32_t)(n + 1) << 16 | op); for (size_t i = 0; i < n; i++) put(o, a[i]); }
+#define E(o, op, ...) emit(o, op, (const uint32_t[]){__VA_ARGS__}, sizeof((const uint32_t[]){__VA_ARGS__}) / 4)
+static void putn(ob *o, const uint32_t *x, size_t n) { for (size_t i = 0; i < n; i++) put(o, x[i]); }
+
+typedef struct {
+    const uint32_t *w; size_t nw; uint32_t next;
+    uint32_t *def;     // id → word offset of its defining instruction (0: none)
+    ob gl;             // global declarations added (before the first function)
+    size_t fn0;        // word offset of the first OpFunction
+} mod;
+static uint32_t fresh(mod *m) { return m->next++; }
+static uint32_t op_at(const mod *m, uint32_t id) { return id && id < m->w[3] && m->def[id] ? m->w[m->def[id]] & 0xffff : 0; }
+static uint32_t ty_of(const mod *m, uint32_t id) { return id && id < m->w[3] && m->def[id] ? m->w[m->def[id] + 1] : 0; }   // (a typed instruction's result type)
+// A declaration of the module (in the original or the ones added) whose words after the opcode match: the result at position r of those words
+static uint32_t find_decl(const mod *m, uint32_t op, const uint32_t *a, size_t n, size_t r) {
+    for (size_t i = 5; i < m->fn0; i += m->w[i] >> 16) {
+        if ((m->w[i] & 0xffff) != op || (m->w[i] >> 16) != n + 1) continue;
+        int same = 1; for (size_t k = 0; k < n; k++) if (k != r && m->w[i + 1 + k] != a[k]) { same = 0; break; }
+        if (same) return m->w[i + 1 + r];
+    }
+    for (size_t i = 0; i < m->gl.n; i += m->gl.w[i] >> 16) {
+        if ((m->gl.w[i] & 0xffff) != op || (m->gl.w[i] >> 16) != n + 1) continue;
+        int same = 1; for (size_t k = 0; k < n; k++) if (k != r && m->gl.w[i + 1 + k] != a[k]) { same = 0; break; }
+        if (same) return m->gl.w[i + 1 + r];
+    }
+    return 0;
+}
+static uint32_t decl(mod *m, uint32_t op, uint32_t *a, size_t n, size_t r) {   // found or added; a[r] is the result slot
+    uint32_t id = find_decl(m, op, a, n, r);
+    if (id) return id;
+    a[r] = fresh(m); emit(&m->gl, op, a, n); return a[r];
+}
+static uint32_t t_int(mod *m, uint32_t width, uint32_t sign) { uint32_t a[] = {0, width, sign}; return decl(m, OpTypeInt, a, 3, 0); }
+static uint32_t t_bool(mod *m) { uint32_t a[] = {0}; return decl(m, OpTypeBool, a, 1, 0); }
+static uint32_t t_vec(mod *m, uint32_t c, uint32_t n) { uint32_t a[] = {0, c, n}; return decl(m, OpTypeVector, a, 3, 0); }
+static uint32_t t_ptr(mod *m, uint32_t sc, uint32_t p) { uint32_t a[] = {0, sc, p}; return decl(m, OpTypePointer, a, 3, 0); }
+static uint32_t c_u(mod *m, uint32_t ty, uint32_t v) { uint32_t a[] = {ty, 0, v}; return decl(m, OpConstant, a, 3, 1); }
+static uint32_t c_u64(mod *m, uint32_t ty, uint64_t v) { uint32_t a[] = {ty, 0, (uint32_t)v, (uint32_t)(v >> 32)}; return decl(m, OpConstant, a, 4, 1); }
+static uint32_t c_bool(mod *m, uint32_t ty, int v) { uint32_t a[] = {ty, 0}; return decl(m, v ? OpConstantTrue : OpConstantFalse, a, 2, 1); }
+static uint32_t c_null(mod *m, uint32_t ty) { uint32_t a[] = {ty, 0}; return decl(m, OpConstantNull, a, 2, 1); }
+
+static int no_result(uint32_t op) {   // instructions without a result id (the others: [type, result] at words 1-2, or a result at word 1 below)
+    return op == 0 || (op >= 2 && op <= 6) || op == 8 || op == 10 || (op >= 14 && op <= 17) || op == 39 || op == OpFunctionEnd || op == OpStore ||
+           op == OpCopyMemory || op == OpCopyMemorySized || (op >= OpDecorate && op <= 75 && op != 73) || op == OpImageWrite || (op >= 218 && op <= 225) ||
+           op == 228 || (op >= 246 && op <= 257) || op == 317 || (op >= 330 && op <= 332) || op == 4416 || op == 5380 || op == 5364 || op == 5365 || op == 5632 || op == 5633;
+}
+static int result_only(uint32_t op) { return op == 7 || op == 11 || (op >= OpTypeVoid && op <= 38) || op == 73 || op == OpLabel || op == 322 || op == 327; }
+// Whether word j (1-based after the opcode word) of instruction x (len words) of a function body is an id (else a literal)
+static int is_id(const uint32_t *x, uint32_t len, uint32_t j) {
+    uint32_t op = x[0] & 0xffff;
+    switch (op) {
+    case OpExtInst: return j != 4;
+    case OpCompositeExtract: return j <= 3;
+    case OpCompositeInsert: case OpVectorShuffle: return j <= 4;
+    case OpLoad: return j <= 3;
+    case OpStore: case OpCopyMemory: return j <= 2;
+    case OpCopyMemorySized: return j <= 3;
+    case OpVariable: return j != 3;
+    case OpSelectionMerge: return j == 1;
+    case OpLoopMerge: return j <= 2;
+    case OpBranchConditional: return j <= 3;
+    case OpSwitch: return j <= 2 || (j % 2 == 0);
+    case OpLine: return j == 1;
+    case OpDecorate: return j == 1;
+    default: break;
+    }
+    if ((op >= 87 && op <= 98) || (op >= 305 && op <= 316)) {   // image instructions: the operands mask after the coordinate (and the Dref or component)
+        uint32_t mask = (op == 89 || op == 90 || op == 93 || op == 94 || op == 96 || op == 97 || op == 307 || op == 308 || op == 311 || op == 312 || op == 314 || op == 315) ? 6 : 5;
+        return j != mask;
+    }
+    if (op == OpImageWrite) return j != 4;
+    (void)len;
+    return 1;
+}
+
+typedef struct { uint32_t plo, phi; size_t at; uint32_t blk; uint32_t start, end, delta, valid; } grp;   // at: word offset of the instruction it is looked up before
+typedef struct { size_t at; uint32_t r, ty, lo, hi, n; int g; } site;   // g: group, -1 a call kept
+
+uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t binding, size_t *out_nw, vka_gmem_stats *st, char *err, size_t errn) {
+    vka_gmem_stats sink_st; if (!st) st = &sink_st;
+    memset(st, 0, sizeof *st); if (err && errn) err[0] = 0;
+#define FAIL(...) do { if (err) snprintf(err, errn, __VA_ARGS__); goto done; } while (0)
+#define QUIET() goto done
+    mod M = {w, nw, 0, NULL, {0}, 0}; mod *m = &M;
+    uint32_t *res = NULL, *mapS = NULL, *mapF = NULL, *blk = NULL, *tailof = NULL; size_t ntail = 0; grp *gs = NULL; site *ss = NULL; int ng = 0, ns = 0;   // tailof: pairs (a split block's label, its last block)
+    ob out = {0}, fast = {0}, slow = {0};
+    uint8_t *helper = NULL;
+    if (nw < 5 || w[0] != 0x07230203 || !w[3] || w[3] > 0x400000) { if (err) snprintf(err, errn, "not a SPIR-V module"); return NULL; }
+    uint32_t bound = w[3]; m->next = bound;
+    m->def = calloc(bound, sizeof *m->def); helper = calloc(bound, 1); blk = calloc(bound, sizeof *blk);
+    if (!m->def || !helper || !blk) FAIL("out of memory");
+    // declarations: definitions, the entry point, the table, the capabilities
+    uint32_t entry = 0, nentry = 0, table = 0, int64 = 0; size_t ep_at = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || len > nw - i) FAIL("bad instruction at word %zu", i);
+        if (op == OpFunction && !m->fn0) m->fn0 = i;
+        uint32_t r = result_only(op) ? (len >= 2 ? w[i + 1] : 0) : !no_result(op) && len >= 3 ? w[i + 2] : 0;
+        if (r && r < bound && !m->def[r]) m->def[r] = (uint32_t)i;
+        if (op == OpEntryPoint) { nentry++; entry = len >= 3 ? w[i + 2] : 0; ep_at = i; if (w[i + 1] != 0) { QUIET(); } }
+        if (op == OpCapability && len >= 2 && w[i + 1] == CapInt64) int64 = 1;
+        i += len;
+    }
+    if (nentry != 1 || !entry || !m->fn0) QUIET();
+    if (!int64) FAIL("no Int64 capability");
+    for (size_t i = 5; i < m->fn0; i += w[i] >> 16)
+        if ((w[i] & 0xffff) == OpDecorate && (w[i] >> 16) == 4 && w[i + 2] == DecDescriptorSet && w[i + 3] == set)
+            for (size_t k = 5; k < m->fn0; k += w[k] >> 16)
+                if ((w[k] & 0xffff) == OpDecorate && (w[k] >> 16) == 4 && w[k + 1] == w[i + 1] && w[k + 2] == DecBinding && w[k + 3] == binding) table = w[i + 1];
+    if (!table) QUIET();
+    // functions: the entry (its range), the load helpers
+    size_t ma = 0, me = 0;
+    for (size_t f = m->fn0; f < nw;) {
+        if ((w[f] & 0xffff) != OpFunction) { f += w[f] >> 16; continue; }
+        size_t e = f; while (e < nw && (w[e] & 0xffff) != OpFunctionEnd) e += w[e] >> 16;
+        if (e >= nw) FAIL("a function without its end");
+        uint32_t fid = w[f + 2], rty = w[f + 1];
+        if (fid == entry) { ma = f; me = e; }
+        else {
+            int np = 0, ok = 1, raw = 0, tab = 0; uint32_t pt[2] = {0, 0};
+            for (size_t i = f + (w[f] >> 16); i < e; i += w[i] >> 16) {
+                uint32_t op = w[i] & 0xffff;
+                if (op == OpFunctionParameter) { if (np < 2) pt[np] = w[i + 1]; np++; }
+                else if (op == OpConvertUToPtr) raw = 1;
+                else if ((op == OpAccessChain || op == OpInBoundsAccessChain) && w[i + 3] == table) tab = 1;
+                else if (op == OpFunctionCall || (op >= OpAtomicLoad && op <= OpAtomicXor) || op == OpImageWrite || op == OpControlBarrier || op == OpMemoryBarrier) ok = 0;
+                else if (op == OpStore) { uint32_t pty = ty_of(m, w[i + 1]); if (op_at(m, pty) != OpTypePointer || (w[m->def[pty] + 2] != SCFunction && w[m->def[pty] + 2] != SCPrivate)) ok = 0; }
+            }
+            int r32 = op_at(m, rty) == OpTypeInt && w[m->def[rty] + 2] == 32;
+            int rv = op_at(m, rty) == OpTypeVector && op_at(m, w[m->def[rty] + 2]) == OpTypeInt && w[m->def[w[m->def[rty] + 2]] + 2] == 32 && w[m->def[rty] + 3] <= 4;
+            int p32 = np == 2 && op_at(m, pt[0]) == OpTypeInt && op_at(m, pt[1]) == OpTypeInt && w[m->def[pt[0]] + 2] == 32 && w[m->def[pt[1]] + 2] == 32;
+            if (ok && raw && tab && p32 && (r32 || rv) && fid < bound) helper[fid] = 1;
+        }
+        f = e + (w[e] >> 16);
+    }
+    if (!ma) FAIL("no entry function");
+    // the entry function: blocks, what it may not do, its helper calls
+    uint32_t cur = 0; size_t first_nonvar = 0; uint32_t first_label = 0;
+    ss = calloc(nw / 6 + 1, sizeof *ss);
+    if (!ss) FAIL("out of memory");
+    for (size_t i = ma + (w[ma] >> 16); i < me; i += w[i] >> 16) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (op == OpLabel) { cur = w[i + 1]; if (!first_label) first_label = cur; continue; }
+        if (!first_nonvar && op != OpVariable && op != OpLine) first_nonvar = i;
+        if ((op >= OpAtomicLoad && op <= OpAtomicXor) || op == OpImageWrite || op == OpControlBarrier || op == OpMemoryBarrier || op == OpKill || op == OpTerminateInvocation ||
+            op == OpDemoteToHelperInvocation || (op >= OpEmitVertex && op <= OpEndStreamPrimitive) || (op >= OpGroupAll && op <= OpGroupSMax) ||
+            (op >= OpGroupNonUniformElect && op <= OpGroupNonUniformQuadSwap) || (op >= OpSubgroupBallotKHR && op <= OpSubgroupReadInvocationKHR) || op == OpReturnValue ||
+            (op >= 207 && op <= 215) || op == OpCopyMemory || op == OpCopyMemorySized) QUIET();
+        if (op == OpStore) { uint32_t pty = ty_of(m, w[i + 1]); uint32_t sc = op_at(m, pty) == OpTypePointer ? w[m->def[pty] + 2] : 0; if (sc != SCFunction && sc != SCPrivate && sc != SCOutput) QUIET(); }
+        if (op == OpFunctionCall) {
+            if (len < 6 || w[i + 3] >= bound || !helper[w[i + 3]] || len != 6) QUIET();
+            ss[ns].at = i; ss[ns].ty = w[i + 1]; ss[ns].r = w[i + 2]; ss[ns].lo = w[i + 4]; ss[ns].hi = w[i + 5]; ss[ns].g = -1; ss[ns].n = 1; ns++;
+        }
+    }
+    // the block of each instruction of the entry function (by word offset): tailof[k] for the k-th word is too much; keep the block label of each defining offset
+    st->calls = (uint32_t)ns;
+    if (ns < 4) QUIET();
+    // the label of the block each result id of the entry function is defined in
+    { uint32_t c = 0; for (size_t i = ma + (w[ma] >> 16); i < me; i += w[i] >> 16) { uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+          if (op == OpLabel) { c = w[i + 1]; continue; }
+          if (!no_result(op) && !result_only(op) && len >= 3 && w[i + 2] < bound && m->def[w[i + 2]] == i) blk[w[i + 2]] = c; } }
+    // each call's base pointer: the one loaded value (a load of a uniform, storage or push-constant pointer) the address words are sums of, through casts
+    gs = calloc((size_t)ns + 1, sizeof *gs);
+    if (!gs) FAIL("out of memory");
+    for (int s = 0; s < ns; s++) {
+        uint32_t leaf[2] = {0, 0}; int bad = 0;
+        for (int h = 0; h < 2 && !bad; h++) {
+            uint32_t stack[32], sp = 0, nleaf = 0; stack[sp++] = h ? ss[s].hi : ss[s].lo;
+            while (sp && !bad) {
+                uint32_t v = stack[--sp], op = op_at(m, v);
+                if (op == OpBitcast || op == OpCopyObject) { if (sp < 32) stack[sp++] = w[m->def[v] + 3]; continue; }
+                if (op == OpIAdd) { if (sp < 31) { stack[sp++] = w[m->def[v] + 3]; stack[sp++] = w[m->def[v] + 4]; } else bad = 1; continue; }
+                if (op == OpLoad) {
+                    uint32_t pty = ty_of(m, w[m->def[v] + 3]); uint32_t sc = op_at(m, pty) == OpTypePointer ? w[m->def[pty] + 2] : 99;
+                    if (sc == 2 || sc == 12 || sc == 9 || sc == 0) { if (nleaf++ == 0) leaf[h] = v; else bad = 1; }
+                }
+            }
+            if (nleaf != 1) bad = 1;
+        }
+        if (bad || m->def[leaf[0]] < ma || m->def[leaf[0]] > me || m->def[leaf[1]] < ma || m->def[leaf[1]] > me || blk[leaf[0]] != blk[leaf[1]]) continue;
+        // a vector result used only by component: how many words it reads
+        uint32_t rty = ss[s].ty, n = 1;
+        if (op_at(m, rty) == OpTypeVector) {
+            int ok = 1; n = 0;
+            for (size_t i = ma; i < me && ok; i += w[i] >> 16) {
+                uint32_t len = w[i] >> 16;
+                if (i == ss[s].at) continue;   // (its own definition)
+                for (uint32_t j = 1; j < len; j++) if (w[i + j] == ss[s].r && is_id(&w[i], len, j)) {
+                    if ((w[i] & 0xffff) == OpCompositeExtract && len == 5 && j == 3) { if (w[i + 4] + 1 > n) n = w[i + 4] + 1; }
+                    else ok = 0;
+                }
+            }
+            if (!ok || n > w[m->def[rty] + 3]) continue;
+            if (!n) n = 1;
+        }
+        ss[s].n = n;
+        int g = 0; while (g < ng && !(gs[g].plo == leaf[0] && gs[g].phi == leaf[1])) g++;
+        if (g == ng) {
+            uint32_t b = blk[leaf[0]];
+            size_t at = m->def[leaf[0]] > m->def[leaf[1]] ? m->def[leaf[0]] : m->def[leaf[1]];
+            at += w[at] >> 16;
+            while (at < me && ((w[at] & 0xffff) == OpPhi || (w[at] & 0xffff) == OpVariable || (w[at] & 0xffff) == OpLine)) at += w[at] >> 16;
+            if (at < first_nonvar) at = first_nonvar;
+            // the block may not be a loop header
+            int hdr = 0; for (size_t i = at; i < me && (w[i] & 0xffff) != OpLabel; i += w[i] >> 16) if ((w[i] & 0xffff) == OpLoopMerge) hdr = 1;
+            if (hdr || at >= me) continue;
+            gs[ng] = (grp){leaf[0], leaf[1], at, b, 0, 0, 0, 0}; ng++;
+        }
+        ss[s].g = g; st->sites++;
+    }
+    st->groups = (uint32_t)ng;
+    if (st->sites < 4) { st->sites = 0; st->groups = 0; QUIET(); }
+    // types and constants
+    uint32_t tu = t_int(m, 32, 0), tl = t_int(m, 64, 0), tb = t_bool(m), v2 = t_vec(m, tu, 2);
+    uint32_t tvoid = 0; { uint32_t a[] = {0}; tvoid = decl(m, OpTypeVoid, a, 1, 0); }
+    uint32_t pfu = t_ptr(m, SCFunction, tu), ppsb = t_ptr(m, SCPhysicalStorageBuffer, tu), pbool = t_ptr(m, SCPrivate, tb);
+    uint32_t ctrue = c_bool(m, tb, 1), cfalse = c_bool(m, tb, 0);
+    uint32_t U0 = c_u(m, tu, 0), U1 = c_u(m, tu, 1), U6 = c_u(m, tu, 6), U7 = c_u(m, tu, 7), U8 = c_u(m, tu, 8), U11 = c_u(m, tu, 11), U13 = c_u(m, tu, 13),
+             U21 = c_u(m, tu, 21), U256 = c_u(m, tu, 256), U4096 = c_u(m, tu, 4096), U8191 = c_u(m, tu, 8191);
+    // the table's word pointer type and member index, as the helpers' own access chains have them
+    uint32_t puni = 0, cmem = 0;
+    for (size_t i = m->fn0; i < nw && !puni; i += w[i] >> 16)
+        if (((w[i] & 0xffff) == OpAccessChain || (w[i] & 0xffff) == OpInBoundsAccessChain) && (w[i] >> 16) == 6 && w[i + 3] == table) { puni = w[i + 1]; cmem = w[i + 4]; }
+    if (!puni) FAIL("no access chain into the table");
+    uint32_t miss = fresh(m); E(&m->gl, OpVariable, pbool, miss, SCPrivate, cfalse);
+    // the entry function's ids, renamed for each copy
+    mapS = calloc(bound, sizeof *mapS); mapF = calloc(bound, sizeof *mapF); tailof = calloc(2 * ((size_t)ns + 1), sizeof *tailof);
+    if (!mapS || !mapF || !tailof) FAIL("out of memory");
+    for (size_t i = ma; i <= me; i += w[i] >> 16) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16, r = 0;
+        if (op == OpLabel) r = w[i + 1];
+        else if (!no_result(op) && !result_only(op) && len >= 3 && w[i + 2] < bound && m->def[w[i + 2]] == i) r = w[i + 2];
+        if (r && r < bound) { mapS[r] = fresh(m); mapF[r] = fresh(m); }
+        if (i == me) break;
+    }
+    uint32_t fslow = mapS[entry], ffast = mapF[entry];
+    // Private variables the entry function stores to (set back to their first values before the original copy runs)
+    uint32_t *pv = calloc(64, sizeof *pv); int npv = 0;
+    if (!pv) FAIL("out of memory");
+    for (size_t i = ma; i < me; i += w[i] >> 16) {
+        if ((w[i] & 0xffff) != OpStore) continue;
+        uint32_t p = w[i + 1];
+        while (op_at(m, p) == OpAccessChain || op_at(m, p) == OpInBoundsAccessChain || op_at(m, p) == OpCopyObject) p = w[m->def[p] + 3];
+        if (op_at(m, p) == OpVariable && w[m->def[p] + 3] == SCPrivate) {
+            int seen = 0; for (int k = 0; k < npv; k++) if (pv[k] == p) seen = 1;
+            if (!seen) { if (npv == 64) { free(pv); FAIL("too many Private variables"); } pv[npv++] = p; }
+        }
+    }
+    uint32_t pvinit[64];
+    for (int k = 0; k < npv; k++) { size_t d = m->def[pv[k]]; uint32_t pty = w[d + 1]; pvinit[k] = (w[d] >> 16) >= 5 ? w[d + 4] : c_null(m, w[m->def[pty] + 3]); }
+    // the two copies
+    for (int copy = 0; copy < 2; copy++) {
+        ob *o = copy ? &fast : &slow; const uint32_t *mp = copy ? mapF : mapS;
+        uint32_t cl = 0;   // the copy's current block label
+        uint32_t vidx = 0, vlo = 0, vstep = 0, sink = 0;
+        int si = 0;
+        for (size_t i = ma; i <= me; i += w[i] >> 16) {
+            uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+            if (copy && i == first_nonvar) {   // the fast copy's own variables (in the first block, after the others) and the sink
+                vidx = fresh(m); vlo = fresh(m); vstep = fresh(m);
+                E(o, OpVariable, pfu, vidx, SCFunction); E(o, OpVariable, pfu, vlo, SCFunction); E(o, OpVariable, pfu, vstep, SCFunction);
+                uint32_t a6 = fresh(m), a7 = fresh(m), s6 = fresh(m), s7 = fresh(m), sv = fresh(m); sink = fresh(m);
+                E(o, OpAccessChain, puni, a6, table, cmem, U6); E(o, OpLoad, tu, s6, a6); E(o, OpAccessChain, puni, a7, table, cmem, U7); E(o, OpLoad, tu, s7, a7);
+                E(o, OpCompositeConstruct, v2, sv, s6, s7); E(o, OpBitcast, tl, sink, sv);
+            }
+            if (copy) for (int g = 0; g < ng; g++) if (gs[g].at == i) {   // look the base pointer up: the hint, else the search (the block split around them)
+                grp *G = &gs[g];
+                uint32_t lo = mp[G->plo], hi = mp[G->phi], lou = lo, hiu = hi;
+                if (ty_of(m, G->plo) != tu) { lou = fresh(m); E(o, OpBitcast, tu, lou, lo); }
+                if (ty_of(m, G->phi) != tu) { hiu = fresh(m); E(o, OpBitcast, tu, hiu, hi); }
+                uint32_t pv2 = fresh(m), a = fresh(m); E(o, OpCompositeConstruct, v2, pv2, lou, hiu); E(o, OpBitcast, tl, a, pv2);
+                uint32_t t1 = fresh(m), t2 = fresh(m), chunk = fresh(m), hs = fresh(m), hm = fresh(m), h6 = fresh(m), hp = fresh(m), hw = fresh(m), eh = fresh(m),
+                         nz = fresh(m), hc = fresh(m), eq = fresh(m), sm = fresh(m), k1 = fresh(m), hok = fresh(m);
+                E(o, OpShiftLeftLogical, tu, t1, hiu, U11); E(o, OpShiftRightLogical, tu, t2, lou, U21); E(o, OpBitwiseOr, tu, chunk, t1, t2);
+                E(o, OpBitwiseAnd, tu, hs, chunk, U8191); E(o, OpIMul, tu, hm, hs, U8); E(o, OpIAdd, tu, h6, hm, U6); E(o, OpAccessChain, puni, hp, table, cmem, h6); E(o, OpLoad, tu, hw, hp);
+                E(o, OpBitwiseAnd, tu, eh, hw, U8191); E(o, OpINotEqual, tb, nz, eh, U0); E(o, OpShiftRightLogical, tu, hc, hw, U13); E(o, OpIEqual, tb, eq, hc, chunk);
+                E(o, OpULessThan, tb, sm, hiu, U256); E(o, OpLogicalAnd, tb, k1, nz, eq); E(o, OpLogicalAnd, tb, hok, k1, sm);
+                E(o, OpStore, vidx, eh);
+                uint32_t Ls = fresh(m), LH = fresh(m), LB = fresh(m), LC = fresh(m), LM = fresh(m), Mg = fresh(m);
+                E(o, OpSelectionMerge, Mg, 0); E(o, OpBranchConditional, hok, Mg, Ls);
+                E(o, OpLabel, Ls); E(o, OpStore, vlo, U0); E(o, OpStore, vstep, U4096); E(o, OpBranch, LH);
+                E(o, OpLabel, LH); E(o, OpLoopMerge, LM, LC, 0); E(o, OpBranch, LB);
+                uint32_t l = fresh(m), s = fresh(m), mid = fresh(m), mi = fresh(m), c0p = fresh(m), s0 = fresh(m), mi1 = fresh(m), c1p = fresh(m), s1 = fresh(m), sv2 = fresh(m),
+                         sval = fresh(m), c = fresh(m), nl = fresh(m), nsx = fresh(m);
+                E(o, OpLabel, LB); E(o, OpLoad, tu, l, vlo); E(o, OpLoad, tu, s, vstep); E(o, OpIAdd, tu, mid, l, s); E(o, OpIMul, tu, mi, mid, U8);
+                E(o, OpAccessChain, puni, c0p, table, cmem, mi); E(o, OpLoad, tu, s0, c0p); E(o, OpIAdd, tu, mi1, mi, U1); E(o, OpAccessChain, puni, c1p, table, cmem, mi1); E(o, OpLoad, tu, s1, c1p);
+                E(o, OpCompositeConstruct, v2, sv2, s0, s1); E(o, OpBitcast, tl, sval, sv2); E(o, OpULessThanEqual, tb, c, sval, a); E(o, OpSelect, tu, nl, c, mid, l);
+                E(o, OpStore, vlo, nl); E(o, OpShiftRightLogical, tu, nsx, s, U1); E(o, OpStore, vstep, nsx); E(o, OpBranch, LC);
+                uint32_t s2 = fresh(m), c2 = fresh(m);
+                E(o, OpLabel, LC); E(o, OpLoad, tu, s2, vstep); E(o, OpINotEqual, tb, c2, s2, U0); E(o, OpBranchConditional, c2, LH, LM);
+                uint32_t rl = fresh(m);
+                E(o, OpLabel, LM); E(o, OpLoad, tu, rl, vlo); E(o, OpStore, vidx, rl); E(o, OpBranch, Mg);
+                E(o, OpLabel, Mg);
+                uint32_t e = fresh(m), ei = fresh(m), wv[6];
+                E(o, OpLoad, tu, e, vidx); E(o, OpIMul, tu, ei, e, U8);
+                for (int k = 0; k < 6; k++) {
+                    uint32_t ix = k ? fresh(m) : ei, pp = fresh(m); wv[k] = fresh(m);
+                    if (k) E(o, OpIAdd, tu, ix, ei, c_u(m, tu, (uint32_t)k));
+                    E(o, OpAccessChain, puni, pp, table, cmem, ix); E(o, OpLoad, tu, wv[k], pp);
+                }
+                uint32_t v[3];
+                for (int k = 0; k < 3; k++) { uint32_t vv = fresh(m); v[k] = fresh(m); E(o, OpCompositeConstruct, v2, vv, wv[2 * k], wv[2 * k + 1]); E(o, OpBitcast, tl, v[k], vv); }
+                uint32_t g1 = fresh(m), g2 = fresh(m), ok = fresh(m);
+                E(o, OpULessThanEqual, tb, g1, v[0], a); E(o, OpULessThan, tb, g2, a, v[1]); E(o, OpLogicalAnd, tb, ok, g1, g2);
+                G->start = v[0]; G->end = v[1]; G->delta = v[2]; G->valid = ok;
+                tailof[2 * ntail] = cl; tailof[2 * ntail + 1] = Mg; ntail++; cl = Mg;
+            }
+            if (op == OpFunction) { uint32_t x[5]; memcpy(x, &w[i], sizeof x); x[2] = copy ? ffast : fslow; putn(o, x, 5); continue; }
+            if (op == OpLabel) { cl = mp[w[i + 1]]; E(o, OpLabel, cl); continue; }
+            // a call of a grouped site: the range check, the select and the loads
+            while (si < ns && ss[si].at < i) si++;
+            if (copy && si < ns && ss[si].at == i && ss[si].g >= 0) {
+                site *S = &ss[si]; grp *G = &gs[S->g];
+                uint32_t lo = mp[S->lo] ? mp[S->lo] : S->lo, hi = mp[S->hi] ? mp[S->hi] : S->hi, lou = lo, hiu = hi;
+                if (ty_of(m, S->lo) != tu) { lou = fresh(m); E(o, OpBitcast, tu, lou, lo); }
+                if (ty_of(m, S->hi) != tu) { hiu = fresh(m); E(o, OpBitcast, tu, hiu, hi); }
+                uint32_t av = fresh(m), a = fresh(m), ge = fresh(m), ae = fresh(m), le = fresh(m), k1 = fresh(m), inr = fresh(m), pa = fresh(m), p = fresh(m);
+                E(o, OpCompositeConstruct, v2, av, lou, hiu); E(o, OpBitcast, tl, a, av);
+                E(o, OpUGreaterThanEqual, tb, ge, a, G->start); E(o, OpIAdd, tl, ae, a, c_u64(m, tl, 4ull * S->n)); E(o, OpULessThanEqual, tb, le, ae, G->end);
+                E(o, OpLogicalAnd, tb, k1, ge, le); E(o, OpLogicalAnd, tb, inr, G->valid, k1);
+                E(o, OpIAdd, tl, pa, a, G->delta); E(o, OpSelect, tl, p, inr, pa, sink);
+                uint32_t wd[4];
+                for (uint32_t k = 0; k < S->n; k++) {
+                    uint32_t pk = k ? fresh(m) : p, ptr = fresh(m); wd[k] = fresh(m);
+                    if (k) E(o, OpIAdd, tl, pk, p, c_u64(m, tl, 4ull * k));
+                    E(o, OpConvertUToPtr, ppsb, ptr, pk); E(o, OpLoad, tu, wd[k], ptr, 2, 4);
+                }
+                uint32_t rty = S->ty, r = mp[S->r];
+                if (op_at(m, rty) == OpTypeInt) {
+                    if (rty == tu) E(o, OpCopyObject, rty, r, wd[0]); else E(o, OpBitcast, rty, r, wd[0]);
+                } else {
+                    uint32_t ct = w[m->def[rty] + 2], nc = w[m->def[rty] + 3], comp[4];
+                    for (uint32_t k = 0; k < nc; k++) {
+                        if (k >= S->n) comp[k] = c_null(m, ct);
+                        else if (ct == tu) comp[k] = wd[k];
+                        else { comp[k] = fresh(m); E(o, OpBitcast, ct, comp[k], wd[k]); }
+                    }
+                    uint32_t x[6] = {rty, r, comp[0], comp[1], comp[2], comp[3]}; emit(o, OpCompositeConstruct, x, 2 + nc);
+                }
+                uint32_t m0 = fresh(m), nn = fresh(m), m1 = fresh(m);
+                E(o, OpLoad, tb, m0, miss); E(o, OpLogicalNot, tb, nn, inr); E(o, OpLogicalOr, tb, m1, m0, nn); E(o, OpStore, miss, m1);
+                continue;
+            }
+            // any other instruction: renamed (its ids defined in the entry function, not its literals)
+            put(o, w[i]);
+            for (uint32_t j = 1; j < len; j++) { uint32_t x = w[i + j]; put(o, x < bound && mp[x] && is_id(&w[i], len, j) ? mp[x] : x); }
+            if (i == me) break;
+        }
+        if (copy) {   // a phi whose parent block was split names the split's last block
+            for (size_t i = 0; i < o->n; i += o->w[i] >> 16)
+                if ((o->w[i] & 0xffff) == OpPhi) for (uint32_t j = 4; j < (o->w[i] >> 16); j += 2)
+                    for (size_t t = 0; t < ntail; t++) if (tailof[2 * t] == o->w[i + j]) o->w[i + j] = tailof[2 * t + 1];   // (in order: a block split twice ends in the second's)
+        }
+    }
+    if (fast.oom || slow.oom || m->gl.oom) FAIL("out of memory");
+    // the module: up to the first function (the entry point's interface with the miss flag from SPIR-V 1.4; decorations and names of the entry function's ids
+    // for its copies), the declarations added, the other functions, the dispatcher, the two copies
+    int v14 = w[1] >= 0x00010400;
+    putn(&out, w, 5);
+    for (size_t i = 5; i < m->fn0;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (i == ep_at && v14) { put(&out, (len + 1) << 16 | op); putn(&out, &w[i + 1], len - 1); put(&out, miss); i += len; continue; }
+        if ((op == OpDecorate || op == OpName || op == OpDecorateId || op == OpDecorateString) && len >= 2 && w[i + 1] < bound && mapS[w[i + 1]] && w[i + 1] != entry) {
+            put(&out, w[i]); put(&out, mapS[w[i + 1]]); putn(&out, &w[i + 2], len - 2);
+            if (op != OpName) { put(&out, w[i]); put(&out, mapF[w[i + 1]]); putn(&out, &w[i + 2], len - 2); }
+            i += len; continue;
+        }
+        putn(&out, &w[i], len); i += len;
+    }
+    putn(&out, m->gl.w, m->gl.n);
+    for (size_t i = m->fn0; i < nw;) {
+        if (i == ma) { i = me + (w[me] >> 16); continue; }
+        putn(&out, &w[i], w[i] >> 16); i += w[i] >> 16;
+    }
+    {
+        uint32_t L0 = fresh(m), x = fresh(m), mv = fresh(m), Ls = fresh(m), y = fresh(m), Le = fresh(m);
+        putn(&out, &w[ma], 5);
+        E(&out, OpLabel, L0); E(&out, OpStore, miss, cfalse); E(&out, OpFunctionCall, tvoid, x, ffast); E(&out, OpLoad, tb, mv, miss);
+        E(&out, OpSelectionMerge, Le, 0); E(&out, OpBranchConditional, mv, Ls, Le);
+        E(&out, OpLabel, Ls);
+        for (int k = 0; k < npv; k++) E(&out, OpStore, pv[k], pvinit[k]);
+        E(&out, OpFunctionCall, tvoid, y, fslow); E(&out, OpBranch, Le);
+        E(&out, OpLabel, Le); E(&out, OpReturn); E(&out, OpFunctionEnd);
+    }
+    putn(&out, slow.w, slow.n); putn(&out, fast.w, fast.n);
+    (void)ctrue;
+    free(pv);
+    if (out.oom) FAIL("out of memory");
+    out.w[3] = m->next;
+    res = out.w; out.w = NULL; *out_nw = out.n;
+done:
+    free(m->def); free(helper); free(blk); free(gs); free(ss); free(mapS); free(mapF); free(tailof); free(m->gl.w); free(out.w); free(fast.w); free(slow.w);
+    return res;
+#undef FAIL
+#undef QUIET
+}

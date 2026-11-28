@@ -574,6 +574,8 @@ DM_VK_FSR3_SHARP	developer	Graphics			text			both
 DM_VK_FSR3_WAVE	developer	Diagnostics			text		1 (quad shuffles) with Turnip, 0 with other drivers	both						
 DM_VK_FSR_SHARP	developer	Graphics			text			both						
 DM_VK_GATE_EVENT	developer	Graphics			text			both						
+DM_VK_GMEM_FAST	developer	Graphics			text			both			vk_tune			
+DM_VK_GMEM_FAST_KEYS	developer	Graphics			text			both			vk_tune			
 DM_VK_GMEM_REACH	developer	Diagnostics			text			both						
 DM_VK_GPL	developer	Graphics			text			both						
 DM_VK_GPL_GIVEUP	developer	Graphics			text			both						
@@ -679,7 +681,7 @@ DM_VK_NO_OCCLUSION	developer	Graphics			text			both
 DM_VK_OCCLUSION	developer	Graphics			text			both						
 DM_VK_ONE_LANE	developer	Graphics			text		The game profile's one-lane shaders with Qualcomm's driver, none with others	both						
 DM_VK_ONE_LANE_BASE	developer	Graphics			text			both						
-DM_VK_OQ_REUSE	developer	Graphics			text			both						
+DM_VK_OQ_REUSE	developer	Graphics			text			both			vk_tune			
 DM_VK_OQ_SPLIT_PASS	developer	Diagnostics			text		1 with Qualcomm's driver when the game profile asks for it, 0 otherwise	both						
 DM_VK_OVERLAY	developer	Graphics			text			both						
 DM_VK_PACE_LOG	developer	Diagnostics			text			both						

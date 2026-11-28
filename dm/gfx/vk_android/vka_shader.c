@@ -13,6 +13,7 @@
 #include "game_profile.h"
 #include "vka_spvpatch.h"
 #include "vka_spvrelax.h"   // PEANUTS(plus): DM_VK_SH_RELAX
+#include "vka_spvgmem.h"   // PEANUTS(plus): DM_VK_GMEM_FAST
 #include <pthread.h>
 #include <zlib.h>
 #include "plat/plat.h"
@@ -494,13 +495,18 @@ static const tp_ent *tabpool_of(const vka_shlib *L, const dmsh_vk_entry *e) {
 // FClamp (vka_spv_fminmax): the same results where the driver's own min / max return the other operand of a NaN, as the Adreno's are expected to; for measuring
 // what the N forms cost (DM_VK_SH_STATS) and for an A/B run. A NaN may then come out where Maxwell gives the other operand: look for black or white pixels
 enum { RX_KEYS = 128 };
-static struct { int mode, all, n, fmm; uint64_t key[RX_KEYS]; uint8_t m[RX_KEYS]; char tag[24]; } g_rx;
+static struct { int mode, all, n, fmm, gm, ngk; uint64_t key[RX_KEYS], gkey[RX_KEYS]; uint8_t m[RX_KEYS]; char tag[24]; } g_rx;
 static pthread_once_t g_rx_once = PTHREAD_ONCE_INIT;
 static _Atomic uint64_t g_rx_mods, g_rx_arith, g_rx_floats;
 static void rx_init(void) {
     char b[32]; g_rx.mode = vka_env_str("DM_VK_SH_RELAX", b, sizeof b) ? atoi(b) : 0;
     if (g_rx.mode < 0 || g_rx.mode > 2) { VRED("DM_VK_SH_RELAX=%d: 0, 1 or 2; off", g_rx.mode); g_rx.mode = 0; }
     g_rx.fmm = vka_env_str("DM_VK_SH_FMINMAX", b, sizeof b) && atoi(b) == 1;
+    g_rx.gm = vka_env_str("DM_VK_GMEM_FAST", b, sizeof b) && atoi(b) == 1;
+    { char *g = calloc(1, 4096);
+      if (g && vka_env_str("DM_VK_GMEM_FAST_KEYS", g, 4096))
+          for (char *t = strtok(g, ", "); t; t = strtok(NULL, ", ")) { if (!strcmp(t, "all")) { g_rx.ngk = 0; break; } if (strlen(t) == 16 && g_rx.ngk < RX_KEYS) g_rx.gkey[g_rx.ngk++] = strtoull(t, NULL, 16); else VRED("DM_VK_GMEM_FAST_KEYS: %s is not a shader key", t); }
+      free(g); }
     char *k = calloc(1, 4096); g_rx.all = 1;
     if (k && vka_env_str("DM_VK_SH_RELAX_KEYS", k, 4096)) {
         g_rx.all = 0;
@@ -511,13 +517,14 @@ static void rx_init(void) {
             if (g_rx.n < RX_KEYS) { g_rx.key[g_rx.n] = strtoull(t, NULL, 16); g_rx.m[g_rx.n++] = (uint8_t)m; }
         }
     }
-    if (g_rx.mode || g_rx.fmm) {
+    if (g_rx.mode || g_rx.fmm || g_rx.gm) {
         uLong crc = crc32(0L, Z_NULL, 0); crc = crc32(crc, (const Bytef *)&g_rx.mode, sizeof g_rx.mode); crc = crc32(crc, (const Bytef *)&g_rx.all, sizeof g_rx.all);
         if (g_rx.fmm) crc = crc32(crc, (const Bytef *)&g_rx.fmm, sizeof g_rx.fmm);   // (a tag of the relax mode alone stays what it was)
+        if (g_rx.gm) { crc = crc32(crc, (const Bytef *)"gmem", 4); crc = crc32(crc, (const Bytef *)g_rx.gkey, (uInt)(g_rx.ngk * sizeof *g_rx.gkey)); }
         crc = crc32(crc, (const Bytef *)g_rx.key, (uInt)(g_rx.n * sizeof *g_rx.key)); crc = crc32(crc, g_rx.m, (uInt)g_rx.n);
         snprintf(g_rx.tag, sizeof g_rx.tag, "-sr%08lx", (unsigned long)crc);
-        VLOG("shader tuning: pixel shaders at reduced precision mode %d for %s%s%d listed (DM_VK_SH_RELAX, DM_VK_SH_RELAX_KEYS), min / max as FMin / FMax %s (DM_VK_SH_FMINMAX); pipeline cache file tag %s",
-             g_rx.mode, g_rx.all ? "all" : "only those listed", g_rx.all ? ", " : ": ", g_rx.n, g_rx.fmm ? "on" : "off", g_rx.tag);
+        VLOG("shader tuning: pixel shaders at reduced precision mode %d for %s%s%d listed (DM_VK_SH_RELAX, DM_VK_SH_RELAX_KEYS), min / max as FMin / FMax %s (DM_VK_SH_FMINMAX), vertex shaders' raw loads by base pointer %s (DM_VK_GMEM_FAST, %d keys listed); pipeline cache file tag %s",
+             g_rx.mode, g_rx.all ? "all" : "only those listed", g_rx.all ? ", " : ": ", g_rx.n, g_rx.fmm ? "on" : "off", g_rx.gm ? "on" : "off", g_rx.ngk, g_rx.tag);
     }
     free(k);
 }
@@ -546,6 +553,25 @@ static void relax_words(const dmsh_vk_entry *e, uint32_t **w, size_t *nb) {
              (unsigned long long)e->key, st.arith, st.floats, mode, st.samples, st.highp, (unsigned long long)k, fl ? 100.0 * (double)ar / (double)fl : 0.0);
     free(*w); *w = o; *nb = on * 4;
 }
+// DM_VK_GMEM_FAST=1 (restart; default 0, the profile's vk_tune may set it): a vertex shader's raw global memory loads looked up once per base pointer, a fast copy
+// of its entry function and the original run after it only when the fast one missed (vka_spvgmem.c). DM_VK_GMEM_FAST_KEYS=<key>[,...]: only those vertex shaders
+// ("all": every one, over a profile's list)
+static void gmem_words(const vka_shlib *L, const dmsh_vk_entry *e, uint32_t **w, size_t *nb) {
+    pthread_once(&g_rx_once, rx_init);
+    if (!g_rx.gm || !e || !L || e->stage != DMSH_VK_STAGE_VS) return;
+    if (g_rx.ngk) { int in = 0; for (int i = 0; i < g_rx.ngk; i++) if (g_rx.gkey[i] == e->key) in = 1; if (!in) return; }
+    const dmsh_vk_bind *b = vka_shlib_binds(L, e); int t = -1;
+    for (int i = 0; i < e->bind_count; i++) if (b[i].kind == DMSH_VK_KIND_GMEM_MAP) { t = i; break; }
+    if (t < 0) return;
+    size_t on = 0; vka_gmem_stats st; char er[160];
+    uint32_t *o = vka_spv_gmem_fast(*w, *nb / 4, b[t].set, b[t].binding, &on, &st, er, sizeof er);
+    if (!o) { if (er[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("vertex shader %016llx: raw loads not looked up by base pointer: %s", (unsigned long long)e->key, er); } return; }
+    static _Atomic uint64_t mods, sites; uint64_t k = atomic_fetch_add(&mods, 1) + 1, sn = atomic_fetch_add(&sites, st.sites) + st.sites;
+    if (k <= 16 || !(k & (k - 1)))
+        VLOG("vertex shader %016llx: %u of its %u raw load calls through %u base pointers, looked up once each (DM_VK_GMEM_FAST); %llu modules, %llu calls so far",
+             (unsigned long long)e->key, st.sites, st.calls, st.groups, (unsigned long long)k, (unsigned long long)sn);
+    free(*w); *w = o; *nb = on * 4;
+}
 // PEANUTS(plus) end
 static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, size_t *nb, char *err, size_t errn) {
     uint32_t *w = vka_shlib_spirv(L, m, nb, err, errn);
@@ -558,6 +584,7 @@ static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dms
         else if (e2[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("pixel shader %016llx: per-primitive inputs not made flat (%s): its pipelines are refused", (unsigned long long)e->key, e2); }
     }
     if (w) relax_words(e, &w, nb);   // PEANUTS(plus): DM_VK_SH_RELAX
+    if (w) gmem_words(L, e, &w, nb);   // PEANUTS(plus): DM_VK_GMEM_FAST
     if (w && e) { void vka_shst_key(uint64_t); vka_shst_key(e->key); }   // PEANUTS(plus): DM_VK_SH_STATS names the module made from these words
     return w;
 }
