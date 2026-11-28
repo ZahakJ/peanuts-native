@@ -3487,10 +3487,19 @@ NVN(nvnCommandBufferSetTiledCacheAction, void, NVNcommandBuffer *c, NVNtiledCach
 // PEANUTS: on Android they are recorded (OP_DISCARD): the Vulkan replay loads a discarded attachment with DONT_CARE (vka_draw.c vka_rp_discard: a tiler skips the load);
 // the calls are counted for the replay statistics either way (nvn_discard_n: colour, depth / stencil, tiled cache actions)
 _Atomic uint64_t nvn_discard_n[3];
+#if defined(__ANDROID__)
+#ifndef DM_GAME_VK_OPT
+#define DM_GAME_VK_OPT 0
+#endif
+static int disc_rec(void) {   // recorded only for a profile with vk_opt discard or DM_VK_DISCARD=1 at start: a record more in the game's command memory otherwise (GetCommandMemoryUsed)
+    static int on = -1; if (on < 0) { const char *e = getenv("DM_VK_DISCARD"); on = e && *e ? atoi(e) != 0 : (DM_GAME_VK_OPT & 1) != 0; }
+    return on;
+}
+#endif
 NVN(nvnCommandBufferDiscardColor, void, NVNcommandBuffer *c, int i) {
     atomic_fetch_add_explicit(&nvn_discard_n[0], 1, memory_order_relaxed);
 #if defined(__ANDROID__)
-    if (i >= 0 && i < 8) REC(c, OP_DISCARD, p_discard)->mask = 1u << i;
+    if (i >= 0 && i < 8 && disc_rec()) REC(c, OP_DISCARD, p_discard)->mask = 1u << i;
 #else
     (void)c; (void)i;
 #endif
@@ -3498,7 +3507,7 @@ NVN(nvnCommandBufferDiscardColor, void, NVNcommandBuffer *c, int i) {
 NVN(nvnCommandBufferDiscardDepthStencil, void, NVNcommandBuffer *c) {
     atomic_fetch_add_explicit(&nvn_discard_n[1], 1, memory_order_relaxed);
 #if defined(__ANDROID__)
-    REC(c, OP_DISCARD, p_discard)->mask = 1u << 8;
+    if (disc_rec()) REC(c, OP_DISCARD, p_discard)->mask = 1u << 8;
 #else
     (void)c;
 #endif
