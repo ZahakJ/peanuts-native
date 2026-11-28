@@ -114,7 +114,10 @@ static int is_id(const uint32_t *x, uint32_t len, uint32_t j) {
 }
 
 typedef struct { uint32_t plo, phi; size_t at; uint32_t blk; uint32_t start, end, delta, valid; } grp;   // at: word offset of the instruction it is looked up before
-typedef struct { size_t at; uint32_t r, ty, lo, hi, n, blk; int g; } site;   // g: group, -1 a call kept
+typedef struct { size_t at; uint32_t r, ty, lo, hi, n, blk, fn; int g; } site;
+// A load helper's words beyond the one it returns: the translator's 128-bit global load returns word 0 and leaves words 1-3 in a Private array the caller reads
+// (GlobalToStorage: [var][idx] = word c of the helper's own load; 0 there when the address is in no pool)
+typedef struct { uint32_t fid, nout, words; uint32_t cty[3], var[3], idx[3], c[3]; } hinfo;   // g: group, -1 a call kept
 
 // The pool entry index of address a (u64 id) by the table's search, unrolled: 13 steps of two table reads and a select, no loop (entries sorted by start, unused
 // ones at ~0; entry 0 empty). → the index (a uint id)
@@ -188,7 +191,7 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
     mod M = {w, nw, 0, NULL, {0}, 0}; mod *m = &M;
     uint32_t *res = NULL, *mapS = NULL, *mapF = NULL, *blk = NULL, *tailof = NULL; size_t ntail = 0; grp *gs = NULL; site *ss = NULL; int ng = 0, ns = 0;   // tailof: pairs (a split block's label, its last block)
     ob out = {0}, fast = {0}, slow = {0};
-    uint8_t *helper = NULL;
+    uint8_t *helper = NULL; hinfo *hi_ = NULL; int nhi = 0;
     fcfg cfg; memset(&cfg, 0, sizeof cfg); int have_cfg = 0;   // PEANUTS(plus): mode 2's variables stored once (below)
     if (nw < 5 || w[0] != 0x07230203 || !w[3] || w[3] > 0x400000) { if (err) snprintf(err, errn, "not a SPIR-V module"); return NULL; }
     uint32_t bound = w[3]; m->next = bound;
@@ -239,6 +242,65 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
         f = e + (w[e] >> 16);
     }
     if (!ma) FAIL("no entry function");
+    // PEANUTS(plus): the helpers' Private stores. A Private variable a helper stores to and some other function reads carries words of the helper's load to its caller
+    // (Ocarina of Time b1f06157308e3b22's helper returns word 0 of a 16-byte load and leaves words 1-3 in such an array): the helper is taken only when each such
+    // store is a component of its one physical load at a constant index of that array, or 0, and its result is that load's component 0; the fast code stores the
+    // same words there. Without this the fast code left the array as it was: plus38's vertex shader read 0 for them and compiled to 99 instructions
+    hi_ = calloc(64, sizeof *hi_);
+    if (!hi_) FAIL("out of memory");
+    for (size_t f = m->fn0; f < nw;) {
+        if ((w[f] & 0xffff) != OpFunction) { f += w[f] >> 16; continue; }
+        size_t e = f; while (e < nw && (w[e] & 0xffff) != OpFunctionEnd) e += w[e] >> 16;
+        uint32_t fid = w[f + 2];
+        if (fid < bound && helper[fid]) {
+            hinfo H = {fid, 0, 1, {0}, {0}, {0}, {0}}; int ok = 1, nL = 0; uint32_t L = 0, Lw = 1;
+            for (size_t i = f; i < e; i += w[i] >> 16)
+                if ((w[i] & 0xffff) == OpLoad && op_at(m, w[i + 3]) == OpConvertUToPtr) { nL++; L = w[i + 2]; uint32_t lt = w[i + 1]; Lw = op_at(m, lt) == OpTypeVector ? w[m->def[lt] + 3] : 1; }
+            for (size_t i = f; i < e && ok; i += w[i] >> 16) {
+                if ((w[i] & 0xffff) != OpStore) continue;
+                uint32_t p = w[i + 1], v = w[i + 2], root = p, idx = 0, cty = ty_of(m, p);
+                if (op_at(m, p) == OpAccessChain || op_at(m, p) == OpInBoundsAccessChain) { size_t d = m->def[p]; root = w[d + 3]; if ((w[d] >> 16) == 5) idx = w[d + 4]; else root = 0; }
+                if (op_at(m, root) != OpVariable || w[m->def[root] + 3] != SCPrivate) continue;
+                int read = 0;   // does a function other than the helpers load it?
+                for (size_t g = m->fn0, inh = 0; g < nw && !read; g += w[g] >> 16) {
+                    uint32_t op = w[g] & 0xffff;
+                    if (op == OpFunction) inh = w[g + 2] < bound && helper[w[g + 2]];
+                    if (inh || op != OpLoad) continue;
+                    uint32_t q = w[g + 3]; if (op_at(m, q) == OpAccessChain || op_at(m, q) == OpInBoundsAccessChain) q = w[m->def[q] + 3];
+                    if (q == root) read = 1;
+                }
+                if (!read) continue;   // the helper's own cache
+                if (nL != 1 || !idx || op_at(m, idx) != OpConstant) { ok = 0; break; }
+                uint32_t c = 0, vv = v; while (op_at(m, vv) == OpBitcast || op_at(m, vv) == OpCopyObject) vv = w[m->def[vv] + 3];
+                if (op_at(m, vv) == OpConstant || op_at(m, vv) == OpConstantNull) continue;   // (the no-pool path's 0)
+                if (op_at(m, vv) != OpCompositeExtract || w[m->def[vv] + 3] != L || (w[m->def[vv]] >> 16) != 5) { ok = 0; break; }
+                c = w[m->def[vv] + 4]; if (c == 0 || c >= Lw) { ok = 0; break; }
+                uint32_t k = 0; while (k < H.nout && H.idx[k] != idx) k++;
+                if (k == H.nout) { if (H.nout == 3) { ok = 0; break; } H.nout++; }
+                else if (H.c[k] != c) { ok = 0; break; }
+                H.cty[k] = cty; H.var[k] = root; H.idx[k] = idx; H.c[k] = c; if (c + 1 > H.words) H.words = c + 1;
+            }
+            if (ok && H.nout) {   // its result: component 0 of that load (or 0)
+                for (size_t i = f; i < e && ok; i += w[i] >> 16) if ((w[i] & 0xffff) == OpReturnValue) {
+                    uint32_t vv = w[i + 1]; while (op_at(m, vv) == OpBitcast || op_at(m, vv) == OpCopyObject) vv = w[m->def[vv] + 3];
+                    uint32_t cand[16], nc = 0; cand[nc++] = vv;
+                    if (op_at(m, vv) == OpLoad && op_at(m, w[m->def[vv] + 3]) == OpVariable) {   // (through a Function variable: every value stored to it)
+                        nc = 0; for (size_t k = f; k < e; k += w[k] >> 16) if ((w[k] & 0xffff) == OpStore && w[k + 1] == w[m->def[vv] + 3]) { if (nc < 16) cand[nc++] = w[k + 2]; else ok = 0; }
+                    }
+                    for (uint32_t k = 0; k < nc && ok; k++) {
+                        uint32_t x = cand[k]; while (op_at(m, x) == OpBitcast || op_at(m, x) == OpCopyObject) x = w[m->def[x] + 3];
+                        if (op_at(m, x) == OpConstant || op_at(m, x) == OpConstantNull) continue;
+                        if (!(op_at(m, x) == OpCompositeExtract && w[m->def[x] + 3] == L && w[m->def[x] + 4] == 0)) ok = 0;
+                    }
+                }
+                if (op_at(m, w[f + 1]) != OpTypeInt) ok = 0;
+            }
+            if (!ok) helper[fid] = 0;
+            else if (H.nout && nhi < 64) hi_[nhi++] = H;
+            else if (H.nout) helper[fid] = 0;
+        }
+        f = e + (w[e] >> 16);
+    }
     // PEANUTS(plus): mode 2, an entry function that only calls the shader's body (the library's task and mesh modules: main calls the translated body, which makes the
     // raw load calls): that body is the function rewritten, in place (one copy, nothing dispatches to it)
     if (mode == 2) {
@@ -271,7 +333,7 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
         if (op == OpStore && mode != 2) { uint32_t pty = ty_of(m, w[i + 1]); uint32_t sc = op_at(m, pty) == OpTypePointer ? w[m->def[pty] + 2] : 0; if (sc != SCFunction && sc != SCPrivate && sc != SCOutput) QUIET(); }
         if (op == OpFunctionCall) {
             if (len < 6 || w[i + 3] >= bound || !helper[w[i + 3]] || len != 6) { if (mode != 2) QUIET(); continue; }   // (mode 2: other calls stay calls)
-            ss[ns].blk = cur; ss[ns].at = i; ss[ns].ty = w[i + 1]; ss[ns].r = w[i + 2]; ss[ns].lo = w[i + 4]; ss[ns].hi = w[i + 5]; ss[ns].g = -1; ss[ns].n = 1; ns++;
+            ss[ns].fn = w[i + 3]; ss[ns].blk = cur; ss[ns].at = i; ss[ns].ty = w[i + 1]; ss[ns].r = w[i + 2]; ss[ns].lo = w[i + 4]; ss[ns].hi = w[i + 5]; ss[ns].g = -1; ss[ns].n = 1; ns++;
         }
     }
     // the block of each instruction of the entry function (by word offset): tailof[k] for the k-th word is too much; keep the block label of each defining offset
@@ -308,6 +370,7 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
         if (bad || m->def[leaf[0]] < ma || m->def[leaf[0]] > me || m->def[leaf[1]] < ma || m->def[leaf[1]] > me || blk[leaf[0]] != blk[leaf[1]]) continue;
         // a vector result used only by component: how many words it reads
         uint32_t rty = ss[s].ty, n = 1;
+        for (int k = 0; k < nhi; k++) if (hi_[k].fid == ss[s].fn) n = hi_[k].words;   // (its words left for the caller too)
         if (op_at(m, rty) == OpTypeVector) {
             int ok = 1; n = 0;
             for (size_t i = ma; i < me && ok; i += w[i] >> 16) {
@@ -440,7 +503,18 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
                     uint32_t FB = fresh(m), Mx = fresh(m), head = cl, fb[4];
                     E(o, OpSelectionMerge, Mx, 0); E(o, OpBranchConditional, inr, Mx, FB);
                     E(o, OpLabel, FB);
-                    for (uint32_t k = 0; k < S->n; k++) {
+                    int wide = 0; for (int k = 0; k < nhi; k++) if (hi_[k].fid == S->fn) wide = 1;
+                    if (wide) {   // a 16-byte helper: one lookup of its address (start <= a < end, as it checks), every word through that entry's delta
+                        uint32_t e0 = search(&cx, a), v[3]; entry_words(&cx, e0, v);
+                        uint32_t g1 = fresh(m), g2 = fresh(m), ok = fresh(m), pd = fresh(m), pp = fresh(m);
+                        E(o, OpULessThanEqual, tb, g1, v[0], a); E(o, OpULessThan, tb, g2, a, v[1]); E(o, OpLogicalAnd, tb, ok, g1, g2);
+                        E(o, OpIAdd, tl, pd, a, v[2]); E(o, OpSelect, tl, pp, ok, pd, sink);
+                        for (uint32_t k = 0; k < S->n; k++) {
+                            uint32_t pk = k ? fresh(m) : pp, ptr = fresh(m), ld = fresh(m); if (k) E(o, OpIAdd, tl, pk, pp, c_u64(m, tl, 4ull * k));
+                            E(o, OpConvertUToPtr, ppsb, ptr, pk); E(o, OpLoad, tu, ld, ptr, 2, 4); fb[k] = fresh(m); E(o, OpSelect, tu, fb[k], ok, ld, U0);
+                        }
+                    }
+                    for (uint32_t k = 0; k < S->n && !wide; k++) {
                         uint32_t ak = k ? fresh(m) : a; if (k) E(o, OpIAdd, tl, ak, a, c_u64(m, tl, 4ull * k));
                         uint32_t ek = search(&cx, ak), v[3]; entry_words(&cx, ek, v);
                         uint32_t g1 = fresh(m), a4 = fresh(m), g2 = fresh(m), ok = fresh(m), pd = fresh(m), pp = fresh(m), ptr = fresh(m), ld = fresh(m);
@@ -465,6 +539,8 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
                     }
                     uint32_t x[6] = {rty, r, comp[0], comp[1], comp[2], comp[3]}; emit(o, OpCompositeConstruct, x, 2 + nc);
                 }
+                for (int k = 0; k < nhi; k++) if (hi_[k].fid == S->fn)   // the words the helper leaves for its caller
+                    for (uint32_t j = 0; j < hi_[k].nout; j++) { uint32_t ch = fresh(m); E(o, OpAccessChain, hi_[k].cty[j], ch, hi_[k].var[j], hi_[k].idx[j]); E(o, OpStore, ch, wd[hi_[k].c[j]]); }
                 if (mode != 2) { uint32_t m0 = fresh(m), nn = fresh(m), m1 = fresh(m);
                                  E(o, OpLoad, tb, m0, miss); E(o, OpLogicalNot, tb, nn, inr); E(o, OpLogicalOr, tb, m1, m0, nn); E(o, OpStore, miss, m1); }
                 continue;
@@ -521,7 +597,7 @@ uint32_t *vka_spv_gmem_fast(const uint32_t *w, size_t nw, uint32_t set, uint32_t
     res = out.w; out.w = NULL; *out_nw = out.n;
 done:
     cfg_free(&cfg);   // PEANUTS(plus)
-    free(m->def); free(helper); free(blk); free(gs); free(ss); free(mapS); free(mapF); free(tailof); free(m->gl.w); free(out.w); free(fast.w); free(slow.w);
+    free(hi_); free(m->def); free(helper); free(blk); free(gs); free(ss); free(mapS); free(mapF); free(tailof); free(m->gl.w); free(out.w); free(fast.w); free(slow.w);
     return res;
 #undef FAIL
 #undef QUIET

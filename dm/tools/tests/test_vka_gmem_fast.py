@@ -1,6 +1,7 @@
 """vka_spv_gmem_fast (dm/gfx/vk_android/vka_spvgmem.c): a vertex shader's raw global memory loads looked up once per base pointer, in a fast copy of the entry
 function, the original run after it only on a miss. A vertex module with a load helper and a two-word run function shaped as the library's (2 int parameters, a
-physical pointer, the pool table read; each word looked up by itself, as the library's) and six calls at one loaded pointer plus offsets (one of the run function's results stored whole, so kept as a call) is
+physical pointer, the pool table read; each word looked up by itself, as the library's), a 16-byte helper that returns word 0 and leaves words 1-3 in a Private
+array the caller reads (the translator's 128-bit load: one lookup of the address, all four words through that pool's delta), and seven calls at one loaded pointer plus offsets (one of the run function's results stored whole, so kept as a call) is
 rewritten, validated by spirv-val, and run before and after by a small SPIR-V interpreter over a pool table of four pools (one with 2 MiB chunk hints, three
 found by the search), at base pointers inside each pool, near its end (offsets out of it: the miss path), outside every pool and with offsets: every output the
 same, and no read outside the pools and the sink. Built with the host's C compiler; skipped without spirv-as."""
@@ -34,7 +35,7 @@ ASM = r'''
                OpCapability PhysicalStorageBufferAddresses
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpMemoryModel PhysicalStorageBuffer64 GLSL450
-               OpEntryPoint Vertex %main "main" %o0 %o1 %o2 %o3 %o4 %o5 %o6
+               OpEntryPoint Vertex %main "main" %o0 %o1 %o2 %o3 %o4 %o5 %o6 %o7 %o8 %o9
                OpDecorate %rarr ArrayStride 4
                OpDecorate %blk BufferBlock
                OpMemberDecorate %blk 0 Offset 0
@@ -49,6 +50,9 @@ ASM = r'''
                OpDecorate %o4 Location 4
                OpDecorate %o5 Location 5
                OpDecorate %o6 Location 6
+               OpDecorate %o7 Location 7
+               OpDecorate %o8 Location 8
+               OpDecorate %o9 Location 9
        %void = OpTypeVoid
          %fv = OpTypeFunction %void
        %uint = OpTypeInt 32 0
@@ -72,6 +76,15 @@ ASM = r'''
          %o4 = OpVariable %p_ou Output
          %o5 = OpVariable %p_ou Output
          %o6 = OpVariable %p_ov4 Output
+         %o7 = OpVariable %p_ou Output
+         %o8 = OpVariable %p_ou Output
+         %o9 = OpVariable %p_ou Output
+     %uint_3 = OpConstant %uint 3
+      %arr3 = OpTypeArray %uint %uint_3
+     %p_arr = OpTypePointer Private %arr3
+      %p_pu = OpTypePointer Private %uint
+       %priv = OpVariable %p_arr Private
+    %p_psb4 = OpTypePointer PhysicalStorageBuffer %v4uint
       %p_psb = OpTypePointer PhysicalStorageBuffer %uint
        %p_fu = OpTypePointer Function %uint
        %fnii = OpTypeFunction %int %int %int
@@ -89,6 +102,7 @@ ASM = r'''
    %uint_64k = OpConstant %uint 64
     %ulong_4 = OpConstant %ulong 4
     %ulong_8 = OpConstant %ulong 8
+   %ulong_16 = OpConstant %ulong 16
      %dflt = OpConstant %uint 77
     %v4zero = OpConstantNull %v4uint
        %main = OpFunction %void None %fv
@@ -141,6 +155,19 @@ ASM = r'''
                OpStore %o5 %e51
         %r6 = OpFunctionCall %v4uint %run %iplo %iphi
                OpStore %o6 %r6
+        %lo7 = OpIAdd %int %off %iplo
+        %r7 = OpFunctionCall %int %wide %lo7 %iphi
+       %ur7 = OpBitcast %uint %r7
+               OpStore %o0 %ur7
+       %q0 = OpAccessChain %p_pu %priv %int_0
+       %q0v = OpLoad %uint %q0
+               OpStore %o7 %q0v
+       %q1 = OpAccessChain %p_pu %priv %int_1
+       %q1v = OpLoad %uint %q1
+               OpStore %o8 %q1v
+       %q2 = OpAccessChain %p_pu %priv %int_2
+       %q2v = OpLoad %uint %q2
+               OpStore %o9 %q2v
                OpReturn
                OpFunctionEnd
 ; the helper: the word at (hi:lo) through the pool whose [start, end) holds it (a linear scan of entries 1..63), else 0
@@ -296,6 +323,90 @@ ASM = r'''
         %Rri = OpCompositeConstruct %v4uint %Rrv %Rrv2 %uint_0 %uint_0
                OpReturnValue %Rri
                OpFunctionEnd
+; a 16-byte load: word 0 returned, words 1-3 left in the Private array (0 in no pool), as the translator's 128-bit helper
+     %wide = OpFunction %int None %fnii
+         %Whl = OpFunctionParameter %int
+         %Whh = OpFunctionParameter %int
+         %Wh0 = OpLabel
+         %Wvi = OpVariable %p_fu Function
+         %Wvr = OpVariable %p_fu Function
+               OpStore %Wvi %uint_1
+               OpStore %Wvr %uint_0
+        %Wz0 = OpAccessChain %p_pu %priv %int_0
+               OpStore %Wz0 %uint_0
+        %Wz1 = OpAccessChain %p_pu %priv %int_1
+               OpStore %Wz1 %uint_0
+        %Wz2 = OpAccessChain %p_pu %priv %int_2
+               OpStore %Wz2 %uint_0
+        %Wul = OpBitcast %uint %Whl
+        %Wuh = OpBitcast %uint %Whh
+        %Wav = OpCompositeConstruct %v2uint %Wul %Wuh
+         %Wa = OpBitcast %ulong %Wav
+               OpBranch %Whh0
+        %Whh0 = OpLabel
+               OpLoopMerge %Whm %Whc None
+               OpBranch %Whb
+         %Whb = OpLabel
+          %Wi = OpLoad %uint %Wvi
+         %Wi8 = OpIMul %uint %Wi %uint_8
+        %Wc0 = OpAccessChain %p_u %table %int_0 %Wi8
+        %Ww0 = OpLoad %uint %Wc0
+        %Wi81 = OpIAdd %uint %Wi8 %uint_1
+        %Wc1 = OpAccessChain %p_u %table %int_0 %Wi81
+        %Ww1 = OpLoad %uint %Wc1
+        %Wi82 = OpIAdd %uint %Wi8 %uint_2
+        %Wc2 = OpAccessChain %p_u %table %int_0 %Wi82
+        %Ww2 = OpLoad %uint %Wc2
+        %Wi83 = OpIAdd %uint %Wi82 %uint_1
+        %Wc3 = OpAccessChain %p_u %table %int_0 %Wi83
+        %Ww3 = OpLoad %uint %Wc3
+        %Wi84 = OpIAdd %uint %Wi8 %uint_4
+        %Wc4 = OpAccessChain %p_u %table %int_0 %Wi84
+        %Ww4 = OpLoad %uint %Wc4
+        %Wi85 = OpIAdd %uint %Wi84 %uint_1
+        %Wc5 = OpAccessChain %p_u %table %int_0 %Wi85
+        %Ww5 = OpLoad %uint %Wc5
+        %Wsv = OpCompositeConstruct %v2uint %Ww0 %Ww1
+         %Ws = OpBitcast %ulong %Wsv
+        %Wev = OpCompositeConstruct %v2uint %Ww2 %Ww3
+         %We = OpBitcast %ulong %Wev
+        %Wdv = OpCompositeConstruct %v2uint %Ww4 %Ww5
+         %Wd = OpBitcast %ulong %Wdv
+        %Wg1 = OpULessThanEqual %bool %Ws %Wa
+        %Wa4 = OpIAdd %ulong %Wa %ulong_4
+        %Wg2 = OpULessThanEqual %bool %Wa4 %We
+        %Wgg = OpLogicalAnd %bool %Wg1 %Wg2
+               OpSelectionMerge %Whj None
+               OpBranchConditional %Wgg %Why %Whj
+         %Why = OpLabel
+         %Wpa = OpIAdd %ulong %Wa %Wd
+        %Wpp = OpConvertUToPtr %p_psb4 %Wpa
+        %Wpv = OpLoad %v4uint %Wpp Aligned 4
+        %Wpw = OpCompositeExtract %uint %Wpv 0
+        %Wx1 = OpCompositeExtract %uint %Wpv 1
+        %Wy0 = OpAccessChain %p_pu %priv %int_0
+               OpStore %Wy0 %Wx1
+        %Wx2 = OpCompositeExtract %uint %Wpv 2
+        %Wy1 = OpAccessChain %p_pu %priv %int_1
+               OpStore %Wy1 %Wx2
+        %Wx3 = OpCompositeExtract %uint %Wpv 3
+        %Wy2 = OpAccessChain %p_pu %priv %int_2
+               OpStore %Wy2 %Wx3
+               OpStore %Wvr %Wpw
+               OpBranch %Whj
+         %Whj = OpLabel
+         %Wi1 = OpIAdd %uint %Wi %uint_1
+               OpStore %Wvi %Wi1
+               OpBranch %Whc
+         %Whc = OpLabel
+         %Wi2 = OpLoad %uint %Wvi
+         %Wlt = OpULessThan %bool %Wi2 %uint_64k
+               OpBranchConditional %Wlt %Whh0 %Whm
+         %Whm = OpLabel
+         %Wrv = OpLoad %uint %Wvr
+         %Wri = OpBitcast %int %Wrv
+               OpReturnValue %Wri
+               OpFunctionEnd
 '''
 
 # A small SPIR-V interpreter: the instructions these modules use; integers as unsigned bit patterns, a read outside the pools and the sink an error
@@ -334,8 +445,10 @@ def run(m, env):
     for vid, x in m.vars.items():
         sc = x[3]
         if sc in (3, 6): mem[vid] = m.consts.get(x[4]) if len(x) > 4 else 0
+    def base_sc(v): return m.vars[v][3] if v in m.vars else None
     def load(p):
         k = p[0]
+        if k == 'elt': d = mem.setdefault(p[1], {}); return d.get(p[2], 0) if isinstance(d, dict) else 0
         if k == 'var': return p[1][p[2]]
         if k == 'buf': return env[p[1]][p[2]]
         if k == 'phys':
@@ -344,7 +457,9 @@ def run(m, env):
             if env['sink'] <= a < env['sink'] + 8192: return 0x5151
             raise RuntimeError('wild read %#x' % a)
     def store(p, v):
-        if p[0] == 'var': p[1][p[2]] = v
+        if p[0] == 'elt':
+            d = mem.get(p[1]); d = d if isinstance(d, dict) else {}; d[p[2]] = v; mem[p[1]] = d
+        elif p[0] == 'var': p[1][p[2]] = v
         else: raise RuntimeError('store to %s' % p[0])
     def call(fid, args):
         a, e = m.funcs[fid]; body = m.ins[a:e + 1]
@@ -370,7 +485,11 @@ def run(m, env):
             r, t = x[2], x[1]
             W = lambda: width(m, t)
             M = lambda v: v & ((1 << W()) - 1)
-            if op == 61: val[r] = load(V(x[3]))
+            if op == 61:
+                pt, tt = V(x[3]), m.types[t]
+                val[r] = tuple(load(('phys', pt[1] + 4 * k)) for k in range(tt[2])) if pt[0] == 'phys' and tt[0] == 'vec' else load(pt)
+            elif op == 65 and base_sc(x[3]) == 6:   # an element of a Private array
+                val[r] = ('elt', x[3], V(x[4]))
             elif op == 65:
                 base = x[3]; idx = [V(i) for i in x[4:]]
                 name = 'table' if m.deco.get(base, {}).get(33) == env['tbind'] else 'ssbo'
@@ -434,7 +553,7 @@ class GmemFast(unittest.TestCase):
             subprocess.run([asm, '--target-env', 'vulkan1.0', str(d / 'vs.spvasm'), '-o', str(d / 'vs.spv')], check=True)
             r = subprocess.run([str(d / 'run'), str(d / 'vs.spv'), str(d / 'out.spv'), str(mode)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout)
-            self.assertEqual(r.stdout.split(), ['6', '1', '5'])
+            self.assertEqual(r.stdout.split(), ['7', '1', '6'])
             val = shutil.which('spirv-val')
             if val: subprocess.run([val, '--target-env', 'vulkan1.0', str(d / 'out.spv')], check=True)
             A, B = Mod(words(d / 'vs.spv')), Mod(words(d / 'out.spv'))
@@ -445,7 +564,8 @@ class GmemFast(unittest.TestCase):
         missed = 0
         for p, idx in cases:
             env = {'table': table, 'ssbo': [p & 0xffffffff, p >> 32, idx] + [0] * 5, 'phys': phys, 'sink': sink, 'tbind': 3}
-            ra = run(A, env)
+            try: ra = run(A, env)
+            except RuntimeError: continue   # the original reads outside every pool (a 16-byte load at a pool's last word): no reference
             envb = dict(env)
             rb = run(B, envb)
             self.assertEqual(ra, rb, (hex(p), idx))
