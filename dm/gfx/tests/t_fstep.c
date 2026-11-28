@@ -317,6 +317,15 @@ int main(void) {
         sim m = {0}; m.s.shown_slack = 60.0 / 165; run(&m, 60, 0.5, 1, 3, 0); run(&m, 300, 1.32, 1, 3, 0);
         check(m.s.k == 2, "  the slack does not hide work: 22 ms frames still step to hold 2");
     }
+    {   // PEANUTS(plus): kcap 4 (hle_nvn.c DM_VK_FSTEP_MAX): 57 ms frames (3.4 vsyncs) settle at hold 4, on time and even; without it they stay at hold 3, late, the step never 4
+        sim m = {0}; m.s.kcap = 4; run(&m, 60, 0.5, 1, 4, 0); run(&m, 600, 3.42, 1, 4, 0);
+        int late = 0; for (int i = 0; i < 60; i++) { int st = m.next; run(&m, 1, 3.42, 1, 4, 0); late += m.s.k != 4; (void)st; }
+        snprintf(b, sizeof b, "kcap 4: 3.4-vsync frames hold 4 vsyncs (k %d, %d frames off it), game time %.2f of real", m.s.k, late, m.game / m.real);
+        check(m.s.k == 4 && late == 0 && m.game / m.real > 0.97, b);
+        sim o = {0}; run(&o, 60, 0.5, 1, 4, 0); run(&o, 600, 3.42, 1, 4, 0);
+        snprintf(b, sizeof b, "  without kcap the hold stays 3 and no step is 4 (k %d, step %d)", o.s.k, o.next);
+        check(o.s.k == 3 && o.next <= 3, b);
+    }
     printf("== %d checks, %d failed ==\n", checks, fail);
     return fail != 0;
 }

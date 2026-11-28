@@ -578,6 +578,7 @@ DM_VK_FSR3_SHARP	developer	Graphics			text			both
 DM_VK_FSR3_WAVE	developer	Diagnostics			text		1 (quad shuffles) with Turnip, 0 with other drivers	both						
 DM_VK_FSR_SHARP	developer	Graphics			text			both						
 DM_VK_FSTEP_GPU_SLOW_MAX	developer	Graphics			text			both						
+DM_VK_FSTEP_MAX	developer	Graphics			text			both						
 DM_VK_GATE_EVENT	developer	Graphics			text			both						
 DM_VK_GDELTA	developer	Graphics			text			both						
 DM_VK_GDELTA_CHECK	developer	Diagnostics			text			both						

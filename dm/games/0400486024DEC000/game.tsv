@@ -48,7 +48,8 @@ pso_prep_max	1000
 # 31 batches of 2.2 draws and 17 render passes split a frame in Kokiri Forest on the AYN Thor, Turnip T30), no in-pass part split while the GPU is busy, the GPU summary
 # plus52: mesh_sg_lds, the mesh emulation's subgroup ballots and shuffles through workgroup memory (DM_VK_MESH_SG_LDS; Turnip expands each shuffle into a loop over
 # lanes): standing in Kokiri Forest on the AYN Thor (Turnip T30), 4-round A/B GPU busy 63.8 -> 45.3 ms (-29 %), 14.0 -> 18.9 fps; task 99280b7b 12.5 -> 1.0 ms, mesh eb021183 7.1 -> 2.5 ms
-vk_opt	mesh_rc mesh_rt mesh_rtx mesh_pack pass_split_busy gpu_summary mesh_sg_lds
+# plus59: gpu_summary off in the shipped profile (diagnostics off by default; it cost 0.4 % GPU on vs off, standing A/B, 4 rounds)
+vk_opt	mesh_rc mesh_rt mesh_rtx mesh_pack pass_split_busy mesh_sg_lds
 # Shader code tuning this profile turns on (dm/games/README.md vk_tune; plus32, not yet measured on the phone): pixel shaders' colour math from texels at reduced
 # precision (DM_VK_SH_RELAX=1: 4.5 % of the float results of 5,739 of its pixel shaders, the rest stays 32-bit) and the library's NaN-exact min / max / clamp as the
 # plain forms (DM_VK_SH_FMINMAX=1: 74 a pixel shader on average). Either at 0 brings back the earlier code and its pipeline cache file
@@ -62,7 +63,9 @@ vk_opt	mesh_rc mesh_rt mesh_rtx mesh_pack pass_split_busy gpu_summary mesh_sg_ld
 # plus59: DM_VK_FSTEP_GPU_SLOW_MAX=3, a GPU time over 3x its hold-1 reference starts no frame-step probe (the reference came from the menus: Kokiri Forest probed hold 1 every few
 # seconds, 33 late frames each, all failed). DM_VK_MEM_TRIM_COMFORT_PCT (no paging while MemAvailable is high) is not set: at 40 the process grew to 6.3 GB until MemAvailable
 # fell under 40 %, then the pager moved 3.5 GB out in 10 s, worse than the load-time paging (962 MiB out, then 27,525 major faults in one 404 ms frame) it was meant to stop
-vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_OQ_REUSE=2 DM_VK_GDELTA=1 DM_VK_FSTEP_GPU_SLOW_MAX=3
+# plus59: DM_VK_FSTEP_MAX=4, the frame step may hold 4 vsyncs (15 fps): at 57 ms of GPU a frame hold 3 (50 ms) was never on time, the frames showed for 3, 4 and 5
+# refreshes in turn and game time ran at 0.74 of real time; the stub (patches.py frame_step) takes any interval (60 / step)
+vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_OQ_REUSE=2 DM_VK_GDELTA=1 DM_VK_FSTEP_GPU_SLOW_MAX=3 DM_VK_FSTEP_MAX=4
 
 # ---- Shader split (shader_split.py) ----
 shader_groups	/Shader/=shader /Effect/=effect /Lib/=lib /UI/=layout
