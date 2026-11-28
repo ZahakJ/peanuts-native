@@ -171,3 +171,32 @@ The time sits in one opening: the material colour pass, about 11 ms with 194 dra
 | The game's own compute | about 3 ms + 2.6 ms | |
 
 5ad65c0e and 178b4138 (5.7×) are the remaining translation outliers. Their bitcast and COV counts point to emulated packed-half math (the guest's HADD2/HFMA2). That is in the offline translator, not in the replay.
+
+### UBWC, occlusion queries, arena outputs (plus55, standing in Kokiri Forest, about 20 fps)
+
+#### UBWC
+
+| | Live images | Size |
+|---|---|---|
+| With the compression metadata | 1,460 | 1,742 MB (962 MB of them attachments) |
+| Without it, where a clean create info has it | 90 | 86 MB, all attachments |
+
+- **Why the 90 lack it:** 79 have a format list, and 11 have storage use. The audit compares each image's memory size from `vkGetDeviceImageMemoryRequirements` with the size for a clean create info.
+- **Which images:** the largest are B10G11R11 (VkFormat 122) targets at 960x540 and 1280x720, with 2–3 entry format lists.
+- **What UBWC is worth here:** with `TU_DEBUG=noubwc` on every image, GPU busy goes 42.6 → 44.4 ms (+4 %) and DRAM 338 → 442 MB a frame (+31 %).
+- **Upshot:** the images we keep from UBWC are worth at most a part of that 4 %.
+
+#### Occlusion queries
+
+`DM_VK_OCCLUSION=0` makes every samples-passed report 1. A/B results:
+
+| Run | GPU busy |
+|---|---|
+| UBWC run | −6.0 % (42.6 → 40.1 ms), 20.1 → 20.5 fps |
+| noubwc run | −5.6 % |
+
+This changes what the game culls (every query reads visible), so it stays off. The existing `DM_VK_OQ_REUSE=2` remains the profile's setting.
+
+#### Mesh-emulation arena
+
+Every mesh/pixel pairing seen reads every per-vertex location the mesh shader writes (64 pairings logged), so writing only the read outputs saves nothing. The arena reserves about 40 MB a frame.
