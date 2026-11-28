@@ -564,14 +564,28 @@ __thread int vka_gmem_skip;   // PEANUTS(plus): set by vka_memu.c cs_of for a co
 static void gmem_words(const vka_shlib *L, const dmsh_vk_entry *e, uint32_t **w, size_t *nb) {
     pthread_once(&g_rx_once, rx_init);
     if (g_rx.gd && !vka_gmem_skip && e && L) {   // PEANUTS(plus): DM_VK_GDELTA: every load helper at guest + delta (vka_spv_gdelta), any stage; DM_VK_GMEM_FAST not with it
+        // DM_VK_GDELTA_KEYS=<key>[,...] or all: a line for each module of those shaders, rewritten or not, with its helpers and calls; else a summary by stage at each
+        // power of two of the modules with a pool table
+        static _Atomic uint64_t mods, smods[8], srew[8], scd[8], sct[8], srej[8]; static char keys[4096]; static int nkeys = -1, kall;
+        if (nkeys < 0) { static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; pthread_mutex_lock(&mu); if (nkeys < 0) { char *g = calloc(1, 4096); int n = 0; if (g && vka_env_str("DM_VK_GDELTA_KEYS", g, 4096)) { kall = !!strstr(g, "all"); snprintf(keys, sizeof keys, "%s", g); n = 1; } free(g); nkeys = n; } pthread_mutex_unlock(&mu); }
+        char ks[17]; snprintf(ks, sizeof ks, "%016llx", (unsigned long long)e->key); int listed = nkeys > 0 && (kall || strstr(keys, ks));
         const dmsh_vk_bind *b = vka_shlib_binds(L, e); int t = -1;
         for (int i = 0; i < e->bind_count; i++) if (b[i].kind == DMSH_VK_KIND_GMEM_MAP) { t = i; break; }
-        if (t < 0) return;
-        size_t on = 0; uint32_t nr = 0; char er[160];
-        uint32_t *o = vka_spv_gdelta(*w, *nb / 4, b[t].set, b[t].binding, &on, &nr, er, sizeof er);
+        if (t < 0) { if (listed) VLOG("guest delta: shader %s (stage %d): no pool table binding: its global memory is in storage buffers, nothing to rewrite", ks, e->stage); return; }
+        size_t on = 0; uint32_t nr = 0; char er[160]; vka_gdelta_stats gs;
+        uint32_t *o = vka_spv_gdelta(*w, *nb / 4, b[t].set, b[t].binding, &on, &nr, &gs, er, sizeof er);
+        int sg = e->stage >= 0 && e->stage < 8 ? e->stage : 7;
+        uint64_t k = atomic_fetch_add(&mods, 1) + 1; atomic_fetch_add(&smods[sg], 1); atomic_fetch_add(&srew[sg], o ? 1 : 0); atomic_fetch_add(&scd[sg], gs.calls_delta); atomic_fetch_add(&sct[sg], gs.calls_table); atomic_fetch_add(&srej[sg], gs.rejected);
+        if (listed) VLOG("guest delta: shader %s (stage %d): %s; %u raw helpers, %u load helpers at guest + delta, %u load-shaped left on the table (their Private words); calls: %u at guest + delta, %u through the table%s%s",
+                         ks, e->stage, o ? "rewritten" : "not rewritten", gs.raw, gs.loads, gs.rejected, gs.calls_delta, gs.calls_table, er[0] ? "; " : "", er);
+        if (!(k & (k - 1)) && k >= 16) {
+            char line[512]; size_t p = 0; static const char *nm[8] = {"vertex", "tess control", "tess eval", "geometry", "pixel", "compute", "task", "mesh"};
+            for (int s = 0; s < 8; s++) if (atomic_load(&smods[s])) p += (size_t)snprintf(line + p, sizeof line - p, "%s stage %d (%s): %llu of %llu modules, calls %llu delta / %llu table, %llu load helpers left",
+                                                                       p ? ";" : "", s, nm[s], (unsigned long long)atomic_load(&srew[s]), (unsigned long long)atomic_load(&smods[s]), (unsigned long long)atomic_load(&scd[s]),
+                                                                       (unsigned long long)atomic_load(&sct[s]), (unsigned long long)atomic_load(&srej[s]));
+            VLOG("guest delta: %llu modules with a pool table so far:%s", (unsigned long long)k, line);
+        }
         if (!o) { if (er[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("shader %016llx: raw loads not made guest + delta: %s", (unsigned long long)e->key, er); } return; }
-        static _Atomic uint64_t mods, helpers; uint64_t k = atomic_fetch_add(&mods, 1) + 1, hn = atomic_fetch_add(&helpers, nr) + nr;
-        if (k <= 16 || !(k & (k - 1))) VLOG("shader %016llx (stage %d): %u raw load helpers at guest + delta (DM_VK_GDELTA); %llu modules, %llu helpers so far", (unsigned long long)e->key, e->stage, nr, (unsigned long long)k, (unsigned long long)hn);
         free(*w); *w = o; *nb = on * 4; return;
     }
     if (!g_rx.gm || vka_gmem_skip || !e || !L) return;

@@ -5,7 +5,7 @@ OpCapability Int64
 OpCapability PhysicalStorageBufferAddresses
 OpExtension "SPV_KHR_physical_storage_buffer"
 OpMemoryModel PhysicalStorageBuffer64 GLSL450
-OpEntryPoint GLCompute %main "main" %tab %out %words %cache
+OpEntryPoint GLCompute %main "main" %tab %out %words %cache %words2
 OpExecutionMode %main LocalSize 1 1 1
 OpName %helper "gmem_load"
 OpName %tmp "helper_tmp"
@@ -40,9 +40,11 @@ OpDecorate %out Binding 1
 %c4 = OpConstant %uint 4
 %c8 = OpConstant %uint 8
 %c13 = OpConstant %uint 13
+%ul4 = OpConstant %ulong 4
 %a4 = OpTypeArray %uint %c4
 %pa4 = OpTypePointer Private %a4
 %words = OpVariable %pa4 Private
+%words2 = OpVariable %pa4 Private
 %ppu = OpTypePointer Private %uint
 %cache = OpVariable %ppu Private
 %pv4 = OpTypePointer PhysicalStorageBuffer %v4
@@ -110,6 +112,41 @@ OpFunctionEnd
 OpStore %sp %sval Aligned 4
 OpReturn
 OpFunctionEnd
+; a 16-byte helper with a per-word cold path: two loads store word 1 (plus46)
+%helper2 = OpFunction %uint None %fnh
+%lo2 = OpFunctionParameter %uint
+%hi2 = OpFunctionParameter %uint
+%k0 = OpLabel
+%bv = OpCompositeConstruct %v2 %lo2 %hi2
+%b = OpBitcast %ulong %bv
+%kp = OpAccessChain %psu %tab %c0 %c4
+%kd = OpLoad %uint %kp
+%kd64 = OpUConvert %ulong %kd
+%kga = OpIAdd %ulong %b %kd64
+%fast = OpULessThan %bool %kd %lo2
+OpSelectionMerge %km None
+OpBranchConditional %fast %kf %kc
+%kf = OpLabel
+%kpv = OpConvertUToPtr %pv4 %kga
+%kv = OpLoad %v4 %kpv Aligned 16
+%kv0 = OpCompositeExtract %uint %kv 0
+%kv1 = OpCompositeExtract %uint %kv 1
+%kq = OpAccessChain %ppu %words2 %c1
+OpStore %kq %kv1
+OpBranch %km
+%kc = OpLabel
+%k4 = OpIAdd %ulong %kga %ul4
+%kps = OpConvertUToPtr %ppsu %k4
+%ks = OpLoad %uint %kps Aligned 4
+%kq2 = OpAccessChain %ppu %words2 %c1
+OpStore %kq2 %ks
+%kps0 = OpConvertUToPtr %ppsu %kga
+%ks0 = OpLoad %uint %kps0 Aligned 4
+OpBranch %km
+%km = OpLabel
+%kr = OpPhi %uint %kv0 %kf %ks0 %kc
+OpReturnValue %kr
+OpFunctionEnd
 %main = OpFunction %void None %fnv
 %m0 = OpLabel
 %x = OpFunctionCall %uint %helper %c4 %c1
@@ -120,6 +157,12 @@ OpFunctionEnd
 %s = OpIAdd %uint %x %y1
 %t = OpIAdd %uint %s %y3
 %z = OpFunctionCall %void %store %c4 %c1 %t
+%x2 = OpFunctionCall %uint %helper2 %c8 %c1
+%u1p = OpAccessChain %ppu %words2 %c1
+%u1 = OpLoad %uint %u1p
+%t2 = OpIAdd %uint %x2 %u1
+%o1 = OpAccessChain %psu %out %c0 %c1
+OpStore %o1 %t2
 %o0 = OpAccessChain %psu %out %c0 %c0
 OpStore %o0 %t
 OpReturn

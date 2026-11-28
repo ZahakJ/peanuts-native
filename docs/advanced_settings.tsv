@@ -576,6 +576,7 @@ DM_VK_FSR_SHARP	developer	Graphics			text			both
 DM_VK_GATE_EVENT	developer	Graphics			text			both						
 DM_VK_GDELTA	developer	Graphics			text			both						
 DM_VK_GDELTA_CHECK	developer	Diagnostics			text			both						
+DM_VK_GDELTA_KEYS	developer	Diagnostics			text			both						
 DM_VK_GMEM_FAST	developer	Graphics			text			both			vk_tune			
 DM_VK_GMEM_FAST_KEYS	developer	Graphics			text			both			vk_tune			
 DM_VK_GMEM_REACH	developer	Diagnostics			text			both						

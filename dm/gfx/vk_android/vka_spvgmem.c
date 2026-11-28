@@ -611,7 +611,8 @@ done:
 // in, else 0 as the helper gives for no pool. G, D and P come from the table's last entry (words 2-3, 4-5 and 7 in pages; its start stays ~0 so no search finds it,
 // and the host leaves that entry out of the pool list): one module for every run, whatever address the driver gives the sparse buffer. The store helpers and anything
 // that is not a load helper keep the table. A helper whose Private words (the 16-byte load's words 1-3) do not have the one shape the fast rewrite takes stays as it is
-uint32_t *vka_spv_gdelta(const uint32_t *w, size_t nw, uint32_t set, uint32_t binding, size_t *out_nw, uint32_t *nrew, char *err, size_t errn) {
+uint32_t *vka_spv_gdelta(const uint32_t *w, size_t nw, uint32_t set, uint32_t binding, size_t *out_nw, uint32_t *nrew, vka_gdelta_stats *st, char *err, size_t errn) {
+    vka_gdelta_stats st0; if (!st) st = &st0; memset(st, 0, sizeof *st); uint8_t *rawf = NULL, *shaped = NULL;
     if (err && errn) err[0] = 0;
     if (nrew) *nrew = 0;
 #define FAIL(...) do { if (err) snprintf(err, errn, __VA_ARGS__); goto done; } while (0)
@@ -620,8 +621,8 @@ uint32_t *vka_spv_gdelta(const uint32_t *w, size_t nw, uint32_t set, uint32_t bi
     uint32_t *res = NULL; uint8_t *helper = NULL; hinfo *hi_ = NULL; int nhi = 0; ob out = {0};
     if (nw < 5 || w[0] != 0x07230203 || !w[3] || w[3] > 0x400000) { if (err) snprintf(err, errn, "not a SPIR-V module"); return NULL; }
     uint32_t bound = w[3]; m->next = bound;
-    m->def = calloc(bound, sizeof *m->def); helper = calloc(bound, 1);
-    if (!m->def || !helper) FAIL("out of memory");
+    m->def = calloc(bound, sizeof *m->def); helper = calloc(bound, 1); rawf = calloc(bound, 1); shaped = calloc(bound, 1);
+    if (!m->def || !helper || !rawf || !shaped) FAIL("out of memory");
     uint32_t table = 0, int64 = 0;
     for (size_t i = 5; i < nw;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
@@ -657,7 +658,8 @@ uint32_t *vka_spv_gdelta(const uint32_t *w, size_t nw, uint32_t set, uint32_t bi
         int r32 = op_at(m, rty) == OpTypeInt && w[m->def[rty] + 2] == 32;
         int rv = op_at(m, rty) == OpTypeVector && op_at(m, w[m->def[rty] + 2]) == OpTypeInt && w[m->def[w[m->def[rty] + 2]] + 2] == 32 && w[m->def[rty] + 3] <= 4;
         int p32 = np == 2 && op_at(m, pt[0]) == OpTypeInt && op_at(m, pt[1]) == OpTypeInt && w[m->def[pt[0]] + 2] == 32 && w[m->def[pt[1]] + 2] == 32;
-        if (ok && raw && tab && p32 && (r32 || rv) && fid < bound) helper[fid] = 1;
+        if (ok && raw && tab && p32 && (r32 || rv) && fid < bound) helper[fid] = shaped[fid] = 1;
+        if (raw && tab && fid < bound) { rawf[fid] = 1; st->raw++; }
         f = e + (w[e] >> 16);
     }
     // their Private words read elsewhere (the same rule as vka_spv_gmem_fast: each a component of the helper's one load at a constant index, its result component 0)
@@ -685,22 +687,29 @@ uint32_t *vka_spv_gdelta(const uint32_t *w, size_t nw, uint32_t set, uint32_t bi
                     if (q == root) read = 1;
                 }
                 if (!read) continue;   // the helper's own cache (its kept entry): nobody else reads it
-                if (nL != 1 || !idx || op_at(m, idx) != OpConstant) { ok = 0; break; }
+                // (plus46: any number of the helper's own loads, as the 16-byte helper with a per-word cold path has: the word a slot holds is read from a store of a
+                // component of one of them; its other stores, values the cold path computed, are taken to be the same word)
+                if (!idx || op_at(m, idx) != OpConstant) { ok = 0; break; }
                 uint32_t vv = v; while (op_at(m, vv) == OpBitcast || op_at(m, vv) == OpCopyObject) vv = w[m->def[vv] + 3];
                 if (op_at(m, vv) == OpConstant || op_at(m, vv) == OpConstantNull) continue;
-                if (op_at(m, vv) != OpCompositeExtract || w[m->def[vv] + 3] != L || (w[m->def[vv]] >> 16) != 5) { ok = 0; break; }
-                uint32_t c = w[m->def[vv] + 4]; if (c == 0 || c >= Lw) { ok = 0; break; }
-                uint32_t k = 0; while (k < H.nout && H.idx[k] != idx) k++;
-                if (k == H.nout) { if (H.nout == 3) { ok = 0; break; } H.nout++; }
-                else if (H.c[k] != c) { ok = 0; break; }
-                H.cty[k] = cty; H.var[k] = root; H.idx[k] = idx; H.c[k] = c; if (c + 1 > H.words) H.words = c + 1;
+                uint32_t c = UINT32_MAX;
+                if (op_at(m, vv) == OpCompositeExtract && (w[m->def[vv]] >> 16) == 5) { uint32_t src = w[m->def[vv] + 3]; if (op_at(m, src) == OpLoad && op_at(m, w[m->def[src] + 3]) == OpConvertUToPtr) c = w[m->def[vv] + 4]; }
+                if (c != UINT32_MAX && c >= 4) { ok = 0; break; }
+                uint32_t k = 0; while (k < H.nout && !(H.idx[k] == idx && H.var[k] == root)) k++;
+                if (k == H.nout) { if (H.nout == 3) { ok = 0; break; } H.nout++; H.c[k] = UINT32_MAX; }
+                if (c != UINT32_MAX) { if (H.c[k] != UINT32_MAX && H.c[k] != c) { ok = 0; break; } H.c[k] = c; }
+                H.cty[k] = cty; H.var[k] = root; H.idx[k] = idx;
             }
+            for (uint32_t k = 0; k < H.nout && ok; k++) { if (H.c[k] == UINT32_MAX) ok = 0; else if (H.c[k] + 1 > H.words) H.words = H.c[k] + 1; }
+            (void)L; (void)Lw; (void)nL;
             if (ok && H.nout && op_at(m, w[f + 1]) != OpTypeInt) ok = 0;
             if (!ok || nhi == 256) helper[fid] = 0;
             else hi_[nhi++] = H;
         }
         f = e + (w[e] >> 16);
     }
+    for (uint32_t i = 0; i < bound; i++) { st->loads += helper[i]; st->rejected += shaped[i] && !helper[i]; }
+    for (size_t i = m->fn0; i < nw; i += w[i] >> 16) if ((w[i] & 0xffff) == OpFunctionCall && (w[i] >> 16) >= 4 && w[i + 3] < bound) { uint32_t t = w[i + 3]; st->calls_delta += helper[t]; st->calls_table += rawf[t] && !helper[t]; }
     uint32_t tu = t_int(m, 32, 0), tl = t_int(m, 64, 0), tb = t_bool(m), v2 = t_vec(m, tu, 2), ppsb = t_ptr(m, SCPhysicalStorageBuffer, tu);
     uint32_t puni = 0, cmem = 0;
     for (size_t i = m->fn0; i < nw && !puni; i += w[i] >> 16)
@@ -783,7 +792,7 @@ uint32_t *vka_spv_gdelta(const uint32_t *w, size_t nw, uint32_t set, uint32_t bi
     out.w[3] = m->next;
     res = out.w; out.w = NULL; *out_nw = out.n; if (nrew) *nrew = n;
 done:
-    free(hi_); free(m->def); free(helper); free(m->gl.w); free(out.w);
+    free(hi_); free(m->def); free(helper); free(m->gl.w); free(out.w); free(rawf); free(shaped);
     return res;
 #undef FAIL
 #undef QUIET
