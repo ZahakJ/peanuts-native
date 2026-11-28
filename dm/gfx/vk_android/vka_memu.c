@@ -78,9 +78,15 @@ static void memu_dump(uint64_t key, int gl, const uint32_t *src, size_t nsrc, co
 // (its key XOR VKA_MEMU_KEY_GM), gm 0 from the library's own. DM_VK_MESH_GMEM (live; default 1) picks the one a batch dispatches, so an A/B phase can compare them;
 // a shader the rewrite leaves as it is has one form
 // PEANUTS(plus): pk 1, a task shader's form with two of its 32-invocation workgroups in each compute workgroup (vka_memu_spv.c vka_memu_cs2's pack; key XOR
-// VKA_MEMU_KEY_PK): DM_VK_MESH_PACK (live; default the profile's vk_opt mesh_pack, off without it). One the pack refuses is logged once and has the unpacked form
+// VKA_MEMU_KEY_PK): DM_VK_MESH_PACK_TASK / DM_VK_MESH_PACK_MESH (below). One the pack refuses is logged once and has the unpacked form
 static vka_shader *cs_of(vka_shader *s, int gl, int gm, int pk);
-vka_shader *vka_memu_cs_of(vka_shader *s, int gl) { return cs_of(s, gl, VKA_ENV("DM_VK_MESH_GMEM", 1) != 0, VKA_ENV("DM_VK_MESH_PACK", vka_opt(VKA_OPT_MESH_PACK)) != 0); }
+// DM_VK_MESH_PACK_TASK (live; vk_opt mesh_pack) for task shaders, DM_VK_MESH_PACK_MESH (live; vk_opt mesh_pack_mesh) for mesh shaders: Ocarina of Time's task shader
+// 99280b7b8aae78df packed ran -14 %, its mesh shaders eb021183bf9b0092 +34 % and 65a079a285d693a0 +11 % (plus45 on the AYN Thor, Turnip T30), so mesh shaders stay unpacked
+vka_shader *vka_memu_cs_of(vka_shader *s, int gl) {
+    int task = s && s->e && s->e->stage == DMSH_VK_STAGE_TS;
+    int pk = task ? VKA_ENV("DM_VK_MESH_PACK_TASK", vka_opt(VKA_OPT_MESH_PACK)) : VKA_ENV("DM_VK_MESH_PACK_MESH", vka_opt(VKA_OPT_MESH_PACK_MESH));
+    return cs_of(s, gl, VKA_ENV("DM_VK_MESH_GMEM", 1) != 0, pk != 0);
+}
 static vka_shader *cs_of(vka_shader *s, int gl, int gm, int pk) {
     vka_memu_sh *d = vka_memu_of(s); if (!d) return NULL;
     gl = gl && (s->e->flags & DMSH_VK_F_GL_DEPTH) ? 1 : 0; gm = gm ? 1 : 0; pk = pk ? 1 : 0;
@@ -100,10 +106,10 @@ static vka_shader *cs_of(vka_shader *s, int gl, int gm, int pk) {
     uint32_t *fz = w ? vka_spv_spec_freeze(w, nb / 4, DMSH_VK_SPEC_GL_DEPTH, (uint32_t)gl, &fn) : NULL;   // (folded: Qualcomm's lanes read 0 in a compute module with a specialization constant)
     uint32_t *o = w ? vka_memu_cs2(fz ? fz : w, fz ? fn : nb / 4, pk, V.props.limits.maxComputeSharedMemorySize, &on, err, sizeof err) : NULL;
     if (pk && !o && w) {   // refused (err says why): the unpacked form from now on
-        VLOG("%s shader %016llx: two workgroups a compute workgroup refused (%s): one each (DM_VK_MESH_PACK)", stage_name(s->e->stage), (unsigned long long)s->key, err);
+        VLOG("%s shader %016llx: two workgroups a compute workgroup refused (%s): one each (DM_VK_MESH_PACK_TASK / _MESH)", stage_name(s->e->stage), (unsigned long long)s->key, err);
         free(w); free(fz); pthread_mutex_lock(&g_mu); d->pk_bad = 1; pthread_mutex_unlock(&g_mu); return cs_of(s, gl, gm, 0);
     }
-    if (pk && o) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) VLOG("%s shader %016llx: two of its workgroups a compute workgroup of 64 (DM_VK_MESH_PACK)", stage_name(s->e->stage), (unsigned long long)s->key); }
+    if (pk && o) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) VLOG("%s shader %016llx: two of its workgroups a compute workgroup of 64 (DM_VK_MESH_PACK_TASK / _MESH)", stage_name(s->e->stage), (unsigned long long)s->key); }
     memu_dump(s->key, gl | gm << 1 | pk << 2, w, nb / 4, o, on);   // PEANUTS(plus): DM_VK_MEMU_DUMP (above)
     VkShaderModule mod = o ? make_module(o, on) : VK_NULL_HANDLE;
     free(w); free(fz); free(o);
