@@ -805,6 +805,7 @@ DM_VK_SHLIB_CHECK	developer	Diagnostics			text			both
 DM_VK_SHPOOL_LOG	developer	Diagnostics			text			both						
 DM_VK_SHUFFLE_LDS	developer	Graphics			text		1 (shuffles through workgroup memory) with Turnip, 0 with other drivers	both						
 DM_VK_SH_FMINMAX	developer	Graphics			text			both			vk_tune			
+DM_VK_SH_LAB	developer	Diagnostics			text			both						
 DM_VK_SH_RELAX	developer	Graphics			text			both			vk_tune			
 DM_VK_SH_RELAX_KEYS	developer	Graphics			text			both			vk_tune			
 DM_VK_SH_STATS	developer	Diagnostics			text			both						
