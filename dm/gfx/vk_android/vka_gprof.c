@@ -422,6 +422,7 @@ static void split_report(const step *s, int ns) {
         for (uint32_t a = 0; a < w->nk; a++) kn += w->key[a].n;
         if (!kn) continue;
         double ov = s[k].ms - floor_ms[sh_of[k]]; if (ov < 0) ov = 0;
+        if (nd == 1 && w->nk == 1) vka_acct_frag(w->key[0].pkey, (uint32_t)s[k].i, shape[sh_of[k]], s[k].ms);   // PEANUTS(plus): DM_VK_ACCT: fragments by pixel shader
         tot += s[k].ms; over += ov; (void)nd;
         for (uint32_t a = 0; a < w->nk; a++) {   // a step of several keys: its time shared by their draws
             const gp_key *g = &w->key[a]; double f = (double)g->n / kn; int j = 0;
@@ -449,6 +450,7 @@ static void split_report(const step *s, int ns) {
     SVLOG("gpu prof split: by pixel shader (above the floor / all):%s", line);
     for (int j = 0; j < np; j++) vka_acct_key_ms('p', pk[j].pkey, pk[j].ms, pk[j].over);   // PEANUTS(plus): DM_VK_ACCT: each pixel shader's time in this split frame
     vka_acct_split_frame();
+    vka_acct_frag_frame();
 #undef SVLOG
 }
 #endif

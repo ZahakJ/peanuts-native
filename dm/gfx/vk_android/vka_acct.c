@@ -134,7 +134,7 @@ void vka_acct_dev_ready(void) {
 }
 
 // ---- Steps: queries between the profiler's marks, the game's asks noted in each
-typedef struct { uint64_t gvert, gdraw, mdraw, mwork, cdisp, cwg; } asks_t;
+typedef struct { uint64_t gvert, gdraw, mdraw, mwork, cdisp, cwg; uint8_t dt, dw, dc, memu; } asks_t;   // dt..memu: the step's last draw's depth test / write / compare, drawn through compute
 static asks_t g_cur, *g_ask;            // g_ask[i]: the step that ends at mark i
 static uint8_t *g_ended;                 // query i was ended (its step ends at mark i + 1)
 static double *g_hv; static uint8_t *g_hok;   // per query: the counters
@@ -145,6 +145,7 @@ static int alloc_steps(void) {
     g_ask = calloc(NQ, sizeof *g_ask); g_ended = calloc(NQ, 1); g_hv = calloc((size_t)NQ * NC, sizeof *g_hv); g_hok = calloc(NQ, 1); g_sv = calloc(NQ, sizeof *g_sv); g_sok = calloc(NQ, 1);
     return g_ask && g_ended && g_hv && g_hok && g_sv && g_sok;
 }
+void vka_acct_depth(int dt, int dw, int dc, int memu) { g_cur.dt = (uint8_t)dt; g_cur.dw = (uint8_t)dw; g_cur.dc = (uint8_t)dc; g_cur.memu = (uint8_t)memu; }   // vka_draw.c draw_body
 void vka_acct_note(char k, uint64_t work) {
     if (k == 'v') { g_cur.gdraw++; g_cur.gvert += work; } else if (k == 'm') { g_cur.mdraw++; g_cur.mwork += work; } else if (k == 'c') { g_cur.cdisp++; g_cur.cwg += work; }
 }
@@ -235,7 +236,7 @@ static const char *const g_cname[C_N] = {"address math", "storage-buffer memory"
     "inputs / outputs", "descriptor loads", "texture", "flow", "selects", "compares / predicates", "NaN-exact forms", "conversions", "bitcasts", "float ALU", "integer ALU",
     "composites / swizzles", "other GLSL.std.450", "derivatives", "subgroup", "barriers", "calls", "other"};
 typedef struct {
-    uint64_t key; uint32_t guest, guest_slots, guest_nops, guest_exits; uint32_t spv, nmod, cat[C_N];
+    uint64_t key; uint32_t guest, guest_slots, guest_nops, guest_exits; uint32_t spv, nmod, cat[C_N], kills;
     int ir3[2]; int ir3_nop[2], ir3_mov[2], ir3_cov[2], ir3_ss[2], ir3_sy[2], ir3_waves[2], ir3_regs[2], ir3_cyc[2]; char ir3_stage[2][8];
     double ms_split, over_split, ms_c; uint64_t n_split, n_c;
 } shkey_t;
@@ -277,7 +278,7 @@ void vka_acct_spv(uint64_t key, const uint32_t *w, size_t nw) {
     uint8_t *sc = calloc(bound, 1); uint32_t *def = calloc(bound, sizeof *def); uint8_t *addr = calloc(bound, 1); uint16_t *op = calloc(bound, sizeof *op);
     if (!sc || !def || !addr || !op) { free(sc); free(def); free(addr); free(op); return; }
     memset(sc, 0xff, bound);
-    uint32_t glsl = 0; uint32_t cat[C_N] = {0}; uint32_t total = 0;
+    uint32_t glsl = 0; uint32_t cat[C_N] = {0}; uint32_t total = 0, kills = 0;
     // pass 1: storage classes of pointer types and pointer values, definitions
     for (size_t i = 5; i < nw;) {
         uint32_t wc = w[i] >> 16, o = w[i] & 0xffff; if (!wc || i + wc > nw) break;
@@ -333,13 +334,14 @@ void vka_acct_spv(uint64_t key, const uint32_t *w, size_t nw) {
         else if (o >= 207 && o <= 215) c = C_DERIV;
         else if ((o >= 333 && o <= 366) || (o >= 4421 && o <= 4432)) c = C_GROUP;
         else if (o == 224 || o == 225) c = C_BAR;
+        if (o == 252 || o == 4416 || o == 5380) kills++;
         cat[c]++; total++;
         i += wc;
     }
     free(sc); free(def); free(addr); free(op);
     pthread_mutex_lock(&g_kmu);
     shkey_t *k = key_get(key);
-    if (k) { k->nmod++; if (!k->spv || total > k->spv) { k->spv = total; memcpy(k->cat, cat, sizeof cat); } }   // (of the key's modules, the longest: the main one; helpers are short)
+    if (k) { k->nmod++; if (kills > k->kills) k->kills = kills; if (!k->spv || total > k->spv) { k->spv = total; memcpy(k->cat, cat, sizeof cat); } }   // (of the key's modules, the longest: the main one; helpers are short)
     pthread_mutex_unlock(&g_kmu);
 }
 // vka_shstats.c: the driver's statistics of one executable of a stage of this key
@@ -379,6 +381,41 @@ void vka_acct_key_ms(char k, uint64_t key, double ms, double over) {
     pthread_mutex_unlock(&g_kmu);
 }
 
+// ---- Fragments by pixel shader, from split frames (one draw a step): which draws make the overdraw, with their depth state and whether the shader can discard
+enum { NFR = 2048 };
+typedef struct { uint64_t pkey; uint32_t area; uint8_t dt, dw, dc, memu; double frags, prims, ms; uint64_t draws; } frag_t;
+static frag_t *g_fr; static int g_nfr; static uint64_t g_fr_frames;
+void vka_acct_frag_frame(void) { if (vka_acct_on()) g_fr_frames++; }
+void vka_acct_frag(uint64_t pkey, uint32_t mi, const char *shape, double ms) {   // vka_gprof.c split_report: a step of one draw
+    if (!vka_acct_on() || !g_ask || mi < 1 || mi >= NQ || !g_sok[mi - 1]) return;
+    if (!g_fr) { g_fr = calloc(NFR, sizeof *g_fr); if (!g_fr) return; }
+    unsigned w = 0, h = 0, l = 0; uint32_t area = shape && sscanf(shape, "%ux%ux%u", &w, &h, &l) == 3 ? w * h * (l ? l : 1) : 0;
+    const asks_t *a = &g_ask[mi];
+    int i = 0; while (i < g_nfr && !(g_fr[i].pkey == pkey && g_fr[i].area == area && g_fr[i].dt == a->dt && g_fr[i].dw == a->dw && g_fr[i].dc == a->dc && g_fr[i].memu == a->memu)) i++;
+    if (i == g_nfr) { if (g_nfr == NFR) return; g_fr[g_nfr++] = (frag_t){pkey, area, a->dt, a->dw, a->dc, a->memu, 0, 0, 0, 0}; }
+    g_fr[i].frags += (double)g_sv[mi - 1][5]; g_fr[i].prims += (double)g_sv[mi - 1][4]; g_fr[i].ms += ms; g_fr[i].draws++;
+}
+static int fr_by(const void *x, const void *y) { double d = ((const frag_t *)y)->frags - ((const frag_t *)x)->frags; return d > 0 ? 1 : d < 0 ? -1 : 0; }
+static void frag_print(const char *label) {
+    if (!g_fr || !g_nfr || !g_fr_frames) return;
+    double nf = (double)g_fr_frames, tot = 0, disc = 0, eq = 0, wr = 0, memu = 0; static const char *const cmp[8] = {"never", "<", "==", "<=", ">", "!=", ">=", "always"};
+    qsort(g_fr, (size_t)g_nfr, sizeof *g_fr, fr_by);
+    pthread_mutex_lock(&g_kmu);
+    for (int i = 0; i < g_nfr; i++) { const frag_t *f = &g_fr[i]; shkey_t *k = key_get(f->pkey); int kill = k && k->kills;
+        tot += f->frags; if (kill) disc += f->frags; if (f->dt && f->dc == 2) eq += f->frags; if (f->dt && f->dw) wr += f->frags; if (f->memu) memu += f->frags; }
+    VLOG("acct frags %s: %.0f split frames; fragment invocations a frame %.0f: in draws whose pixel shader can discard %.0f (%.0f %%), with depth EQUAL %.0f (%.0f %%), writing depth %.0f (%.0f %%), "
+         "drawn through compute (mesh emulation) %.0f (%.0f %%)", label, nf, tot / nf, disc / nf, tot > 0 ? 100 * disc / tot : 0, eq / nf, tot > 0 ? 100 * eq / tot : 0, wr / nf, tot > 0 ? 100 * wr / tot : 0,
+         memu / nf, tot > 0 ? 100 * memu / tot : 0);
+    for (int i = 0; i < g_nfr && i < 30; i++) {
+        const frag_t *f = &g_fr[i]; shkey_t *k = key_get(f->pkey);
+        VLOG("acct frags %s: #%d pixel %016llx on %u px: %.0f fragments a frame (%.1f %%, %.2f a target pixel), %.1f draws, %.0f primitives, %.3f ms; depth %s%s%s; %s%s", label, i + 1,
+             (unsigned long long)f->pkey, f->area, f->frags / nf, tot > 0 ? 100 * f->frags / tot : 0, f->area ? f->frags / nf / f->area : 0, f->draws / nf, f->prims / nf, f->ms / nf,
+             f->dt ? "test " : "off", f->dt ? cmp[f->dc & 7] : "", f->dt && f->dw ? " write" : "", k && k->kills ? "can discard" : "no discard", f->memu ? ", drawn through compute" : "");
+    }
+    pthread_mutex_unlock(&g_kmu);
+    g_nfr = 0; g_fr_frames = 0;
+}
+
 // ---- KGSL's own counters: when the driver has no VK_KHR_performance_query (Turnip on KGSL: not even with TU_DEBUG=perfc), the kernel's perfcounter ioctls
 // reserve hardware counters for this process and read them from the CPU: whole-GPU counts over each summary window (not per step). DM_VK_ACCT_KGSL=<group>:<countable>[:<name>],...
 // (default below: a6xx-layout countable numbers, not verified on a7xx; the line says "unverified") or 0 = off. Group IDs: msm_kgsl.h KGSL_PERFCOUNTER_GROUP_*
@@ -393,14 +430,17 @@ struct acct_kpc_read { struct acct_kpc_rg *reads; unsigned int count, pad[2]; };
 #define ACCT_KPC_GET _IOWR(0x09, 0x38, struct acct_kpc_get)
 #define ACCT_KPC_QUERY _IOWR(0x09, 0x3A, struct acct_kpc_query)
 #define ACCT_KPC_READ _IOWR(0x09, 0x3B, struct acct_kpc_read)
-enum { NK_ = 32 };
+enum { NK_ = 48 };
 static int g_kfd = -2; static int g_nk; static struct acct_kpc_rg g_kr[NK_]; static char g_kn[NK_][40]; static unsigned long long g_k0[NK_]; static uint64_t g_kt0;
-static const char *const g_def_kgsl =
-    "0:0:CP_ALWAYS_COUNT,1:0:RBBM_ALWAYS_COUNT,1:6:RBBM_STATUS_MASKED,0:2:CP_BUSY_CYCLES,"
+static const char *const g_def_kgsl =   // a7xx countables (Mesa 26.1 freedreno perfcounter tables)
+    "0:0:CP_ALWAYS_COUNT,1:0:RBBM_ALWAYS_COUNT,1:6:RBBM_STATUS_MASKED,"
     "10:0:SP_BUSY_CYCLES,10:1:SP_ALU_WORKING_CYCLES,10:2:SP_EFU_WORKING_CYCLES,10:3:SP_STALL_CYCLES_VPC,10:4:SP_STALL_CYCLES_TP,10:5:SP_STALL_CYCLES_UCHE,"
-    "10:6:SP_STALL_CYCLES_RB,10:7:SP_NON_EXECUTION_CYCLES,10:8:SP_WAVE_CONTEXTS,10:9:SP_WAVE_CONTEXT_CYCLES,"
-    "9:0:TP_BUSY_CYCLES,9:6:TP_L1_CACHELINE_REQUESTS,9:7:TP_L1_CACHELINE_MISSES,8:0:UCHE_BUSY_CYCLES,8:1:UCHE_STALL_CYCLES_ARBITER,"
-    "3:0:VFD_BUSY_CYCLES,11:0:RB_BUSY_CYCLES,25:0:LRZ_BUSY_CYCLES,2:0:PC_BUSY_CYCLES,7:0:RAS_BUSY_CYCLES";
+    "10:6:SP_STALL_CYCLES_RB,10:7:SP_NON_EXECUTION_CYCLES,10:19:SP_WAVE_NOP_CYCLES,10:20:SP_WAVE_WAIT_CYCLES,10:24:SP_WAVE_LONG_SYNC_CYCLES,10:25:SP_WAVE_SHORT_SYNC_CYCLES,"
+    "10:40:SP_FS_STAGE_FULL_ALU_INSTRUCTIONS,10:44:SP_FS_INSTRUCTIONS,10:37:SP_FS_STAGE_TEX_INSTRUCTIONS,"
+    "9:0:TP_BUSY_CYCLES,9:6:TP_L1_CACHELINE_REQUESTS,9:7:TP_L1_CACHELINE_MISSES,9:10:TP_OUTPUT_PIXELS,"
+    "8:0:UCHE_BUSY_CYCLES,8:1:UCHE_STALL_CYCLES_ARBITER,8:27:UCHE_VBIF_READ_BEATS_CH0,8:28:UCHE_VBIF_READ_BEATS_CH1,8:52:UCHE_VBIF_WRITE_BEATS_CH0,8:53:UCHE_VBIF_WRITE_BEATS_CH1,"
+    "11:0:RB_BUSY_CYCLES,11:13:RB_Z_WRITE,11:15:RB_C_WRITE,11:17:RB_Z_PASS,11:18:RB_Z_FAIL,25:0:LRZ_BUSY_CYCLES,25:17:LRZ_TOTAL_PIXEL,25:18:LRZ_VISIBLE_PIXEL_AFTER_LRZ,"
+    "3:0:VFD_BUSY_CYCLES,2:0:PC_BUSY_CYCLES,7:0:RAS_BUSY_CYCLES";
 static int kioc(unsigned long req, void *arg) { int r; do r = ioctl(g_kfd, req, arg); while (r < 0 && (errno == EINTR || errno == EAGAIN)); return r < 0 ? -errno : 0; }
 static void kgsl_init(void) {
     if (g_kfd != -2) return;
@@ -426,7 +466,7 @@ static void kgsl_init(void) {
         g_kr[g_nk] = (struct acct_kpc_rg){g, c, 0}; snprintf(g_kn[g_nk], sizeof g_kn[0], "%s", nm[0] ? nm : t); g_nk++;
     }
     free(lst);
-    VLOG("acct kgsl: %d counters reserved (countable numbers in the a6xx layout: unverified on this GPU)%s%s", g_nk, bn ? "; refused:" : "", bad);
+    VLOG("acct kgsl: %d counters reserved (a7xx countables from Mesa 26.1's freedreno tables)%s%s", g_nk, bn ? "; refused:" : "", bad);
     if (!g_nk) { close(g_kfd); g_kfd = -1; }
 }
 static int g_kerr[NK_];   // per counter: the last read's error (a read of all at once fails when one is refused: read one by one then)
@@ -447,6 +487,7 @@ static void kgsl_window(const char *label, double wall_ms) {   // the window's d
     if (g_kt0 && wall_ms > 0) {
         double s = (t - g_kt0) / 1e9, frames = s * 1000 / wall_ms; char line[1800]; size_t n = 0; line[0] = 0;
         double d[NK_]; for (int i = 0; i < g_nk; i++) d[i] = (double)(v[i] - g_k0[i]);
+#define kix(nm) ({ int r_ = -1; for (int i_ = 0; i_ < g_nk; i_++) if (!strcmp(g_kn[i_], nm)) { r_ = i_; break; } r_; })
         for (int i = 0; i < g_nk && n < sizeof line; i++) n += g_kerr[i] ? (size_t)snprintf(line + n, sizeof line - n, " %s refused (%d);", g_kn[i], g_kerr[i]) : (size_t)snprintf(line + n, sizeof line - n, " %s %.4g/frame (%.4g/s);", g_kn[i], d[i] / frames, d[i] / s);
         VLOG("acct kgsl %s: %.1f s, %.0f frames (whole GPU, all work in the window):%s", label, s, frames, line);
         int al = -1, sb = -1, alu = -1, tp = -1, uc = -1, ne = -1, rbm = -1, l1r = -1, l1m = -1, wc = -1, wcc = -1;
@@ -459,6 +500,14 @@ static void kgsl_window(const char *label, double wall_ms) {   // the window's d
         VLOG("acct kgsl %s: ratios: always-count clock %.0f MHz; GPU busy (RBBM_STATUS_MASKED) %.1f %% of cycles; SP busy %.1f %% of cycles; of SP busy: ALU working %.1f %%, texture stall %.1f %%, memory stall %.1f %%, "
              "non-execution %.1f %%; texture L1 miss %.1f %%; average wave contexts resident %.2f", label, al >= 0 ? d[al] / s / 1e6 : -1, PCT(rbm, al), PCT(sb, al), PCT(alu, sb), PCT(tp, sb), PCT(uc, sb), PCT(ne, sb),
              PCT(l1m, l1r), wcc >= 0 && sb >= 0 && d[sb] > 0 ? d[wcc] / d[sb] : -1);
+        { int lt = kix("LRZ_TOTAL_PIXEL"), lv = kix("LRZ_VISIBLE_PIXEL_AFTER_LRZ"), zp = kix("RB_Z_PASS"), zf = kix("RB_Z_FAIL"), r0 = kix("UCHE_VBIF_READ_BEATS_CH0"), r1 = kix("UCHE_VBIF_READ_BEATS_CH1"),
+              w0 = kix("UCHE_VBIF_WRITE_BEATS_CH0"), w1 = kix("UCHE_VBIF_WRITE_BEATS_CH1"), nop = kix("SP_WAVE_NOP_CYCLES"), wt = kix("SP_WAVE_WAIT_CYCLES"), ls = kix("SP_WAVE_LONG_SYNC_CYCLES"),
+              ss = kix("SP_WAVE_SHORT_SYNC_CYCLES"), cw = kix("RB_C_WRITE"), tpo = kix("TP_OUTPUT_PIXELS");
+          double rd = (r0 >= 0 ? d[r0] : 0) + (r1 >= 0 ? d[r1] : 0), wr = (w0 >= 0 ? d[w0] : 0) + (w1 >= 0 ? d[w1] : 0);
+          VLOG("acct kgsl %s: pixels past LRZ %.1f %% (%.3g of %.3g a frame); Z fail per Z pass %.2f; colour writes %.3g a frame; texels out %.3g a frame; DRAM read %.1f MB, write %.1f MB a frame "
+               "(%.2f GB/s; 32-byte beats assumed); wave cycles (of SP busy): NOP %.1f %%, waiting %.1f %%, long sync (memory, texture) %.1f %%, short sync %.1f %%", label,
+               PCT(lv, lt), lv >= 0 ? d[lv] / frames : -1, lt >= 0 ? d[lt] / frames : -1, zp >= 0 && zf >= 0 && d[zp] > 0 ? d[zf] / d[zp] : -1, cw >= 0 ? d[cw] / frames : -1,
+               tpo >= 0 ? d[tpo] / frames : -1, rd * 32 / frames / 1e6, wr * 32 / frames / 1e6, (rd + wr) * 32 / s / 1e9, PCT(nop, sb), PCT(wt, sb), PCT(ls, sb), PCT(ss, sb)); }
 #undef PCT
         (void)wc;
     }
@@ -557,6 +606,7 @@ void vka_acct_print(const char *label, double nf, int nrows, const int *row, con
         if (k->guest && drv > (int)k->guest) est += t * (1.0 - (double)k->guest / drv);
     }
     pthread_mutex_unlock(&g_kmu);
+    frag_print(label);   // (the split frames' fragments by pixel shader)
     // (4) the table
     double mesh = 0, disp = 0, host = 0, xfer = 0, bare = 0, pass = 0;
     for (int i = 0; i < nrows; i++) { double m = ms[i] / nf;

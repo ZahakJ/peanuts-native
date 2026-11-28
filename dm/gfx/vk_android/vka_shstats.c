@@ -73,61 +73,117 @@ static void lab_keep(uint64_t m, uint64_t key, const uint32_t *w, size_t n) {   
     uint32_t *c = malloc(n * 4); if (!c) return; memcpy(c, w, n * 4);
     g_labm[g_nlabm].m = m; g_labm[g_nlabm].key = key; g_labm[g_nlabm].w = c; g_labm[g_nlabm].n = n; g_nlabm++;
 }
-// One variant's words: v 1 noshfl, 2 noballot, 3 nosub, 4 noload
+// One variant's words. 0 original, 1 noshfl (shuffles become their value), 2 noballot (ballots undefined), 3 nosub (both), 4 noload (loads through physical
+// pointers undefined), 5 noderiv (derivatives become their operand), 6 nodyn (every non-constant index into a Function, Private or UniformConstant (descriptor
+// array) object becomes 0), 7 nokill (discard and demote taken out), 8 noidiv (integer division and remainder become their dividend), 9 nonan (IsNan / IsInf false)
+enum { LAB_NV = 10 };
+static const char *const g_labn[LAB_NV] = {"original", "noshfl", "noballot", "nosub", "noload", "noderiv", "nodyn", "nokill", "noidiv", "nonan"};
 static uint32_t *lab_words(const uint32_t *w, size_t n, int v, size_t *on, uint32_t *changed) {
-    uint32_t *o = malloc(n * 4); if (!o) return NULL;
-    uint32_t bound = w[3]; uint8_t *phys = calloc(bound ? bound : 1, 1); if (!phys) { free(o); return NULL; }
-    size_t k = 0; memcpy(o, w, 20); k = 5; *changed = 0;
+    uint32_t *o = malloc(n * 4 + 64); if (!o) return NULL;
+    uint32_t bound = w[3]; uint8_t *phys = calloc(bound ? bound : 1, 1), *sc = calloc(bound ? bound : 1, 1), *cst = calloc(bound ? bound : 1, 1);
+    if (!phys || !sc || !cst) { free(o); free(phys); free(sc); free(cst); return NULL; }
+    uint32_t zero = 0, cfalse = 0, t_bool = 0, t_void = 0, fn_void = 0;
+    for (size_t i = 5; i < n;) {   // constants, the zero and false, types
+        uint32_t wc = w[i] >> 16, op = w[i] & 0xffff; if (!wc || i + wc > n) break;
+        if (op >= 41 && op <= 52 && wc >= 3 && w[i + 2] < bound) cst[w[i + 2]] = 1;
+        if (op == 43 && wc == 4 && w[i + 3] == 0 && !zero) zero = w[i + 2];
+        if (op == 42 && wc == 3 && !cfalse) cfalse = w[i + 2];
+        if (op == 20 && wc == 2) t_bool = w[i + 1];
+        if (op == 19 && wc == 2) t_void = w[i + 1];
+        i += wc;
+    }
+    size_t k = 5; memcpy(o, w, 20); *changed = 0;
     for (size_t i = 5; i < n;) {
         uint32_t wc = w[i] >> 16, op = w[i] & 0xffff; if (!wc || i + wc > n) break;
         int sh = op >= 345 && op <= 348 && wc >= 6, ba = op == 339 && wc >= 5;
-        if (op == 32 && wc >= 4 && w[i + 2] == 5349 && w[i + 1] < bound) phys[w[i + 1]] = 1;   // a pointer type to physical storage
-        if ((op == 120 || op == 65 || op == 66 || op == 67) && wc >= 4 && w[i + 1] < bound && w[i + 2] < bound && phys[w[i + 1]]) phys[w[i + 2]] = 2;   // a physical pointer value
+        if (op == 32 && wc >= 4 && w[i + 1] < bound) { if (w[i + 2] == 5349) phys[w[i + 1]] = 1; sc[w[i + 1]] = (uint8_t)(w[i + 2] < 250 ? w[i + 2] + 1 : 250); }   // pointer types: class + 1
+        if (op == 59 && wc >= 4 && w[i + 2] < bound && w[i + 1] < bound) sc[w[i + 2]] = sc[w[i + 1]];   // variables
+        if ((op == 120 || op == 65 || op == 66 || op == 67) && wc >= 4 && w[i + 1] < bound && w[i + 2] < bound) { if (phys[w[i + 1]]) phys[w[i + 2]] = 2; if (op != 120 && w[i + 3] < bound) sc[w[i + 2]] = sc[w[i + 3]]; }
+        if (op == 54 && wc >= 5) fn_void = w[i + 1] == t_void;
         if (sh && (v == 1 || v == 3)) { o[k++] = 4u << 16 | 83; o[k++] = w[i + 1]; o[k++] = w[i + 2]; o[k++] = w[i + 4]; (*changed)++; }
         else if (ba && (v == 2 || v == 3)) { o[k++] = 3u << 16 | 1; o[k++] = w[i + 1]; o[k++] = w[i + 2]; (*changed)++; }
         else if (v == 4 && op == 61 && wc >= 4 && w[i + 3] < bound && phys[w[i + 3]] == 2) { o[k++] = 3u << 16 | 1; o[k++] = w[i + 1]; o[k++] = w[i + 2]; (*changed)++; }
+        else if (v == 5 && op >= 207 && op <= 215 && wc == 4) { o[k++] = 4u << 16 | 83; o[k++] = w[i + 1]; o[k++] = w[i + 2]; o[k++] = w[i + 3]; (*changed)++; }
+        else if (v == 6 && (op == 65 || op == 66) && wc >= 5 && zero && w[i + 3] < bound && (sc[w[i + 3]] == 8 || sc[w[i + 3]] == 7 || sc[w[i + 3]] == 1)) {   // Function 7, Private 6, UniformConstant 0 (+1)
+            memcpy(o + k, w + i, wc * 4);
+            for (uint32_t a = 4; a < wc; a++) if (w[i + a] < bound && !cst[w[i + a]]) { o[k + a] = zero; (*changed)++; }
+            k += wc;
+        }
+        else if (v == 7 && (op == 252 || op == 4416) && fn_void) { o[k++] = 1u << 16 | 253; (*changed)++; }   // OpReturn
+        else if (v == 7 && op == 5380) { (*changed)++; }
+        else if (v == 8 && (op == 134 || op == 135 || op == 137 || op == 138 || op == 139) && wc == 5) { o[k++] = 4u << 16 | 83; o[k++] = w[i + 1]; o[k++] = w[i + 2]; o[k++] = w[i + 3]; (*changed)++; }
+        else if (v == 9 && (op == 156 || op == 157) && wc == 4 && cfalse && w[i + 1] == t_bool) { o[k++] = 4u << 16 | 83; o[k++] = w[i + 1]; o[k++] = w[i + 2]; o[k++] = cfalse; (*changed)++; }
         else { memcpy(o + k, w + i, wc * 4); k += wc; }
         i += wc;
     }
-    free(phys); *on = k; return o;
+    free(phys); free(sc); free(cst); *on = k; return o;
 }
-static void lab_stats(VkDevice d, VkPipeline p, uint64_t key, const char *variant, uint32_t changed) {
+static void lab_stats(VkDevice d, VkPipeline p, uint64_t key, const char *variant, uint32_t changed, VkShaderStageFlags stage) {
     VkPipelineInfoKHR pi = {VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR, .pipeline = p};
-    VkPipelineExecutableInfoKHR ei = {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR, .pipeline = p, .executableIndex = 0};
-    uint32_t ns = 0; if (g_stats(d, &ei, &ns, NULL) || !ns) return; (void)pi;
-    if (ns > 48) ns = 48;
-    VkPipelineExecutableStatisticKHR s[48]; for (uint32_t j = 0; j < ns; j++) s[j] = (VkPipelineExecutableStatisticKHR){VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR};
-    if (g_stats(d, &ei, &ns, s) < 0) return;
-    char line[1600]; size_t n = 0;
-    for (uint32_t j = 0; j < ns && n < sizeof line - 64; j++) {
-        if (s[j].format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR) continue;
-        long long v = s[j].format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR ? (long long)s[j].value.i64 : s[j].format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR ? (long long)s[j].value.u64 : (long long)s[j].value.f64;
-        n += (size_t)snprintf(line + n, sizeof line - n, "%s%s=%lld", n ? ", " : "", s[j].name, v);
+    uint32_t ne = 0; if (g_props(d, &pi, &ne, NULL) || !ne) return;
+    if (ne > 8) ne = 8;
+    VkPipelineExecutablePropertiesKHR ep[8]; for (uint32_t k = 0; k < ne; k++) ep[k] = (VkPipelineExecutablePropertiesKHR){VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR};
+    if (g_props(d, &pi, &ne, ep) < 0) return;
+    for (uint32_t x = 0; x < ne; x++) {
+        if (!(ep[x].stages & stage)) continue;
+        VkPipelineExecutableInfoKHR ei = {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR, .pipeline = p, .executableIndex = x};
+        uint32_t ns = 0; if (g_stats(d, &ei, &ns, NULL) || !ns) continue;
+        if (ns > 48) ns = 48;
+        VkPipelineExecutableStatisticKHR s[48]; for (uint32_t j = 0; j < ns; j++) s[j] = (VkPipelineExecutableStatisticKHR){VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR};
+        if (g_stats(d, &ei, &ns, s) < 0) continue;
+        char line[1600]; size_t n = 0;
+        for (uint32_t j = 0; j < ns && n < sizeof line - 64; j++) {
+            if (s[j].format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR) continue;
+            long long v = s[j].format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR ? (long long)s[j].value.i64 : s[j].format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR ? (long long)s[j].value.u64 : (long long)s[j].value.f64;
+            n += (size_t)snprintf(line + n, sizeof line - n, "%s%s=%lld", n ? ", " : "", s[j].name, v);
+        }
+        VLOG("shader lab %016llx %s %s (%u operations changed): %s", (unsigned long long)key, ep[x].name, variant, changed, line);
     }
-    VLOG("shader lab %016llx %s (%u operations changed): %s", (unsigned long long)key, variant, changed, line);
+}
+static uint32_t *lab_take(VkShaderModule mod, size_t *n, uint64_t *key) {   // a kept module's words, once
+    pthread_mutex_lock(&g_mu);
+    uint64_t m = (uint64_t)(uintptr_t)mod; uint32_t *w = NULL;
+    for (int i = 0; i < g_nlabm; i++) if (g_labm[i].m == m && g_labm[i].w) { w = g_labm[i].w; *n = g_labm[i].n; *key = g_labm[i].key; g_labm[i].w = NULL; break; }
+    pthread_mutex_unlock(&g_mu);
+    return w;
 }
 static void lab_run(VkDevice d, VkPipelineCache c, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *a) {
-    pthread_mutex_lock(&g_mu);
-    uint64_t m = (uint64_t)(uintptr_t)ci->stage.module; int at = -1;
-    for (int i = 0; i < g_nlabm; i++) if (g_labm[i].m == m && g_labm[i].w) { at = i; break; }
-    uint32_t *w = NULL; size_t n = 0; uint64_t key = 0;
-    if (at >= 0) { w = g_labm[at].w; n = g_labm[at].n; key = g_labm[at].key; g_labm[at].w = NULL; }   // (once a module)
-    pthread_mutex_unlock(&g_mu);
-    if (!w) return;
-    static const char *const vn[5] = {"original", "noshfl", "noballot", "nosub", "noload"};
-    for (int v = 0; v < 5; v++) {
+    size_t n = 0; uint64_t key = 0; uint32_t *w = lab_take(ci->stage.module, &n, &key); if (!w) return;
+    for (int v = 0; v < LAB_NV; v++) {
         size_t on = 0; uint32_t ch = 0; uint32_t *o = lab_words(w, n, v, &on, &ch); if (!o) continue;
+        if (v && !ch) { free(o); continue; }
         VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = on * 4, .pCode = o};
         VkShaderModule mod = VK_NULL_HANDLE; VkPipeline p = VK_NULL_HANDLE;
         if (!g_csm(d, &mi, a, &mod)) {
             VkComputePipelineCreateInfo cp = *ci; cp.stage.module = mod; cp.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR; cp.flags &= ~(VkPipelineCreateFlags)VK_PIPELINE_CREATE_DERIVATIVE_BIT;
-            if (!g_ccp(d, VK_NULL_HANDLE, 1, &cp, a, &p) && p) { lab_stats(d, p, key, vn[v], ch); vk.vkDestroyPipeline(d, p, a); }
-            else VLOG("shader lab %016llx %s: the driver refused the variant", (unsigned long long)key, vn[v]);
+            if (!g_ccp(d, VK_NULL_HANDLE, 1, &cp, a, &p) && p) { lab_stats(d, p, key, g_labn[v], ch, VK_SHADER_STAGE_COMPUTE_BIT); vk.vkDestroyPipeline(d, p, a); }
+            else VLOG("shader lab %016llx %s: the driver refused the variant", (unsigned long long)key, g_labn[v]);
             g_dsm(d, mod, a);
         }
         free(o);
     }
     free(w); (void)c;
+}
+// A graphics pipeline (or library) holding a listed stage: that stage's variants in copies of the pipeline, never bound
+static void lab_run_gfx(VkDevice d, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a) {
+    for (uint32_t s = 0; s < ci->stageCount && s < 8; s++) {
+        size_t n = 0; uint64_t key = 0; uint32_t *w = lab_take(ci->pStages[s].module, &n, &key); if (!w) continue;
+        for (int v = 0; v < LAB_NV; v++) {
+            size_t on = 0; uint32_t ch = 0; uint32_t *o = lab_words(w, n, v, &on, &ch); if (!o) continue;
+            if (v && !ch) { free(o); continue; }
+            VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = on * 4, .pCode = o};
+            VkShaderModule mod = VK_NULL_HANDLE; VkPipeline p = VK_NULL_HANDLE;
+            if (!g_csm(d, &mi, a, &mod)) {
+                VkPipelineShaderStageCreateInfo st[8]; memcpy(st, ci->pStages, ci->stageCount * sizeof *st); st[s].module = mod;
+                VkGraphicsPipelineCreateInfo cp = *ci; cp.pStages = st; cp.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR; cp.flags &= ~(VkPipelineCreateFlags)VK_PIPELINE_CREATE_DERIVATIVE_BIT;
+                if (!g_cgp(d, VK_NULL_HANDLE, 1, &cp, a, &p) && p) { lab_stats(d, p, key, g_labn[v], ch, ci->pStages[s].stage); vk.vkDestroyPipeline(d, p, a); }
+                else VLOG("shader lab %016llx %s: the driver refused the variant", (unsigned long long)key, g_labn[v]);
+                g_dsm(d, mod, a);
+            }
+            free(o);
+        }
+        free(w);
+    }
 }
 static VkResult VKAPI_CALL st_csm(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *m) {
     VkResult r = g_csm(d, ci, a, m);
@@ -209,6 +265,7 @@ static VkResult VKAPI_CALL st_cgp(VkDevice d, VkPipelineCache c, uint32_t n, con
     for (uint32_t i = 0; i < n; i++) if (key[i]) cp[i].flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
     VkResult r = g_cgp(d, c, n, cp, a, p);
     if (r >= 0) for (uint32_t i = 0; i < n; i++) if (key[i] && p[i]) report(d, p[i], key[i], (ci[i].flags & VK_PIPELINE_CREATE_LIBRARY_BIT_KHR) ? "graphics library" : "graphics", st[i], skey[i], sbit[i], nst[i]);
+    if (r >= 0 && g_nlab) for (uint32_t i = 0; i < n && i < 16; i++) if (p[i]) lab_run_gfx(d, &ci[i], a);   // PEANUTS(plus): DM_VK_SH_LAB
     return r;
 }
 static VkResult VKAPI_CALL st_ccp(VkDevice d, VkPipelineCache c, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *p) {

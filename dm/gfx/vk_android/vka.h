@@ -457,6 +457,7 @@ void vka_acct_dev_ext(int has, const char **dext, uint32_t *ndext, uint32_t room
 void vka_acct_note(char k, uint64_t work); void vka_acct_mark(VkCommandBuffer cb, uint32_t i, int kind); void vka_acct_reset(VkCommandBuffer cb); void vka_acct_read(uint32_t n);
 void vka_acct_rows_reset(void); void vka_acct_frame_begin(void); void vka_acct_gap(double ms); void vka_acct_step(int row, uint32_t mi, char kind, const char *key, double ms);
 void vka_acct_spv(uint64_t key, const uint32_t *w, size_t nw); void vka_acct_ir3(uint64_t key, const char *stage, const VkPipelineExecutableStatisticKHR *s, uint32_t ns);
+void vka_acct_depth(int dt, int dw, int dc, int memu); void vka_acct_frag(uint64_t pkey, uint32_t mi, const char *shape, double ms); void vka_acct_frag_frame(void);
 void vka_acct_split_frame(void); void vka_acct_key_ms(char k, uint64_t key, double ms, double over);
 void vka_acct_print(const char *label, double nf, int nrows, const int *row, const char *const *key, const char *kind, const double *ms, double wall_ms, double gpu_ms);
 void vka_gp_part_end(VkCommandBuffer cb);
