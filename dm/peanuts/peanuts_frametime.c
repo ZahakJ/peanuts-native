@@ -62,3 +62,51 @@ JNIEXPORT jint JNICALL Java_dev_peanuts_Bridge_frameTimes(JNIEnv *env, jclass cl
     return (jint)m;
 }
 #endif
+
+// PEANUTS(plus): the on-screen intervals (the panel's actual present times, VK_GOOGLE_display_timing: how long each frame stayed on screen, generated frames
+// included), a ring of their own beside the game's frame times, for the stats page's judder (Bridge.shownTimes); and the pace figures the replay already keeps
+// (Bridge.paceStats). Both cost the present thread one store a present; nothing is computed unless the page asks
+static _Atomic uint32_t g_st[PN_FT_CAP];
+static _Atomic uint64_t g_sw;
+void pn_st_push_ms(double ms) {
+    if (!(ms > 0) || ms > 1000.0) return;
+    uint64_t w = atomic_load_explicit(&g_sw, memory_order_relaxed);
+    atomic_store_explicit(&g_st[w % PN_FT_CAP], (uint32_t)(ms * 1000.0 + 0.5), memory_order_relaxed);
+    atomic_store_explicit(&g_sw, w + 1, memory_order_release);
+}
+int pn_st_read(float *out_ms, int n) {
+    if (!out_ms || n <= 0) return 0;
+    uint64_t w = atomic_load_explicit(&g_sw, memory_order_acquire), stored = w < PN_FT_CAP ? w : PN_FT_CAP, m = (uint64_t)n < stored ? (uint64_t)n : stored;
+    for (uint64_t i = 0; i < m; i++) out_ms[i] = (float)atomic_load_explicit(&g_st[(w - m + i) % PN_FT_CAP], memory_order_relaxed) / 1000.0f;
+    return (int)m;
+}
+#if defined(__ANDROID__)
+JNIEXPORT jint JNICALL Java_dev_peanuts_Bridge_shownTimes(JNIEnv *env, jclass cls, jfloatArray out) {
+    (void)cls;
+    if (!out) return 0;
+    jsize n = (*env)->GetArrayLength(env, out); if (n > PN_FT_CAP) n = PN_FT_CAP;
+    float buf[PN_FT_CAP]; int m = pn_st_read(buf, (int)n);
+    if (m > 0) (*env)->SetFloatArrayRegion(env, out, 0, m, buf);
+    return (jint)m;
+}
+// out: [0] game frames a second, [1] frames shown a second (generated ones too), [2] GPU ms a frame (p50 over the last pace window), [3] the replay's CPU ms a frame,
+// [4] the pager's level (0 idle, 1 gentle, 2 urgent), [5] pipeline compile ms a frame, [6] the panel's refresh in ms, [7] the frame step's hold in vsyncs (0 none).
+// -1 for a figure not known. Returns 8 (fewer if out is shorter)
+int nxhost_fps(float *out, int n) __attribute__((weak));
+void vka_pace_pub(float *out, int n) __attribute__((weak));
+uint64_t vka_panel_vsync(void) __attribute__((weak));
+int nvn_fstep_hold(void) __attribute__((weak));
+JNIEXPORT jint JNICALL Java_dev_peanuts_Bridge_paceStats(JNIEnv *env, jclass cls, jfloatArray out) {
+    (void)cls;
+    if (!out) return 0;
+    float v[8] = {-1, -1, -1, -1, -1, -1, -1, -1}, f[6], p[4] = {-1, -1, -1, -1};
+    if (nxhost_fps && nxhost_fps(f, 6)) { v[0] = f[0]; v[1] = f[1]; }
+    if (vka_pace_pub) vka_pace_pub(p, 4);
+    v[2] = p[0]; v[3] = p[1]; v[4] = p[2]; v[5] = p[3];
+    if (vka_panel_vsync) { uint64_t r = vka_panel_vsync(); v[6] = r ? (float)(r / 1e6) : -1; }
+    if (nvn_fstep_hold) v[7] = (float)nvn_fstep_hold();
+    jsize n = (*env)->GetArrayLength(env, out); if (n > 8) n = 8;
+    (*env)->SetFloatArrayRegion(env, out, 0, n, v);
+    return (jint)n;
+}
+#endif

@@ -106,6 +106,24 @@ public final class GameStatsJvmTest {
         check(GameStats.aim(120, 1000f / 60f) == 60, "aim: far below the cap, the common rate");
         check(GameStats.aim(0, 1000f / 30f) == 30, "aim: no cap, the common rate");
         check(GameStats.aim(120, Float.NaN) == 0, "aim: no frames, none");
+        // PEANUTS(plus): the honest counters
+        float[] j = new float[3];
+        float[] even = new float[30]; for (int i = 0; i < 30; i++) even[i] = 50.1f;
+        check(GameStats.judder(even, 30, 16.7f, j) && j[0] < 0.01f && j[1] < 0.01f && j[2] == 0f, "judder: an even 3-refresh cadence");
+        float[] alt = new float[30]; for (int i = 0; i < 30; i++) alt[i] = i % 2 == 0 ? 50.1f : 66.8f;
+        check(GameStats.judder(alt, 30, 16.7f, j) && Math.abs(j[0] - 8.35f) < 0.05f && Math.abs(j[2] - 0.5f) < 1e-6 && Math.abs(j[1] - 16.7f) < 0.01f, "judder: 3 and 4 refreshes in turn");
+        float[] one = new float[30]; for (int i = 0; i < 30; i++) one[i] = i == 7 ? 100.2f : 50.1f;
+        check(GameStats.judder(one, 30, 16.7f, j) && Math.abs(j[2] - 1f / 30) < 1e-6, "judder: one long frame in 30");
+        check(!GameStats.judder(even, 5, 16.7f, j) && Float.isNaN(j[0]), "judder: too few frames");
+        check(GameStats.judder(even, 30, -1f, j) && Float.isNaN(j[2]) && j[0] < 0.01f, "judder: no refresh known");
+        check(GameStats.cause(0, 60, 0.5f, 60f, 55f, 20f, 0, 0f) == GameStats.GPU_BOUND, "cause: GPU time fills the frame");
+        check(GameStats.cause(0, 60, 0.5f, 60f, 20f, 55f, 0, 0f) == GameStats.CPU_BOUND, "cause: replay CPU fills the frame");
+        check(GameStats.cause(0, 60, 0.5f, 60f, 55f, 20f, 2, 0f) == GameStats.MEMORY, "cause: pager urgent before GPU");
+        check(GameStats.cause(0, 60, 0.5f, 60f, 55f, 20f, 2, 20f) == GameStats.COMPILING, "cause: compiling first");
+        check(GameStats.cause(2, 99, 0.5f, 60f, 55f, 20f, 2, 20f) == GameStats.THROTTLING, "cause: throttling over all");
+        check(GameStats.cause(1, 60, 0.95f, 60f, 55f, 20f, 0, 0f) == GameStats.WARM, "cause: on pace is no bottleneck");
+        check(GameStats.cause(0, -1, 0.5f, Float.NaN, -1f, -1f, -1, -1f) == GameStats.COOL, "cause: nothing read");
+        check(GameStats.causeName(GameStats.CPU_BOUND).equals("CPU-BOUND"), "cause name");
         System.out.println("ok");
     }
 }

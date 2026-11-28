@@ -2360,6 +2360,7 @@ static uint64_t g_fs_gcap;   // PEANUTS(plus): frames whose slowed-GPU report DM
 __attribute__((weak)) int vka_env_str(const char *key, char *out, size_t n);   // PEANUTS(plus): vk_android/vka_ctl.c (live control, env.txt, the profile's vk_tune); absent elsewhere
 static double env_num(const char *k, double def) { char b[64]; if (vka_env_str) return vka_env_str(k, b, sizeof b) ? strtod(b, NULL) : def; const char *e = getenv(k); return e && *e ? strtod(e, NULL) : def; }
 static _Atomic int g_fs_k;   // the hold presentation follows (0 = not decided yet)
+int nvn_fstep_hold(void) { return fstep_on() ? atomic_load(&g_fs_k) : 0; }   // PEANUTS(plus): the stats page (peanuts_frametime.c Bridge.paceStats)
 // The display link runs at 30 Hz at a 30 cap, except while the game fixes its own step at 1 (BotW's VFR override)
 int nvn_game_fps(void) { int c = fps_present_cap(); if (c) return c == 30 && atomic_load(&g_fs_k) == 1 && fstep_on() ? 60 : c; uint64_t s = atomic_load(&g_itv2_since); return g_hz > 0 && !g_display_mode && s && now_ns() - s >= 1000000000ull ? 30 : 60; }
 static void present_cfg(const win_t *o) {

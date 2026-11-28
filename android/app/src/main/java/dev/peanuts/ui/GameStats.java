@@ -126,6 +126,57 @@ public final class GameStats {
         return thermal;
     }
 
+    // PEANUTS(plus): the honest counters. Bridge.frameTimes is the time between the game's own presented frames (one a new game frame: generated frames are
+    // not in it), so fps() over it is the GAME frame rate; Bridge.shownTimes is how long each frame stayed on the panel (generated frames too), the DISPLAY side
+
+    /** Judder of the on-screen durations ms[0..n) (oldest first) on a panel refreshing every refreshMs: out[0] their standard deviation (ms), out[1] p95 less p50
+     *  (ms), out[2] the share (0..1) of frames that stayed a different number of refreshes than the most common count (off the steady cadence). false (out
+     *  NaN) with fewer than 8 frames */
+    public static boolean judder(float[] ms, int n, float refreshMs, float[] out) {
+        out[0] = out[1] = out[2] = Float.NaN;
+        int m = 0; double sum = 0, sq = 0;
+        float[] v = new float[Math.max(0, n)];
+        for (int i = 0; i < n; i++) if (ms[i] > 0f) { v[m++] = ms[i]; sum += ms[i]; sq += (double) ms[i] * ms[i]; }
+        if (m < 8) return false;
+        double mean = sum / m, var = sq / m - mean * mean;
+        out[0] = (float) Math.sqrt(Math.max(0, var));
+        float[] s = java.util.Arrays.copyOf(v, m); java.util.Arrays.sort(s);
+        out[1] = s[Math.min(m - 1, (int) (0.95 * (m - 1) + 0.5))] - s[(m - 1) / 2];
+        if (refreshMs > 0f) {
+            int[] cnt = new int[64]; int mode = 0;
+            for (int i = 0; i < m; i++) { int k = Math.min(63, Math.max(1, Math.round(v[i] / refreshMs))); if (++cnt[k] > cnt[mode]) mode = k; }
+            out[2] = 1f - (float) cnt[mode] / m;
+        }
+        return true;
+    }
+
+    /** The bottleneck: CPU_BOUND, MEMORY (the pager urgent), COMPILING (pipeline builds), as {@link #cause} adds to it */
+    public static final int CPU_BOUND = 4, MEMORY = 5, COMPILING = 6;
+
+    /**
+     * Why the game is slow, from the replay's own figures: THROTTLING first; then, while fewer than 90 % of the frames are on pace, COMPILING (pipeline builds a
+     * quarter of the frame or more), MEMORY (the pager urgent), GPU_BOUND (the GPU's time a frame is 85 % of the frame or more, or the GPU 95 % busy), CPU_BOUND
+     * (the replay's CPU time a frame is 85 % of it or more); else WARM or COOL. frameMs: the game's frame time; NaN or -1 for a figure not read
+     */
+    public static int cause(int thermal, int gpuBusy, float pace, float frameMs, float gpuMs, float cpuMs, int pager, float compileMs) {
+        if (thermal >= 2) return THROTTLING;
+        if (pace < 0.9f && frameMs > 0f) {
+            if (compileMs >= 0.25f * frameMs) return COMPILING;
+            if (pager >= 2) return MEMORY;
+            if (gpuMs >= 0.85f * frameMs || gpuBusy >= 95) return GPU_BOUND;
+            if (cpuMs >= 0.85f * frameMs) return CPU_BOUND;
+        }
+        return cause(thermal, gpuBusy, pace);
+    }
+
+    /** A state's pill text */
+    public static String causeName(int c) {
+        switch (c) {
+            case COOL: return "COOL"; case WARM: return "WARM"; case THROTTLING: return "THROTTLING"; case GPU_BOUND: return "GPU-BOUND";
+            case CPU_BOUND: return "CPU-BOUND"; case MEMORY: return "MEMORY"; case COMPILING: return "COMPILING"; default: return "";
+        }
+    }
+
     /** Whether the overlay over the game hides because the second screen shows the stats page (GameScreen, Hud.hideForStats): only while that page is really up */
     public static boolean hidesTop(boolean setting, boolean playing, boolean statsPage, boolean windowShown, boolean displayOn) {
         return setting && playing && statsPage && windowShown && displayOn;

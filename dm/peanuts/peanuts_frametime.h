@@ -16,3 +16,6 @@ void pn_ft_note(void);
 int pn_ft_read(float *out_ms, int n);
 // Empties the ring and forgets the last time (for tests)
 void pn_ft_reset(void);
+// PEANUTS(plus): the on-screen intervals ring (Bridge.shownTimes): one interval in ms (dropped unless 0 < ms <= 1000), and the newest min(n, stored) oldest first
+void pn_st_push_ms(double ms);
+int pn_st_read(float *out_ms, int n);

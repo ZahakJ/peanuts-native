@@ -34,6 +34,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -80,6 +81,11 @@ public final class StatsView extends FrameLayout {
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final float[] frames = new float[WINDOW];
+    // PEANUTS(plus): the honest counters' line (game and display rates apart, judder, the replay's GPU and CPU ms) and its figures (frameStats)
+    private TextView honest;
+    private final float[] shownBuf = new float[WINDOW], paceBuf = new float[8], jud = new float[3];
+    private float gpuMsNow = Float.NaN, cpuMsNow = Float.NaN, compileNow = Float.NaN, frameMsNow = Float.NaN;
+    private int pagerNow = -1;
     private final DeviceStats device = new DeviceStats(new File("/"));
     private final boolean night;   // the app's own theme
 
@@ -301,6 +307,14 @@ public final class StatsView extends FrameLayout {
             pl.bottomMargin = PUi.dp(c, simple ? 12 : 4);
             big.addView(pc, pl);
         }
+
+        // PEANUTS(plus): under the frame rate (the GAME's frames a second), one line: the frames the panel showed a second, the judder of their time on screen, the
+        // GPU's and the replay's CPU time a frame (frameStats)
+        honest = PUi.text(c, "", 11, R.color.bn_text_2, 500);
+        honest.setTypeface(Typeface.MONOSPACE);
+        honest.setSingleLine(true);
+        honest.setTextColor(labelCol);
+        { LinearLayout fb = column(c); fb.addView(fpsBlock, PUi.wrap()); PUi.add(fb, honest, 4, PUi.wrap()); fpsBlock = fb; }
 
         // the graph, its legend and its span; a tap switches 2 s / 30 s
         graph = new Graph(c);
@@ -631,6 +645,7 @@ public final class StatsView extends FrameLayout {
         vLow.setText(Float.isNaN(low) ? "—" : String.format(Locale.ROOT, "%.0f", low));
         vRun.setText(GameStats.clock(SystemClock.elapsedRealtime() - startedAt));
         graph.aim(tgt, Float.isNaN(low) ? Float.NaN : 1000f / low);
+        honest(fresh, rate);
         if (graph.longView) graphNote.setText(PUi.joined("last 30 s", "worst per ½ s"));
         else {
             int shownBars = Math.min(BARS, n);
@@ -638,6 +653,29 @@ public final class StatsView extends FrameLayout {
             for (int i = n - shownBars; i < n; i++) span += frames[i];
             graphNote.setText(shownBars == 0 ? "waiting for frames" : PUi.joined(String.format(Locale.ROOT, "last %.1f s", span / 1000f), "ms"));
         }
+    }
+
+    /** PEANUTS(plus): the honest line: shown fps, judder (stdev of the on-screen time, share of frames off the steady cadence), GPU and CPU ms a frame. Reads two small
+     *  rings and eight figures the replay keeps anyway; only while the page ticks */
+    private void honest(boolean fresh, float gameFps) {
+        int pn, sn;
+        try { pn = Bridge.paceStats(paceBuf); } catch (UnsatisfiedLinkError e) { pn = 0; }
+        try { sn = Math.min(Bridge.shownTimes(shownBuf), WINDOW); } catch (UnsatisfiedLinkError e) { sn = 0; }
+        frameMsNow = gameFps > 0f ? 1000f / gameFps : Float.NaN;
+        gpuMsNow = pn > 2 && paceBuf[2] >= 0f ? paceBuf[2] : Float.NaN;
+        cpuMsNow = pn > 3 && paceBuf[3] >= 0f ? paceBuf[3] : Float.NaN;
+        pagerNow = pn > 4 ? (int) paceBuf[4] : -1;
+        compileNow = pn > 5 && paceBuf[5] >= 0f ? paceBuf[5] : Float.NaN;
+        if (!fresh) { honest.setText(""); return; }
+        float refresh = pn > 6 && paceBuf[6] > 0f ? paceBuf[6] : 1000f / 60f;
+        int k = Math.min(sn, 60);
+        boolean j = GameStats.judder(java.util.Arrays.copyOfRange(shownBuf, sn - k, sn), k, refresh, jud);
+        List<CharSequence> p = new ArrayList<>();
+        if (pn > 1 && paceBuf[1] > 0f) p.add(String.format(Locale.ROOT, "shown %.0f", paceBuf[1]));
+        if (j) p.add(String.format(Locale.ROOT, "judder ±%.0fms %.0f%%", jud[0], Float.isNaN(jud[2]) ? 0f : jud[2] * 100f));
+        if (!Float.isNaN(gpuMsNow)) p.add(String.format(Locale.ROOT, "GPU %.0f", gpuMsNow));
+        if (!Float.isNaN(cpuMsNow)) p.add(String.format(Locale.ROOT, "CPU %.0fms", cpuMsNow));
+        honest.setText(PUi.joined(p.toArray(new CharSequence[0])));
     }
 
     /** The GPU, the CPU, the console mode and the state pill, once a second */
@@ -665,7 +703,7 @@ public final class StatsView extends FrameLayout {
 
     /** The state pill (GameStats.cause). A new cause shows once it has held two readings in a row, so a single slow second does not flash it */
     private void state() {
-        int now = GameStats.cause(thermal, gpuBusy, paceNow);
+        int now = GameStats.cause(thermal, gpuBusy, paceNow, frameMsNow, gpuMsNow, cpuMsNow, pagerNow, compileNow);   // PEANUTS(plus): the replay's own figures too
         boolean held = now == causeSeen;
         causeSeen = now;
         if (now == cause || (!held && cause != -1)) return;
@@ -673,7 +711,7 @@ public final class StatsView extends FrameLayout {
         View p = (View) thrText.getParent();
         p.setVisibility(now < 0 || !shown.contains(StatsConfig.PILLS) ? View.GONE : View.VISIBLE);
         if (now < 0) return;
-        thrText.setText(now == GameStats.COOL ? "COOL" : now == GameStats.WARM ? "WARM" : now == GameStats.THROTTLING ? "THROTTLING" : "GPU-BOUND");
+        thrText.setText(GameStats.causeName(now));   // PEANUTS(plus): CPU-BOUND, MEMORY, COMPILING too
         int col = now == GameStats.COOL ? good : now == GameStats.THROTTLING ? warnRed : warnYellow;
         thrDot.setBackground(PUi.round(col, PUi.dp(getContext(), 3), 0, 0));
     }

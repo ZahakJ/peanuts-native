@@ -29,7 +29,8 @@
 #include <time.h>
 
 __attribute__((weak)) void dm_guest_frame_tick(void) {}
-__attribute__((weak)) void peanuts_tick(void);   // PEANUTS: absent in a build without dm/peanuts
+__attribute__((weak)) void peanuts_tick(void);
+__attribute__((weak)) void pn_st_push_ms(double ms);   // PEANUTS(plus): dm/peanuts/peanuts_frametime.c   // PEANUTS: absent in a build without dm/peanuts
 __attribute__((weak)) int peanuts_ovl_corner(int slot, int dflt);   // PEANUTS: the stats block's corner chosen in the launcher (dm/peanuts/peanuts_graph.c); absent in a build without dm/peanuts
 
 // ---------- The window ----------
@@ -763,6 +764,7 @@ static void timing_poll(void) {
     VkPastPresentationTimingGOOGLE pt[16]; uint32_t n = 16;
     if (vk.vkGetPastPresentationTimingGOOGLE(V.dev, g_swap, &n, pt) < 0) return;
     for (uint32_t i = 0; i < n; i++) pres_note(pt[i].presentID, pt[i].actualPresentTime / 1e9);
+    { static uint64_t last; for (uint32_t i = 0; i < n; i++) { uint64_t a = pt[i].actualPresentTime; if (!a) continue; if (pn_st_push_ms && last && a > last) pn_st_push_ms((a - last) / 1e6); if (a > last) last = a; } }   // PEANUTS(plus): the stats page's judder (peanuts_frametime.c)
     for (uint32_t i = 0; i < n; i++) { uint64_t id = pt[i].presentID; if (id && g_qrel[id % PRING].n == id) vkql_seen(&g_ql, g_qrel[id % PRING].t, pt[i].actualPresentTime, g_panel.period, VKA_ENV("DM_VK_PRESENT_LOCK_WIN", 16), VKA_ENV("DM_VK_PRESENT_LOCK_MOVE", 1)); }
     if (g_panel.period) for (uint32_t i = 0; i < n; i++) if (pt[i].desiredPresentTime && pt[i].actualPresentTime) {
         int64_t r = (int64_t)g_panel.period, d = (int64_t)pt[i].actualPresentTime - (int64_t)pt[i].desiredPresentTime - r * g_grid_aim / 100;   // actual less the target

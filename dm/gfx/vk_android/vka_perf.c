@@ -353,6 +353,13 @@ static void pace_cost(uint64_t f, double nf, uint64_t draws, double rec_ms) {
     rtid = rt; etid = et; if (rok) r0 = r1; if (eok) e0 = e1; b0 = bg; p0 = pr; c0 = cm; sl0 = sl; jn0 = jn; ji0 = ji; ce0 = ce; cu0 = cu; cs0 = cs; ql0 = ql; qc0 = qc; qn0 = qn; for (int i = 0; i < 4; i++) qh0[i] = qh[i];
 }
 static int g_pace_cal;   // the last frame's GPU clock on the host's: 1 calibrated, 2 from the parts' hand-overs
+// PEANUTS(plus): the stats page's pace figures (peanuts_frametime.c Bridge.paceStats): GPU ms a frame (p50), the replay's CPU ms a frame, the pager's level, pipeline
+// compile ms a frame, as of the last pace window; -1 before the first or when the last is over 15 s old
+static float g_pub[4] = {-1, -1, -1, -1}; static _Atomic uint64_t g_pub_t;
+void vka_pace_pub(float *out, int n) {
+    uint64_t t = atomic_load_explicit(&g_pub_t, memory_order_acquire); int ok = t && now_ns() - t < 15000000000ull;
+    for (int i = 0; i < n && i < 4; i++) out[i] = ok ? g_pub[i] : -1;
+}
 static void pace_tick(double period_s) {
     static vkpace P; static uint64_t sampled;
     int ms = VKA_ENV("DM_VK_PACE_LOG", 5000); if (ms <= 0) return;
@@ -366,6 +373,12 @@ static void pace_tick(double period_s) {
     if (f > 10 && f - 10 > sampled) sampled = f - 10;
     if (now - P.t0 < (uint64_t)ms * 1000000ull) return;
     double s = (now - P.t0) / 1e9, nf = f > P.f0 ? (double)(f - P.f0) : 0;
+    {   // PEANUTS(plus): the stats page's figures (vka_pace_pub), once a pace window
+        extern _Atomic uint64_t vka_build_ns_total; extern _Atomic int vka_memtrim_level_pub; static uint64_t b0;
+        uint64_t b = atomic_load_explicit(&vka_build_ns_total, memory_order_relaxed);
+        g_pub[0] = (float)vkpace_pct(P.gpu_us, P.ng, 50); g_pub[1] = nf ? (float)((cpu - P.cpu0) / 1e6 / nf) : -1; g_pub[2] = (float)atomic_load_explicit(&vka_memtrim_level_pub, memory_order_relaxed);
+        g_pub[3] = nf ? (float)((b - b0) / 1e6 / nf) : -1; b0 = b; atomic_store_explicit(&g_pub_t, now, memory_order_release);
+    }
     char itv[96], cpus[160], gpus[48]; vkpace_intervals(&P, itv, sizeof itv); pace_cpu(cpus, sizeof cpus); pace_gpu(gpus, sizeof gpus);
     int fl = -1, flr = 0; const char *fk = vka_floor_state(&fl, &flr); int wfps = 0; double hz = 0; vka_present_rates(&wfps, &hz);
     float head; int th = pace_thermal(&head);

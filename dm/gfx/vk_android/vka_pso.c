@@ -549,6 +549,7 @@ static void vka_pso_wait_dump(void) {
 }
 void crash_set_wait_dump(void (*fn)(void));
 static void build_reg(void) { crash_set_wait_dump(vka_pso_wait_dump); }
+_Atomic uint64_t vka_build_ns_total;   // PEANUTS(plus): every pipeline build's time (build_end)
 static int build_begin(const char *what, uint64_t vs, uint64_t fs) {
     static pthread_once_t o = PTHREAD_ONCE_INIT; pthread_once(&o, build_reg);
     for (int i = 0; i < NBUILD; i++) { pid_t z = 0; if (atomic_compare_exchange_strong(&g_build[i].tid, &z, -1)) {
@@ -584,6 +585,7 @@ static void heavy_load(void) {
 static void build_end(int i) {
     if (i < 0) return;
     uint64_t vs = atomic_load(&g_build[i].vs), fs = atomic_load(&g_build[i].fs), age = now_ns() - atomic_load(&g_build[i].t0);
+    { extern _Atomic uint64_t vka_build_ns_total; atomic_fetch_add_explicit(&vka_build_ns_total, age, memory_order_relaxed); }   // PEANUTS(plus): the stats page's compile time (vka_perf.c vka_pace_pub)
     const char *what = atomic_load(&g_build[i].what);
     atomic_store(&g_build[i].tid, 0);
     int ms = VKA_ENV("DM_VK_PREWARM_HEAVY_MS", 1000);

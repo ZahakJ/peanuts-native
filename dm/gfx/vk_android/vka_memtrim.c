@@ -36,6 +36,7 @@ uint64_t vka_fileback_bytes(void);                                              
 uint64_t vka_fileback_flush(uintptr_t lo, uintptr_t hi);                                              // vka_mem.c
 void vka_tex_mem_ceiling(uint64_t bytes);                                                             // vka_tex.c
 
+_Atomic int vka_memtrim_level_pub;   // PEANUTS(plus): the pager's level for the stats page (vka_perf.c vka_pace_pub)
 static _Atomic int g_on;   // the pager runs (hints are taken only then)
 static pthread_mutex_t g_hmu = PTHREAD_MUTEX_INITIALIZER;
 static vkmt_range g_hint[VKMT_HINTS]; static uint32_t g_hint_w, g_hint_n; static uint64_t g_hint_lo, g_hint_hi;   // the ring; the guest block (hints outside it are dropped)
@@ -270,6 +271,7 @@ static void *mt_main(void *arg) {
           else if (raise && now - last_thrash >= 10000000000ull && now - last_raise_decay >= 10000000000ull) { raise = raise > 64 * VKMT_MIB ? raise - 64 * VKMT_MIB : 0; last_raise_decay = now; } }
         c.rss_target += raise;
         int level = pager ? vkmt_level(&s, &c, burst) : VKMT_NONE;
+        { extern _Atomic int vka_memtrim_level_pub; atomic_store_explicit(&vka_memtrim_level_pub, level, memory_order_relaxed); }   // PEANUTS(plus): the stats page
         // The image cache's ceiling (vka_tex.c): DM_MEM_TRIM_IMG_MB (1024) while urgent, twice that while gentle, held 20 s after
         if (pager) { int im = VKA_ENV("DM_MEM_TRIM_IMG_MB", 1024); uint64_t want = im <= 0 ? 0 : level == VKMT_URGENT ? (uint64_t)im << 20 : level == VKMT_GENTLE ? (uint64_t)im << 21 : 0;
           static uint64_t held; if (want && (!held || want < held || now >= ceil_until)) { held = want; ceil_until = now + 20000000000ull; vka_tex_mem_ceiling(held); }

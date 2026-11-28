@@ -30,6 +30,10 @@ public final class Bridge {
     public static native int haptic();
     /** The newest game frame times in ms into out, oldest first: how many were written (0 before the first frame; dm/peanuts/peanuts_jni.c) */
     public static native int frameTimes(float[] out);
+    /** PEANUTS(plus): how long each frame stayed on screen (the panel's present times; generated frames too), oldest first, ms; how many written */
+    public static native int shownTimes(float[] out);
+    /** PEANUTS(plus): game fps, shown fps, GPU ms, replay CPU ms, pager level, compile ms a frame, refresh ms, frame-step hold (-1 unknown); how many written */
+    public static native int paceStats(float[] out);
     /** Where the frame-time bars sit in the overlay's top-right bitmap, in its pixels: the host paints a new bar there on every game frame (dm/peanuts/peanuts_graph.c); 0 size = none */
     public static native void graphRect(int x, int y, int w, int h);
     /** The columns the host splits that box into, 1..48 (dm/peanuts/peanuts_graph.c pn_graph_bars): the table's 48, the pill's fewer */
