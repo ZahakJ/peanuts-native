@@ -26,6 +26,10 @@ static void fbl_pass_begin(void);   // PEANUTS: feedback loops (below, beside DY
 #include <stdlib.h>
 #include <time.h>
 #include <string.h>
+// PEANUTS(plus): guest reads that go through the kernel (process_vm_readv: the address is in no placed segment), by site: deferred texture handles, uniform words,
+// shader code; counted for the replay line (vka_exec.c), bytes in [1]
+_Atomic uint64_t vka_kread[3][2];
+#define KREAD(i, n) (atomic_fetch_add_explicit(&vka_kread[i][0], 1, memory_order_relaxed), atomic_fetch_add_explicit(&vka_kread[i][1], (uint64_t)(n), memory_order_relaxed))
 
 static VkCommandBuffer g_cb; static unsigned g_slot; static int g_prof, g_dyn_filter = 1, g_pass_keep = 1, g_vb_filter = 1;   // g_prof: this draw is timed (vka_draw)
 static int g_prof_all, g_prof_every;   // DM_VK_PROF: every draw timed; the pace line's sample (DM_VK_PACE_PROF): one draw in g_prof_every
@@ -116,7 +120,7 @@ int vka_state_op(vka_dstate *d, uint32_t op, const void *a) {
         if (b->defer && b->src && b->n) {   // BindTexturesDeferred: the handles as memory holds them now (nvn_mtl.m bh_fresh); placed guest memory read directly, else word by word through the fault-safe read
             uint32_t w[32];
             if (vka_addr(b->src, 4u * (uint64_t)b->n, NULL, NULL, NULL)) { memcpy(w, (const void *)(uintptr_t)b->src, 4 * (size_t)b->n); for (int k = 0; k < b->n; k++) h[k] = w[k]; }
-            else if (!plat_mem_read(b->src, w, 4 * (size_t)b->n)) for (int k = 0; k < b->n; k++) h[k] = w[k];   // one read for the run (they are in the game's heap; profile p2: 3.4 % in process_vm_readv)
+            else if (KREAD(0, 4 * (size_t)b->n), !plat_mem_read(b->src, w, 4 * (size_t)b->n)) for (int k = 0; k < b->n; k++) h[k] = w[k];   // one read for the run (they are in the game's heap; profile p2: 3.4 % in process_vm_readv)
             else for (int k = 0; k < b->n; k++) if (!plat_mem_read(b->src + 4u * k, &w[k], 4)) h[k] = w[k];   // a run across an unreadable page: word by word
         }
         if (b->stage >= 0 && b->stage < VKA_NSTAGE && b->first >= 0 && b->first + b->n <= VKA_NTEX) { memcpy(&d->b.tex[b->stage][b->first], h, 8 * (size_t)b->n); d->s_tex[b->stage] = vka_stamp(); }
@@ -1064,7 +1068,7 @@ static VkPrimitiveTopology topo_class(VkPrimitiveTopology t) {   // the pipeline
 
 // ---------- Guest memory as descriptors ----------
 static int cpu_read(uint64_t addr, void *out, size_t n) {   // guest bytes as the CPU sees them now, overlaid with any inline updates deferred in the open pass
-    int ok = vka_addr(addr, n, NULL, NULL, NULL) ? (memcpy(out, (const void *)(uintptr_t)addr, n), 1) : !plat_mem_read(addr, out, n);
+    int ok = vka_addr(addr, n, NULL, NULL, NULL) ? (memcpy(out, (const void *)(uintptr_t)addr, n), 1) : (KREAD(1, n), !plat_mem_read(addr, out, n));
     if (ok && UB.n) ub_apply(addr, out, n);
     return ok;
 }

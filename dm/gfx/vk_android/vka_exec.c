@@ -171,6 +171,14 @@ void mtl_set_frame(uint64_t f) {
           vka_rp_disc_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);   // PEANUTS: NVN discards (vka_rp_discard)
           vka_gbar_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
           oq_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
+          {   // PEANUTS(plus): guest reads through the kernel (vka_draw.c vka_kread)
+              extern _Atomic uint64_t vka_kread[3][2]; static uint64_t kr0[3][2]; uint64_t kr[3][2];
+              for (int i = 0; i < 3; i++) for (int j = 0; j < 2; j++) kr[i][j] = atomic_load_explicit(&vka_kread[i][j], memory_order_relaxed);
+              if (kr[0][0] + kr[1][0] + kr[2][0] > kr0[0][0] + kr0[1][0] + kr0[2][0])
+                  VLOG("guest reads through the kernel a frame (process_vm_readv): texture handles %.1f (%.0f B), uniform words %.1f (%.0f B), shader code %.1f (%.0f B)",
+                       (kr[0][0] - kr0[0][0]) / n, (kr[0][1] - kr0[0][1]) / n, (kr[1][0] - kr0[1][0]) / n, (kr[1][1] - kr0[1][1]) / n, (kr[2][0] - kr0[2][0]) / n, (kr[2][1] - kr0[2][1]) / n);
+              memcpy(kr0, kr, sizeof kr);
+          }
           { char rb[1400]; vka_rs_stats(rb, sizeof rb, n); if (rb[0]) VLOG("%s", rb); }   // PEANUTS: DM_RES_SCALE (vka_resscale.inc)
           { void vka_drv_memo_stats(char *b, size_t n); vka_drv_memo_stats(pb, sizeof pb); if (pb[0]) VLOG("%s", pb); }
           { void vka_tpl_stats(char *b, size_t n); vka_tpl_stats(pb, sizeof pb); if (pb[0]) VLOG("%s", pb); }

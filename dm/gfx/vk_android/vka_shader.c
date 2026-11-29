@@ -1133,6 +1133,7 @@ int vka_shaders_by_keys(const uint8_t md[6][8], unsigned n, vka_shader *sh[VKA_N
 
 static int mem_read(uint64_t addr, void *out, size_t n) {
     if (vka_addr(addr, n, NULL, NULL, NULL)) { memcpy(out, (const void *)(uintptr_t)addr, n); return 1; }
+    extern _Atomic uint64_t vka_kread[3][2]; atomic_fetch_add_explicit(&vka_kread[2][0], 1, memory_order_relaxed); atomic_fetch_add_explicit(&vka_kread[2][1], n, memory_order_relaxed);   // PEANUTS(plus)
     return !plat_mem_read(addr, out, n);
 }
 
