@@ -336,6 +336,13 @@ int main(void) {
         snprintf(b, sizeof b, "  then 1.55-vsync work holds 2, on time (k %d, downs %llu, failed %llu, late %llu)", m.s.k, (unsigned long long)m.s.downs, (unsigned long long)m.s.failed, (unsigned long long)(m.s.late - late0));
         check(m.s.k == 2 && m.s.downs == 2 && m.s.failed == 0 && m.s.late == late0 && m.s.ups == u3, b);
     }
+    {   // PEANUTS(plus): memo: 2.7-vsync frames (45 ms) at hold 4 fit 3 (50 ms) but not at 0.85 of it: with memo (fit 0.95) the hold comes down to 3 and stays, on time
+        for (int mo = 1; mo >= 0; mo--) {
+            sim m = {0}; m.s.kcap = 4; m.s.memo = mo; run(&m, 60, 0.5, 1, 4, 0); run(&m, 120, 4.5, 1, 4, 0); uint64_t l0 = m.s.late; run(&m, 1200, 2.7, 1, 4, 0);
+            snprintf(b, sizeof b, "memo %d: 2.7-vsync frames after a load: k %d, late %llu, failed %llu", mo, m.s.k, (unsigned long long)(m.s.late - l0), (unsigned long long)m.s.failed);
+            check(mo ? m.s.k == 3 && m.s.failed == 0 : m.s.k == 4, b);
+        }
+    }
     {   // PEANUTS(plus): memo: a game whose frames wait on their own GPU work runs longer at hold 2 than its cost says (cost 1.6 vsyncs, 2.3 on screen at hold 2):
         // one failed trial, then hold 3 stays; without memo a trial every 8 s, three late frames each
         for (int mo = 1; mo >= 0; mo--) {

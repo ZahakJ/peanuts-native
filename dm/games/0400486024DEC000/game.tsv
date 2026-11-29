@@ -71,9 +71,9 @@ vk_opt	mesh_rc mesh_rt mesh_rtx mesh_pack pass_split_busy mesh_sg_lds
 # PEANUTS(plus) plus78: DM_VK_PSB_TUNE=1, the guest + delta helpers' word loads as one vector load a run (vka_spvpsb.c): the model vertex shader b1f06157308e3b22 6,334 -> 3,436
 # instructions, spill stores 340 -> 4 (48 registers, 4 waves either way); standing in Kokiri Forest on the AYN Thor (Turnip T30, plus77) its two draws (106,002 vertices)
 # 12.4 -> 0.6 ms, GPU busy 52.5-53.8 -> 37.6 ms a frame, the picture the same (a diff no larger than two baseline runs'). DM_VK_PSB_TUNE=2 (read-only blocks) changed no instruction
-# PEANUTS(plus) plus79: DM_VK_FSTEP_ACQ_PACE=1, the frame step counts the waits on the acquired texture as pacing and remembers a failed trial: plus78 (GPU 27-36 ms
-# after the sky fix) stayed at hold 4 (15 fps) for good, its frames waiting 50-80 ms on GPU fences; a live A/B of the longest hold gave 19.8 fps at 3, 21.6 at 2
-vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_OQ_REUSE=2 DM_VK_GDELTA=1 DM_VK_PSB_TUNE=1 DM_VK_FSTEP_ACQ_PACE=1 DM_VK_FSTEP_GPU_SLOW_MAX=3 DM_VK_FSTEP_MAX=4 DM_VK_MEM_TRIM_SIZE_AVAIL_PCT=0
+# PEANUTS(plus) plus79: DM_VK_FSTEP_MEMO=1, fit trials at 0.95 of the shorter hold and a failed one remembered (no retry until the cost falls 10 %): plus78 (GPU 27-41 ms
+# after the sky fix) stayed at hold 4 (15 fps) for good, its game thread waiting on its own GPU work; a live A/B of the longest hold gave 19.8 fps at 3, 21.6 at 2
+vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_OQ_REUSE=2 DM_VK_GDELTA=1 DM_VK_PSB_TUNE=1 DM_VK_FSTEP_MEMO=1 DM_VK_FSTEP_GPU_SLOW_MAX=3 DM_VK_FSTEP_MAX=4 DM_VK_MEM_TRIM_SIZE_AVAIL_PCT=0
 
 # ---- Shader split (shader_split.py) ----
 shader_groups	/Shader/=shader /Effect/=effect /Lib/=lib /UI/=layout

@@ -1136,7 +1136,6 @@ NVN(nvnCommandBufferSaveZCullData, void, NVNcommandBuffer *c, NVNbufferAddress a
 // depth-stencil state still does. The host does no ZCull, so there is nothing to set (Donkey Kong Bananza: EQUAL, 0xff)
 NVN_NOPROTO(nvnCommandBufferSetStencilCullCriteria, void, NVNcommandBuffer *c, int func, int ref) { (void)c; (void)func; (void)ref; }
 static _Atomic uint64_t g_sync_ns;
-static _Atomic uint64_t g_fs_acq_ns, g_fs_acq_sum, g_fs_acq_n;   // PEANUTS(plus): SyncWait on acquire syncs since the frame step last looked (fstep_tick, DM_VK_FSTEP_ACQ_PACE)
 // SyncWait's answers by kind, and QueueFinish calls, for diagnostics (vka_draw.c, DM_VK_DISP_OBJ): [0] already signaled, [1] satisfied after a wait, [2] timed out on a fenced
 // sync, [3] a sync never fenced (timed out at once), [4] QueueFinish
 _Atomic uint64_t nvn_sync_wait_n[5];
@@ -1146,7 +1145,6 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
     int (*w)(uint64_t, uint64_t) = o->fenced == 2 ? mtl_wait_acq : mtl_wait;
     if (w(o->fence, 0)) { atomic_fetch_add_explicit(&nvn_sync_wait_n[0], 1, memory_order_relaxed); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
     uint64_t t0 = now_ns(); int ok = w(o->fence, timeout); atomic_fetch_add(&g_sync_ns, now_ns() - t0);   // the frame's blocked SyncWait time (@sync_ms)
-    if (o->fenced == 2) atomic_fetch_add_explicit(&g_fs_acq_ns, now_ns() - t0, memory_order_relaxed);   // PEANUTS(plus)
     atomic_fetch_add_explicit(&nvn_sync_wait_n[ok ? 1 : 2], 1, memory_order_relaxed);
     return ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
 }
@@ -2464,12 +2462,10 @@ static void fstep_tick(const win_t *o, int c) {
     uint64_t st = g_fs_start ? g_fs_start : now_ns(), pw = g_fs_wait; g_fs_start = g_fs_wait = 0;
     double shown = prev ? (st - prev) / v : 0, gpu = 0; prev = st;
     for (uint64_t f = g_frame; f-- > 0 && g_frame - f <= 8;) { double g = mtl_gpu_ms(f); if (g >= 0) { gpu = g * 1e6 / v; break; } }
-    // PEANUTS(plus): DM_VK_FSTEP_ACQ_PACE=1 (live; default 0; the profile's vk_tune may set it): the game's waits on the acquired texture's sync count as pacing, not work.
-    // On the Vulkan replay that sync is the image's last present (vka_present.c mtl_acquire_fence), so at a long hold the game waits there for the screen: Ocarina of Time at
-    // hold 4 with 27 ms of GPU work waited 50-80 ms a frame on GPU fences, its cost read above 2.55 vsyncs and the hold never came down to 3 (20 fps) or 2
-    { static int ap, nchk; if (nchk++ % 60 == 0) ap = env_num("DM_VK_FSTEP_ACQ_PACE", 0) > 0; uint64_t aw = atomic_exchange_explicit(&g_fs_acq_ns, 0, memory_order_relaxed);
-      g_fs.memo = ap;   // and a failed fit trial is not retried at the same cost (nvn_fstep.h memo)
-      if (shown > 0) { uint64_t room = (uint64_t)(shown * v) > pw ? (uint64_t)(shown * v) - pw : 0; if (aw > room) aw = room; if (ap) pw += aw; atomic_fetch_add_explicit(&g_fs_acq_sum, aw, memory_order_relaxed); atomic_fetch_add_explicit(&g_fs_acq_n, 1, memory_order_relaxed); } }
+    // PEANUTS(plus): DM_VK_FSTEP_MEMO=1 (live; default 0; the profile's vk_tune may set it): fit trials at 0.95 of the shorter hold, and one that failed is not tried again at
+    // that hold until the cost falls to 0.9 of what it failed at (nvn_fstep.h memo). Ocarina of Time after its sky fix: 35.7 ms of GPU held 3 vsyncs (19.8 fps) in a live A/B,
+    // yet the frames at hold 4 cost more than 0.85 of 3 vsyncs (its game thread waits on its own GPU work), so the hold stayed 4 (15 fps) for good
+    { static int nchk; if (nchk++ % 60 == 0) g_fs.memo = env_num("DM_VK_FSTEP_MEMO", 0) > 0; }
     double cpu = shown - pw / v, cost = cpu > gpu ? cpu : gpu;
     // PEANUTS(plus): DM_VK_FSTEP_MAX=<n> (live; default 3; the profile's vk_tune may set it, at most FSTEP_LIMIT 4): the longest hold. Ocarina of Time at 57 ms of GPU a
     // frame could not hold 3 vsyncs (50 ms): its frames showed for 3, 4 and 5 refreshes in turn (on-screen stdev 22 ms) and its game time ran at 0.74 of real time
@@ -2522,8 +2518,7 @@ static void fstep_tick(const win_t *o, int c) {
         if (t0) LOG("[nvn] frame step: game time %.2f s in %.2f s (%.3f of real time); held 1 / 2 / 3 / 4 vsyncs %llu / %llu / %llu / %llu frames, %llu late, %llu vsyncs paid back, %.0f dropped, %llu up / %llu down (%llu probes, %llu failed trials; %llu frames a slowed-GPU probe was not started for: DM_VK_FSTEP_GPU_SLOW_MAX)",
                     (vs - v0) / 60.0, (t - t0) / 1e9, (vs - v0) / 60.0 / ((t - t0) / 1e9), (unsigned long long)held[1], (unsigned long long)held[2], (unsigned long long)held[3], (unsigned long long)held[4],
                     (unsigned long long)g_fs.late, (unsigned long long)g_fs.paid, g_fs.dropped, (unsigned long long)g_fs.ups, (unsigned long long)g_fs.downs, (unsigned long long)g_fs.probes, (unsigned long long)g_fs.failed, (unsigned long long)g_fs_gcap);
-        { uint64_t an = atomic_exchange_explicit(&g_fs_acq_n, 0, memory_order_relaxed), as = atomic_exchange_explicit(&g_fs_acq_sum, 0, memory_order_relaxed);   // PEANUTS(plus)
-          if (an) LOG("[nvn] frame step: waits on the acquired texture %.1f ms a frame over %llu frames, %s (DM_VK_FSTEP_ACQ_PACE)", as / 1e6 / an, (unsigned long long)an, env_num("DM_VK_FSTEP_ACQ_PACE", 0) > 0 ? "counted as pacing" : "counted as work"); }
+        if (g_fs.memo) LOG("[nvn] frame step: hold %d, cost of its frames on time %.2f vsyncs (GPU %.2f); a trial failed at hold %d from cost %.2f (DM_VK_FSTEP_MEMO)", g_fs.k, g_fs.ccur, g_fg.cur, g_fs.fk, g_fs.fcost);   // PEANUTS(plus)
         t0 = t; v0 = vs; memset(held, 0, sizeof held);
     }
 }

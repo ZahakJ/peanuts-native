@@ -34,12 +34,13 @@
 #define FSTEP_SAME 1.1        // the cost at the longer hold against the cost that held kmin: at most this much is the same scene (BotW at hold 2: 1.0–1.07 times its hold-1 GPU time)
 #define FSTEP_RETRY 0.9       // PEANUTS(plus): with memo, the share of a failed fit trial's cost the cost must fall to before that hold is tried again (a game whose frames
                               // wait on their own GPU work runs longer than its cost says: Ocarina of Time at 1.6 vsyncs of cost could not hold 2, and a trial every 8 s was a stutter)
+#define FSTEP_FIT_MEMO 0.95   // PEANUTS(plus): with memo, the fit a trial needs (a failed one is tried once, not every few seconds, so the trial may be bolder)
 
 typedef struct {
     int k, step;              // vsyncs each frame stays on screen; the step handed to the game for the next frame (k, or k + 1 while paying back)
     int kmin;                 // the last call's kmin (a lower one takes effect at once)
     int kcap;                 // PEANUTS(plus): the largest hold and step (0 = FSTEP_MAX; at most FSTEP_LIMIT), set by the caller
-    int memo;                 // PEANUTS(plus): 1 = a fit trial that failed is not tried again at its hold until the cost is FSTEP_RETRY of what it was (set by the caller)
+    int memo;                 // PEANUTS(plus): 1 = fit trials at FSTEP_FIT_MEMO, and one that failed is not tried again at its hold until the cost is FSTEP_RETRY of what it was (set by the caller)
     int fk; double fcost, tcost;   // PEANUTS(plus): the hold a fit trial failed at (0 = none) and the cost it was started at; the cost the trial in progress was started at
     double debt;              // real time the game is behind, in vsyncs
     int late_run, fit_run, trial;   // late frames in a row; frames in a row whose cost fits k − 1; frames left of a trial at k − 1 (0 = none)
@@ -118,7 +119,7 @@ static inline int nvn_fstep_next(nvn_fstep *s, double shown, double cost, int km
         if (held == kmin && s->run >= FSTEP_HOLD_MAX) s->cref = s->crun;   // kmin held 8 s at this cost
         s->k = want; s->ups++; s->late_run = s->fit_run = 0; s->since = 0; s->probe = 0;
     } else if (s->trial && !grace && !--s->trial) { if (s->probe) { s->probe = 2; s->since = 0; } else { s->hold = FSTEP_HOLD0; s->fk = 0; } }   // the trial held (a probe's run at kmin is judged at the next step up)
-    if (!late) s->fit_run = s->k > kmin && cost <= FSTEP_FIT * (s->k - 1) ? s->fit_run + 1 : 0;
+    if (!late) s->fit_run = s->k > kmin && cost <= (s->memo ? FSTEP_FIT_MEMO : FSTEP_FIT) * (s->k - 1) ? s->fit_run + 1 : 0;
     if (s->fit_run >= FSTEP_RUN && s->since >= s->hold && !s->trial && !(s->memo && s->fk == s->k - 1 && s->ccur > FSTEP_RETRY * s->fcost)) { s->k--; s->downs++; s->trial = FSTEP_RUN; s->fit_run = 0; s->tcost = s->ccur; }
     else if ((slow || nvn_fstep_same(s)) && s->k > kmin && s->since >= s->hold && !s->trial) {   // probe: straight to kmin, so the controller sees the whole deadline
         s->k = kmin; s->downs++; s->probes++; s->trial = FSTEP_RUN; s->probe = 1; s->grace = FSTEP_GRACE; s->fit_run = s->late_run = 0;
