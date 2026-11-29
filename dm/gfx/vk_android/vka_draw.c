@@ -614,9 +614,22 @@ static inline void rs_sc(const p_scissor *sc, int rsc, int64_t *x0, int64_t *y0,
     if (rsc) { vkrs_span(x0, x1, vka_rs_q); vkrs_span(y0, y1, vka_rs_q); }
 }
 // PEANUTS end
+// PEANUTS(plus): with DM_VK_RP_WHY, why rp_begin ends a pass of that size (the first 24): what differs between the open pass's targets and the draw's, or the area
+static void rp_why_begin(const p_set_rt *rt, int has_rt, int same) {
+    static int w = -1, h, n; if (w < 0) { const char *e = getenv("DM_VK_RP_WHY"); w = 0; if (e) sscanf(e, "%dx%d", &w, &h); }
+    if (!w || (int)R.full_w != w || (int)R.full_h != h || n >= 24) return;
+    n++;
+    if (same) { VLOG("pass end of %dx%d at a draw: same targets, its scissor does not fit the area (%u x %u)", w, h, R.area.extent.width, R.area.extent.height); return; }
+    if (!has_rt || !R.has_rt) { VLOG("pass end of %dx%d at a draw: targets %d -> %d", w, h, R.has_rt, has_rt); return; }
+    VLOG("pass end of %dx%d at a draw: n %d -> %d, depth %p -> %p, dview %d -> %d (same %d), c0 %p -> %p, cview0 %d -> %d (same %d: level %u/%u layers %u+%u/%u+%u fmt %u/%u target %u/%u)",
+         w, h, R.rt.n, rt->n, (const void *)R.rt.depth, (const void *)rt->depth, R.rt.has_dview, rt->has_dview, R.rt.has_dview && rt->has_dview ? view_same(&R.rt.dview, &rt->dview) : -1,
+         (const void *)R.rt.color[0], (const void *)rt->color[0], R.rt.has_cview[0], rt->has_cview[0], R.rt.has_cview[0] && rt->has_cview[0] ? view_same(&R.rt.cview[0], &rt->cview[0]) : -1,
+         R.rt.cview[0].base_level, rt->cview[0].base_level, R.rt.cview[0].min_layer, R.rt.cview[0].nlayers, rt->cview[0].min_layer, rt->cview[0].nlayers,
+         R.rt.cview[0].format, rt->cview[0].format, R.rt.cview[0].target, rt->cview[0].target);
+}
 // Opens the pass over the bound targets: 0 = it cannot (no target can be an attachment), logged
 static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const vka_dstate *d) {
-    if (R.on) { if (!g_pass_keep || (rt_same(rt, has_rt, &R.rt, R.has_rt) && rp_area_fits(sc, has_sc, d, rt, has_rt))) return 1; vka_rp_end(); }   // a new SET_RT of other targets ends the pass at its first draw (exec does not)   // a new SET_RT of other targets ends the pass at its first draw (exec does not)
+    if (R.on) { if (!g_pass_keep || (rt_same(rt, has_rt, &R.rt, R.has_rt) && rp_area_fits(sc, has_sc, d, rt, has_rt))) return 1; rp_why_begin(rt, has_rt, rt_same(rt, has_rt, &R.rt, R.has_rt)); vka_rp_end(); }   // a new SET_RT of other targets ends the pass at its first draw (exec does not)   // a new SET_RT of other targets ends the pass at its first draw (exec does not)
     if (PC.n && !rt_same(rt, has_rt, &PC.rt, 1)) pc_flush();                             // clears of other targets: done before
     // PEANUTS begin: the targets at one scale before the pass is laid out over them (DM_RES_SCALE)
     int rs = vka_rs_on() ? vka_rp_rs(rt, has_rt) : 0;
