@@ -14,6 +14,13 @@ void ndsr_store(ivec2 p, vec3 c) {
     if (SQ) c *= c;
     imageStore(dst, p, uvec4(ndsr_uf(c.r, 4u, 0x7bfu) | ndsr_uf(c.g, 4u, 0x7bfu) << 11 | ndsr_uf(c.b, 5u, 0x3dfu) << 22, 0u, 0u, 0u));
 }
+#elif defined(NDSR_RGBA8)
+// PEANUTS(plus): an RGBA8 output (Star Fox's NDSR network ddc729bcdb4c8df9 writes the RGBA8 sRGB texture its post chain reads): through its UNORM storage view, encoded
+// by the shader when the texture is sRGB (specialization constant 1); alpha 1
+layout(constant_id = 1) const bool SRGB = false;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D dst;
+vec3 ndsr_enc(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c)); }
+void ndsr_store(ivec2 p, vec3 c) { if (SQ) c *= c; c = clamp(mix(c, vec3(0.0), isnan(c)), 0.0, 1.0); if (SRGB) c = ndsr_enc(c); imageStore(dst, p, vec4(c, 1.0)); }
 #elif defined(NDSR_MID)
 layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D dst;
 void ndsr_store(ivec2 p, vec3 c) { if (SQ) c *= c; imageStore(dst, p, vec4(c, 1.0)); }   // (RGBA16F: signed, kept as it is for RCAS)

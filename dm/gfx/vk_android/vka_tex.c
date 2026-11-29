@@ -3740,6 +3740,16 @@ VkFormat vka_tex_id_vkfmt(int id) {
     pthread_mutex_unlock(&g_tmu);
     return r;
 }
+// PEANUTS(plus): whether texture ID id is an sRGB texture (its view's NVN format, else its own): the replay stores those as their UNORM twin, so a shader that writes one
+// through a storage view (vka_draw.c ndsr_sgsr) must encode itself
+int vka_tex_id_srgb(int id) {
+    pthread_mutex_lock(&g_tmu);
+    int r = 0;
+    const treg_ent *e = treg_lookup(id);
+    if (id > 0 && e->t.serial) { vka_fmt f; if (vka_fmt_of(e->has_v && e->v.set_format ? e->v.format : e->t.d.format, &f)) r = f.srgb != 0; }
+    pthread_mutex_unlock(&g_tmu);
+    return r;
+}
 // PEANUTS: a buffer texture as a texel buffer (a shader's UNIFORM_TEXEL_BUFFER or STORAGE_TEXEL_BUFFER binding, vka_draw.c tbuf_view): where its elements are in guest memory, the
 // bytes they take and the format they are read in. want: the numeric class the shader declares (0 float, 1 uint, 2 sint; a texture of another class of the same texel size is read
 // through its class twin, as a texture's view is). 0 when the ID is no buffer texture (a 1D or 2D texture there reads as unbound), the format has no texel buffer use, or it is not

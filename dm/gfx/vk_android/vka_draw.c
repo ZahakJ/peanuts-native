@@ -3561,23 +3561,24 @@ static int ndsr_iface(const vka_shader *s) {
 // sharpening in one compute pass, made for Adreno. The same contract as FSR's passes (ndsr_fsr): the layouts, sampler and pass of nf_ready / nf_pass, the stores of
 // fsr/ndsr_out.h (B10G11R11 as floats where it has storage use, else packed words through an R32_UINT view), sq squares at the end. 0 = not done: the caller runs FSR 1
 #include "vka_ndsr_sgsr.h"
-static struct { VkPipeline p[2][2]; signed char bad[2][2]; } g_sg;   // [packed][sq]
+static struct { VkPipeline p[3][2][2]; signed char bad[3][2][2]; } g_sg;   // [store: floats, packed, RGBA8][sq][sRGB]
 static int ndsr_sgsr(int tin, int tout, vka_img *a, vka_img *b, VkFormat fb, int sq) {   // fb: the output texture's format (vka_tex_id_vkfmt)
-    if (!nf_ready() || fb != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || !(a->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) return 0;
+    int rgba8 = fb == VK_FORMAT_R8G8B8A8_UNORM || fb == VK_FORMAT_R8G8B8A8_SRGB;   // PEANUTS(plus): Star Fox's RGBA8 output (DM_VK_NDSR_RGBA8)
+    if (!nf_ready() || (fb != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !rgba8) || !(a->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) return 0;
     static int st_ok = -1;
-    if (st_ok < 0) { VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, fb, &fp); st_ok = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0; }
-    int packed = !st_ok;
-    VkPipeline *pp = &g_sg.p[packed][sq];
-    if (!*pp && !g_sg.bad[packed][sq]) {   // made at first use, by store and input encoding (specialization constant 0)
-        VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = packed ? sizeof vka_ndsr_sgsr_packed : sizeof vka_ndsr_sgsr,
-                                       .pCode = packed ? vka_ndsr_sgsr_packed : vka_ndsr_sgsr};
+    if (st_ok < 0) { VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, VK_FORMAT_B10G11R11_UFLOAT_PACK32, &fp); st_ok = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0; }
+    int packed = !rgba8 && !st_ok, store = rgba8 ? 2 : packed, srgb = rgba8 && vka_tex_id_srgb(tout);
+    VkPipeline *pp = &g_sg.p[store][sq][srgb];
+    if (!*pp && !g_sg.bad[store][sq][srgb]) {   // made at first use, by store, input encoding (specialization constant 0) and sRGB output (1)
+        VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = store == 2 ? sizeof vka_ndsr_sgsr_rgba8 : packed ? sizeof vka_ndsr_sgsr_packed : sizeof vka_ndsr_sgsr,
+                                       .pCode = store == 2 ? vka_ndsr_sgsr_rgba8 : packed ? vka_ndsr_sgsr_packed : vka_ndsr_sgsr};
         VkShaderModule m = VK_NULL_HANDLE; VkResult r = vk.vkCreateShaderModule(V.dev, &mi, NULL, &m);
-        uint32_t sv = (uint32_t)sq; VkSpecializationMapEntry se = {0, 0, 4}; VkSpecializationInfo spi = {1, &se, sizeof sv, &sv};
+        uint32_t sv[2] = {(uint32_t)sq, (uint32_t)srgb}; VkSpecializationMapEntry se[2] = {{0, 0, 4}, {1, 4, 4}}; VkSpecializationInfo spi = {store == 2 ? 2u : 1u, se, store == 2 ? sizeof sv : 4, sv};
         VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
                                           .module = m, .pName = "main", .pSpecializationInfo = &spi}, .layout = g_nf.lay};
         if (!r) r = vk.vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &ci, NULL, pp);
         if (m) vk.vkDestroyShaderModule(V.dev, m, NULL);
-        if (r) { *pp = VK_NULL_HANDLE; g_sg.bad[packed][sq] = 1; VRED("NDSR SGSR: pipeline (%s, input %s): %d: FSR 1 instead", packed ? "packed" : "floats", sq ? "sqrt" : "linear", r); }
+        if (r) { *pp = VK_NULL_HANDLE; g_sg.bad[store][sq][srgb] = 1; VRED("NDSR SGSR: pipeline (%s, input %s): %d: FSR 1 instead", store == 2 ? "RGBA8" : packed ? "packed" : "floats", sq ? "sqrt" : "linear", r); }
     }
     if (!*pp) return 0;
     VkImageLayout la = VK_IMAGE_LAYOUT_GENERAL, lb = VK_IMAGE_LAYOUT_GENERAL;
@@ -3590,10 +3591,10 @@ static int ndsr_sgsr(int tin, int tout, vka_img *a, vka_img *b, VkFormat fb, int
     vka_gp_tag("upscaler NDSR SGSR 1");   // PEANUTS: DM_VK_GPUPROF
     nf_pass(*pp, va, la, vb, lb, pc, b->w, b->h);
     vka_barrier(g_cb);
-    static uint32_t lw, lh, lo, lk; if (a->w != lw || a->h != lh || b->w != lo || (uint32_t)(sq << 1 | packed) != lk) {   // logged again at every size or mode change
-        lw = a->w; lh = a->h; lo = b->w; lk = (uint32_t)(sq << 1 | packed);
+    static uint32_t lw, lh, lo, lk; if (a->w != lw || a->h != lh || b->w != lo || (uint32_t)(srgb << 4 | store << 2 | sq) != lk) {   // logged again at every size or mode change
+        lw = a->w; lh = a->h; lo = b->w; lk = (uint32_t)(srgb << 4 | store << 2 | sq);
         VLOG("NDSR upscaler replaced by SGSR 1: %ux%u -> %ux%u, input %s, output %s (DM_VK_NDSR: 0 the game's network, 1 the stretch, 2 FSR 1, 3 nearest, 4 SGSR 1)",
-             a->w, a->h, b->w, b->h, sq ? "sqrt(colour), squared at the end" : "linear", packed ? "packed words (R32_UINT view)" : "floats"); }
+             a->w, a->h, b->w, b->h, sq ? "sqrt(colour), squared at the end" : "linear", store == 2 ? (srgb ? "RGBA8, sRGB-encoded" : "RGBA8") : packed ? "packed words (R32_UINT view)" : "floats"); }
     return 1;
 }
 // ---------- Dispatch order ----------
@@ -3828,9 +3829,13 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
         VkFormat fa = tin ? vka_tex_id_vkfmt(tin) : VK_FORMAT_UNDEFINED, fb = tout ? vka_tex_id_vkfmt(tout) : VK_FORMAT_UNDEFINED;
         int sq = -1; char iv[16];
         if (a) sq = fa == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || known ? 0 : fa == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 ? 1 : -1;
+        // PEANUTS(plus): DM_VK_NDSR_RGBA8=1 (live; Star Fox's profile vk_tune): a network from RGBA16F colour to an RGBA8 texture (Star Fox's ddc729bcdb4c8df9 behind its DLSS:
+        // 15 ms of the Thor's GPU a frame emulated) may be replaced too, by SGSR 1 only (it stores RGBA8, encoding an sRGB texture itself)
+        int rgba8 = !known && VKA_ENV("DM_VK_NDSR_RGBA8", 0) && fa == VK_FORMAT_R16G16B16A16_SFLOAT && (fb == VK_FORMAT_R8G8B8A8_UNORM || fb == VK_FORMAT_R8G8B8A8_SRGB);
+        if (a && rgba8) sq = 0;
         if (vka_env_str("DM_VK_NDSR_INPUT", iv, sizeof iv) > 0 && iv[0]) sq = !strcmp(iv, "sqrt") ? 1 : !strcmp(iv, "linear") ? 0 : sq;
         int fits = a && b && sq >= 0 && a->aspect == VK_IMAGE_ASPECT_COLOR_BIT && b->aspect == VK_IMAGE_ASPECT_COLOR_BIT && a->samples <= 1 && b->samples <= 1
-                   && (known || fb == VK_FORMAT_B10G11R11_UFLOAT_PACK32);
+                   && (known || fb == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || rgba8);
         if (fits) atomic_store_explicit(&g_ndsr_fits, 1, memory_order_relaxed);
         if (!on) goto ndsr_net;   // DM_VK_NDSR=0: the network itself
         if (a && b && !fits) { static uint64_t seen[16]; int k = 0; for (; k < 16 && seen[k] && seen[k] != sh[5]->key; k++) {}
@@ -3841,7 +3846,8 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
                 && (fb.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT);
           if (!fmt_ok) VRED("NDSR blit: format %d -> %d cannot be blitted with a linear filter on this device: FSR or the network (DM_VK_NDSR)", a->f.vk, b->f.vk);
         }
-        if (fits && mode == 4 && (ndsr_sgsr(tin, tout, a, b, fb, sq) || ndsr_fsr(tin, tout, a, b, fb, sq, 0))) { g_dispatches++; return; }   // SGSR 1, else FSR 1
+        if (fits && mode == 4 && (ndsr_sgsr(tin, tout, a, b, fb, sq) || (!rgba8 && ndsr_fsr(tin, tout, a, b, fb, sq, 0)))) { g_dispatches++; return; }   // SGSR 1, else FSR 1
+        if (rgba8) goto ndsr_net;   // (the RGBA8 output: SGSR 1 or the network)
         // FSR 1, or for sqrt(colour) every mode (a blit cannot square), as compute passes; then the blit; else the network
         if (fits && (mode == 2 || sq) && ndsr_fsr(tin, tout, a, b, fb, sq, mode == 2 ? 0 : mode == 3 ? 2 : 1)) { g_dispatches++; return; }
         if (fits && !sq && fmt_ok > 0 && a->f.vk == fa && b->f.vk == fb &&   // (a blit copies the images' own formats: only where they are the textures')
