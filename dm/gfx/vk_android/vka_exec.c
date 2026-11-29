@@ -453,7 +453,9 @@ static void post_run(void *ops_, int n) {   // the completion thread, in submiss
             continue;
         }
         if (ops[i].kind == 2 && ops[i].v) {   // a segment timestamp: the completion time less the GPU time from this report to the last
-            uint64_t back = (uint64_t)((double)(tmax - gq[q++]) * g_sq_ns); uint64_t tk = nvn_timestamp_from_ns(g > back ? g - back : 0), tt = ops[i].type;
+            // PEANUTS(plus): DM_VK_TS_SCALE_PCT (live, 100): the GPU time between reports scaled before the game reads it; a game whose dynamic resolution holds its GPU time under
+            // a budget then draws larger (Splatoon Raiders sat at its 50 % floor, 768x432 of a 1536x864 window, at 14.5 ms of a 16.7 ms frame)
+            uint64_t back = (uint64_t)((double)(tmax - gq[q++]) * g_sq_ns * VKA_ENV("DM_VK_TS_SCALE_PCT", 100) / 100.0); uint64_t tk = nvn_timestamp_from_ns(g > back ? g - back : 0), tt = ops[i].type;
             uint64_t rec[2] = {DM_GAME_RENDER_COND ? 0 : tk, tk}; (void)tt;
             memcpy((void *)(uintptr_t)ops[i].addr, rec, sizeof rec); continue;
         }
