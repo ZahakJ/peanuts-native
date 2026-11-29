@@ -14,6 +14,7 @@
 #include "vka_spvpatch.h"
 #include "vka_spvrelax.h"   // PEANUTS(plus): DM_VK_SH_RELAX
 #include "vka_spvgmem.h"   // PEANUTS(plus): DM_VK_GMEM_FAST
+#include "vka_spvpsb.h"   // PEANUTS(plus): DM_VK_PSB_TUNE
 #include <pthread.h>
 #include <zlib.h>
 #include "plat/plat.h"
@@ -495,7 +496,7 @@ static const tp_ent *tabpool_of(const vka_shlib *L, const dmsh_vk_entry *e) {
 // FClamp (vka_spv_fminmax): the same results where the driver's own min / max return the other operand of a NaN, as the Adreno's are expected to; for measuring
 // what the N forms cost (DM_VK_SH_STATS) and for an A/B run. A NaN may then come out where Maxwell gives the other operand: look for black or white pixels
 enum { RX_KEYS = 128 };
-static struct { int mode, all, n, fmm, gm, ngk, gd; uint64_t key[RX_KEYS], gkey[RX_KEYS]; uint8_t m[RX_KEYS]; char tag[24]; } g_rx;
+static struct { int mode, all, n, fmm, gm, ngk, gd, psb; uint64_t key[RX_KEYS], gkey[RX_KEYS]; uint8_t m[RX_KEYS]; char tag[24]; } g_rx;
 static pthread_once_t g_rx_once = PTHREAD_ONCE_INIT;
 static _Atomic uint64_t g_rx_mods, g_rx_arith, g_rx_floats;
 static void rx_init(void) {
@@ -519,11 +520,13 @@ static void rx_init(void) {
         }
     }
     g_rx.gd = vka_gdelta_on();   // PEANUTS(plus): DM_VK_GDELTA (vka_gdelta.c; decided at the device, before any module)
+    g_rx.psb = g_rx.gd && vka_env_str("DM_VK_PSB_TUNE", b, sizeof b) ? atoi(b) & (VKA_PSB_VEC | VKA_PSB_RO) : 0;   // PEANUTS(plus): with DM_VK_GDELTA (vka_spvpsb.c)
     if (g_rx.mode || g_rx.fmm || g_rx.gm || g_rx.gd) {
         uLong crc = crc32(0L, Z_NULL, 0); crc = crc32(crc, (const Bytef *)&g_rx.mode, sizeof g_rx.mode); crc = crc32(crc, (const Bytef *)&g_rx.all, sizeof g_rx.all);
         if (g_rx.fmm) crc = crc32(crc, (const Bytef *)&g_rx.fmm, sizeof g_rx.fmm);   // (a tag of the relax mode alone stays what it was)
         if (g_rx.gm) { crc = crc32(crc, (const Bytef *)"gmem", 4); if (g_rx.gm == 2) crc = crc32(crc, (const Bytef *)"2", 1); crc = crc32(crc, (const Bytef *)g_rx.gkey, (uInt)(g_rx.ngk * sizeof *g_rx.gkey)); }
         if (g_rx.gd) crc = crc32(crc, (const Bytef *)"gdelta", 6);   // PEANUTS(plus)
+        if (g_rx.psb) { crc = crc32(crc, (const Bytef *)"psb", 3); crc = crc32(crc, (const Bytef *)&g_rx.psb, sizeof g_rx.psb); }   // PEANUTS(plus)
         crc = crc32(crc, (const Bytef *)g_rx.key, (uInt)(g_rx.n * sizeof *g_rx.key)); crc = crc32(crc, g_rx.m, (uInt)g_rx.n);
         snprintf(g_rx.tag, sizeof g_rx.tag, "-sr%08lx", (unsigned long)crc);
         VLOG("shader tuning: pixel shaders at reduced precision mode %d for %s%s%d listed (DM_VK_SH_RELAX, DM_VK_SH_RELAX_KEYS), min / max as FMin / FMax %s (DM_VK_SH_FMINMAX), vertex shaders' raw loads by base pointer %s (DM_VK_GMEM_FAST, %d keys listed); pipeline cache file tag %s",
@@ -586,7 +589,13 @@ static void gmem_words(const vka_shlib *L, const dmsh_vk_entry *e, uint32_t **w,
             VLOG("guest delta: %llu modules with a pool table so far:%s", (unsigned long long)k, line);
         }
         if (!o) { if (er[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("shader %016llx: raw loads not made guest + delta: %s", (unsigned long long)e->key, er); } return; }
-        free(*w); *w = o; *nb = on * 4; return;
+        free(*w); *w = o; *nb = on * 4;
+        if (g_rx.psb) {   // PEANUTS(plus): DM_VK_PSB_TUNE=1|2|3: the helpers' word loads as one vector load a run (1), through read-only blocks (2) (vka_spvpsb.c)
+            uint32_t nv = 0, nr2 = 0; uint32_t *p = vka_spv_psb_tune(*w, *nb / 4, g_rx.psb, &on, &nv, &nr2);
+            if (listed) VLOG("physical loads: shader %s: %u runs of words made one vector load, %u pointers read-only (DM_VK_PSB_TUNE=%d)", ks, nv, nr2, g_rx.psb);
+            if (p) { free(*w); *w = p; *nb = on * 4; }
+        }
+        return;
     }
     if (!g_rx.gm || vka_gmem_skip || !e || !L) return;
     if (e->stage != DMSH_VK_STAGE_VS && (g_rx.gm != 2 || (e->stage != DMSH_VK_STAGE_FS && e->stage != DMSH_VK_STAGE_CS && e->stage != DMSH_VK_STAGE_TS && e->stage != DMSH_VK_STAGE_MS))) return;   // (one copy: pixel and compute shaders too; PEANUTS(plus): task and mesh shaders, whose compute forms vka_memu.c makes from these words)

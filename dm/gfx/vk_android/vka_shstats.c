@@ -9,6 +9,7 @@
 // too; for a driver that does not, DM_VK_PCACHE=0. Qualcomm's driver has no such extension: one line says so
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "vka_spvpsb.h"   // PEANUTS(plus): the lab's gdvec / gdro variants
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,10 +77,11 @@ static void lab_keep(uint64_t m, uint64_t key, const uint32_t *w, size_t n) {   
 // One variant's words. 0 original, 1 noshfl (shuffles become their value), 2 noballot (ballots undefined), 3 nosub (both), 4 noload (loads through physical
 // pointers undefined), 5 noderiv (derivatives become their operand), 6 nodyn (every non-constant index into a Function, Private or UniformConstant (descriptor
 // array) object becomes 0), 7 nokill (discard and demote taken out), 8 noidiv (integer division and remainder become their dividend), 9 nonan (IsNan / IsInf false)
-enum { LAB_NV = 13 };
-static const char *const g_labn[LAB_NV] = {"original", "noshfl", "noballot", "nosub", "noload", "noderiv", "nodyn", "nokill", "noidiv", "nonan", "relaxall", "halfconv", "halfconv+relaxall"};
+enum { LAB_NV = 16 };
+static const char *const g_labn[LAB_NV] = {"original", "noshfl", "noballot", "nosub", "noload", "noderiv", "nodyn", "nokill", "noidiv", "nonan", "relaxall", "halfconv", "halfconv+relaxall", "gdvec", "gdro", "gdvec+ro"};
 // Precision variants (v 10 relaxall: every 32-bit float arithmetic result RelaxedPrecision; 11 halfconv: the translator's UnpackHalf2x16 / PackHalf2x16 (its HADD2 /
-// HFMA2 emulation) as 16-bit vectors converted to and from 32-bit (OpBitcast + OpFConvert), the Float16 capability added; 12 both)
+// HFMA2 emulation) as 16-bit vectors converted to and from 32-bit (OpBitcast + OpFConvert), the Float16 capability added; 12 both). 13-15 gdvec, gdro, gdvec+ro: the
+// physical-pointer loads as DM_VK_PSB_TUNE 1, 2, 3 make them (vka_spvpsb.c), on the module as it was made
 static uint32_t *lab_f16(const uint32_t *w, size_t n, int v, size_t *on, uint32_t *changed) {
     uint32_t bound = w[3], nx = bound; *changed = 0;
     uint8_t *f32t = calloc(bound ? bound : 1, 1); if (!f32t) return NULL;   // 1: a 32-bit float scalar or vector type
@@ -130,6 +132,11 @@ static uint32_t *lab_f16(const uint32_t *w, size_t n, int v, size_t *on, uint32_
     o[3] = nx; free(f32t); free(rel); *on = k; return o;
 }
 static uint32_t *lab_words(const uint32_t *w, size_t n, int v, size_t *on, uint32_t *changed) {
+    if (v >= 13) {   // 13-15: DM_VK_PSB_TUNE 1, 2, 3 on the module as made (vka_spvpsb.c); unchanged when nothing matches
+        uint32_t nv = 0, nr = 0; uint32_t *o = vka_spv_psb_tune(w, n, v - 12, on, &nv, &nr); *changed = nv + nr;
+        if (!o && (o = malloc(n * 4))) { memcpy(o, w, n * 4); *on = n; }
+        return o;
+    }
     if (v >= 10) return lab_f16(w, n, v, on, changed);
     uint32_t *o = malloc(n * 4 + 64); if (!o) return NULL;
     uint32_t bound = w[3]; uint8_t *phys = calloc(bound ? bound : 1, 1), *sc = calloc(bound ? bound : 1, 1), *cst = calloc(bound ? bound : 1, 1);

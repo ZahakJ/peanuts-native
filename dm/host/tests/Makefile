@@ -820,3 +820,12 @@ gdelta: | $(B)
 	  { ! command -v spirv-val >/dev/null || spirv-val --target-env vulkan1.2 $(B)/t_android_gdelta_out.spv; } && echo "t_android_gdelta: valid"; \
 	else echo "t_android_gdelta: skipped (no spirv-as)"; fi
 run: gdelta
+# PEANUTS(plus): DM_VK_PSB_TUNE's rewrite (vka_spvpsb.c vka_spv_psb_tune) on t_android_gdelta's output: one vector load a run of words, read-only blocks, both
+.PHONY: psb
+psb: gdelta | $(B)
+	@if [ -f $(B)/t_android_gdelta_out.spv ]; then \
+	  $(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -Wno-misleading-indentation -fsanitize=address,undefined -I.. -o $(B)/t_android_psb t_android_psb.c && \
+	  $(B)/t_android_psb $(B)/t_android_gdelta_out.spv $(B)/t_android_psb_out && \
+	  { ! command -v spirv-val >/dev/null || for e in vec ro both; do spirv-val --target-env vulkan1.2 $(B)/t_android_psb_out.$$e || exit 1; done; } && echo "t_android_psb: valid"; \
+	else echo "t_android_psb: skipped (no t_android_gdelta output)"; fi
+run: psb
