@@ -224,12 +224,12 @@ static int mt_default_on(void) {
 }
 // At the urgent mark (at most every 10 s): the file maps outside the guest block that are not code nor an app's or the system's own (the RomFS, a NUP's temporary
 // file, caches) to the inactive list (MADV_COLD: nothing is dropped now, the kernel takes them first when it reclaims), and malloc's free pages back (M_PURGE)
-typedef struct { uint64_t g_lo, g_hi, bytes; int n; } mt_cctx;
+typedef struct { uint64_t g_lo, g_hi, bytes; int n, advice; } mt_cctx;   // advice: MADV_COLD (0 = it), or MADV_PAGEOUT for a room request (plus66)
 static void mt_cold_line(void *c, const char *s, const char *e) {
     mt_cctx *x = c; vkmt_line l;
     if (!vkmt_parse_line(s, e, &l) || vkmt_kind(&l, x->g_lo, x->g_hi) != VKMT_FILE || l.perms[0] != 'r' || l.perms[1] == 'w' || l.perms[2] == 'x') return;
     if (vkmt_starts(&l, "/system/") || vkmt_starts(&l, "/apex/") || vkmt_starts(&l, "/vendor/") || vkmt_starts(&l, "/product/") || vkmt_starts(&l, "/data/app/") || vkmt_has(&l, ".so")) return;
-    if (!madvise((void *)(uintptr_t)l.lo, l.hi - l.lo, MADV_COLD)) { x->bytes += l.hi - l.lo; x->n++; }
+    if (!madvise((void *)(uintptr_t)l.lo, l.hi - l.lo, x->advice ? x->advice : MADV_COLD)) { x->bytes += l.hi - l.lo; x->n++; }
 }
 #ifndef M_PURGE
 #define M_PURGE (-101)
@@ -238,9 +238,9 @@ static void mt_cold_line(void *c, const char *s, const char *e) {
 // (Ocarina of Time's 12288x12288 shadow target) asks the kernel for 299 MiB at once; with MemFree at 400-600 MiB it reclaims inside that call, the whole system stalls, and
 // lmkd's critical-pressure rule ended the game there in five runs while MemAvailable was 7-8 GiB. The image allocator (vka_imgmem.c dedicated) calls this first for any
 // image of DM_MEM_ROOM_MB (128) MiB or more: when MemFree is under its size and 256 MiB, the pager pages about 1.5 times its size of quiet guest memory out to swap at once
-// and the caller waits for it, at most DM_MEM_ROOM_MS (400) ms; one line each time (MemFree before and after)
+// and the caller waits for it, at most DM_MEM_ROOM_MS (800) ms; one line each time (MemFree before and after)
 static pthread_mutex_t g_rmu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_rcv = PTHREAD_COND_INITIALIZER, g_rdone = PTHREAD_COND_INITIALIZER;
-static uint64_t g_room_need, g_room_seq, g_room_done_seq, g_room_moved;
+static uint64_t g_room_need, g_room_seq, g_room_done_seq, g_room_moved, g_room_file;
 void vka_memtrim_room(uint64_t bytes, const char *what) {
     if (!atomic_load(&g_on) || bytes < ((uint64_t)VKA_ENV("DM_MEM_ROOM_MB", 128) << 20)) return;
     vkmt_sys s; mt_sys(&s); uint64_t t0 = mt_now();
@@ -248,17 +248,17 @@ void vka_memtrim_room(uint64_t bytes, const char *what) {
     if (s.mem_free >= bytes + (256ull << 20)) { if (atomic_fetch_add(&nl, 1) < 16) LOG("[mem] room for %s (%.0f MiB): MemFree %.0f MiB is enough, nothing paged", what, bytes / (double)VKMT_MIB, s.mem_free / (double)VKMT_MIB); return; }
     pthread_mutex_lock(&g_rmu);
     uint64_t my = ++g_room_seq; g_room_need = bytes + bytes / 2; g_room_moved = 0; pthread_cond_broadcast(&g_rcv);
-    struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl); uint64_t ms = (uint64_t)VKA_ENV("DM_MEM_ROOM_MS", 400);
+    struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl); uint64_t ms = (uint64_t)VKA_ENV("DM_MEM_ROOM_MS", 800);
     dl.tv_sec += (time_t)(ms / 1000); dl.tv_nsec += (long)(ms % 1000) * 1000000L; if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
     while (g_room_done_seq < my) if (pthread_cond_timedwait(&g_rdone, &g_rmu, &dl)) break;
     uint64_t moved = g_room_moved; int done = g_room_done_seq >= my;
     pthread_mutex_unlock(&g_rmu);
     vkmt_sys a; mt_sys(&a);
-    if (atomic_fetch_add(&nl, 1) < 32) LOG("[mem] room for %s (%.0f MiB): MemFree %.0f -> %.0f MiB, MemAvailable %.0f, %.0f MiB paged to swap, %s after %.0f ms", what, bytes / (double)VKMT_MIB,
-                                           s.mem_free / (double)VKMT_MIB, a.mem_free / (double)VKMT_MIB, a.mem_avail / (double)VKMT_MIB, moved / (double)VKMT_MIB, done ? "done" : "not done (went on)", (mt_now() - t0) / 1e6);
+    if (atomic_fetch_add(&nl, 1) < 32) LOG("[mem] room for %s (%.0f MiB): MemFree %.0f -> %.0f MiB, MemAvailable %.0f, %.0f MiB of guest memory paged to swap, %.0f MiB of data file maps asked to drop, %s after %.0f ms", what, bytes / (double)VKMT_MIB,
+                                           s.mem_free / (double)VKMT_MIB, a.mem_free / (double)VKMT_MIB, a.mem_avail / (double)VKMT_MIB, moved / (double)VKMT_MIB, g_room_file / (double)VKMT_MIB, done ? "done" : "not done (went on)", (mt_now() - t0) / 1e6);
 }
 static void mt_urgent_extras(uint64_t g_lo, uint64_t g_hi, const vkmt_sys *s) {
-    mt_cctx x = {g_lo, g_hi, 0, 0};
+    mt_cctx x = {g_lo, g_hi, 0, 0, 0};
     uint64_t t0 = mt_now(); mt_lines("/proc/self/maps", mt_cold_line, &x);
     int purged = mallopt(M_PURGE, 0);
     vkmt_sys a; mt_sys(&a);
@@ -329,7 +329,14 @@ static void *mt_main(void *arg) {
                 if (!mt_runs(g_lo, g_lo + gs, (uint64_t)(uintptr_t)st, (uint64_t)(uintptr_t)st + ss) && !reds++) VRED("[mem] pager: /proc/self/maps not read whole"); g_stale = 0; maps_age = 0; }
               uint64_t budget = vkmt_swap_ok(&s, &c) ? need / pg : 0, b0 = budget, o0 = g_st.out + g_st.hint_out;
               if (budget && VKA_ENV("DM_MEM_TRIM_HINTS", 1)) g_st.hint_out += mt_hints(&budget, pg);
-              if (budget) mt_walk(g_lo, &budget, pass, pg, 16384, 1, now_ds, quiet, 0);
+              // plus66: plus65's room pass took only chunks quiet for 8 s and found 29 MiB of the 450 it was asked (OoT died at the 299 MiB allocation all the same): now first
+              // the clean pages of the process'"'"'s own data file maps (the RomFS, a NUP'"'"'s temporary file: MADV_PAGEOUT drops them, the file has them), then guest chunks quiet
+              // for 2 s, then any guest chunk not hot, until MemFree has the room or the walk has seen every chunk
+              mt_cctx fx = {g_lo, g_lo + gs, 0, 0, MADV_PAGEOUT}; mt_lines("/proc/self/maps", mt_cold_line, &fx);
+              vkmt_sys s2; mt_sys(&s2); uint64_t want_free = need * 2 / 3 + (256ull << 20);
+              if (budget && s2.mem_free < want_free) mt_walk(g_lo, &budget, pass, pg, 16384, 1, now_ds, quiet < 20 ? quiet : 20, 0);
+              mt_sys(&s2); if (budget && s2.mem_free < want_free) mt_walk(g_lo, &budget, pass, pg, 16384, 1, now_ds, 0, 0);
+              g_room_file = fx.bytes;
               mallopt(M_PURGE, 0);
               pass++; g_st.pass_ns += mt_now() - t0r; (void)b0;
               pthread_mutex_lock(&g_rmu); g_room_moved = (g_st.out + g_st.hint_out - o0) * pg; g_room_done_seq = seq; g_room_need = 0; pthread_cond_broadcast(&g_rdone); pthread_mutex_unlock(&g_rmu);
