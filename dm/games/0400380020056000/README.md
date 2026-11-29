@@ -117,3 +117,13 @@ The work folder's `run/drive.sh <name> <secs> "<sec> <control line>"…` boots i
 - [An upscaler's colour read from its code](https://github.com/seedds/nxnative/blob/main/docs/reference/rendering.md#an-upscalers-colour-read-from-its-code): the washed-out picture with upstream's DM_UPSCALER=metalfx at the time, a switch this repository never had (its Mac host's MetalFX present scaling is `DM_PRESENT_UPSCALE`; [#1156](https://github.com/seedds/nxnative/issues/1156)).
 - [Android: the phone's sensors never started](../../../docs/reference/services.md#android-the-phones-sensors-never-started): gyro aiming did nothing because `onResume` ran before the start; resolved, to check on a phone with `DM_MOTION_LOG=1`.
 - [The phone's gyro aims badly: big movements, no steady hold](../../../docs/reference/services.md#the-phones-gyro-aims-badly-big-movements-no-steady-hold): issue 174; Motion sensitivity, a dead zone and a stricter tilt correction. Phone check open.
+
+## Picture on the Thor
+
+PEANUTS(plus), AYN Thor (Adreno 740, Turnip T30), plus72-76, on the raft:
+- **What the scale 2 picture is made of:** the game's dynamic resolution draws the 3D as small as 720x405. One draw takes it to the 1280x720 window, a second draws that into the swap chain's 3840x2160 texture, and the present takes it to 1080p. The stair-stepped edges are the 720x405 stage's.
+- **Graphics scale 1 (the profile's Sharper 3D option, on by default on Turnip):** a 1536x864 window, visibly sharper. 59.3 fps with `DM_VK_RT_SERIAL`.
+- **Scale 0 (Game resolution 1920x1080):** sharper still, 47 fps.
+- **`DM_VK_RT_SERIAL` (vk_tune):** the ink-map splats' ~310 one-quad passes a frame become ~5. GPU −16.6 %, which the dynamic resolution spends on a larger 3D.
+- **`DM_VK_EVENT_GATE=0` (vk_tune):** with the GPU waits for CPU-set events done as GPU waits, about half the boots latched the whole game at 30 fps after the first load. Parked, 6 of 6 held 60.
+- **`DM_VK_PRUNE_MS=2` (vk_tune):** texture cache prunes are spread over frames instead of freezing the game 0.3-0.8 s.

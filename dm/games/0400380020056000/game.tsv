@@ -57,6 +57,11 @@ option	DM_VK_NO_OCCLUSION	All objects visible	Counts every object as visible, fo
 option	DM_VK_FSR	Sharper upscaling (FSR)	Scales the picture up to the screen with FidelityFX Super Resolution 1 instead of a plain blur. Restart the game to apply.	restart
 # FSR on Turnip: README.md, Peanuts Native+ on the AYN Thor
 recommend	driver.id=18	option.DM_VK_FSR=on
+option	DM_GRAPHICS_SCALE	Sharper 3D (1536x864)	Draws the game's 3D at 1536x864 instead of the Game resolution's size: sharper than 720p and still about 60 fps on fast phones. Restart the game to apply.	restart
+# PEANUTS(plus): the graphics scale between handheld 2 (1280x720) and 0 (1920x1080): with it on the game draws a 1536x864 window (DM_GRAPHICS_SCALE=1 in handheld mode,
+# after Game resolution's own line, so it wins). On the AYN Thor (Turnip T30, plus75, RT_SERIAL on) the raft held 59.3 fps (lowest 3 s window 54.5) and was visibly
+# sharper than 720p; scale 0 was sharper still but 47 fps (README.md "Picture on the Thor")
+recommend	driver.id=18	option.DM_GRAPHICS_SCALE=on
 # agl wraps its clears in render conditions on Donkey Kong Bananza; the same library here, to be confirmed on this game
 render_cond	on
 gpu_timestamps	segment
@@ -67,7 +72,9 @@ gpu_timestamps	segment
 # (plus72-73) latched the whole game at 30 fps after the title -> raft load: each frame's GPU sat ~25 ms on such a wait (GPU end 38 ms after the recording's end, 12 ms
 # busy) and the panel showed every frame twice; sead's interval controller never stepped back (its gate in main runs once a session at most here, so the host's pin
 # does not hold it). Parked: 6 of 6 boots at 59.5 fps (3 with DM_VK_EVENT_GATE=0 in env.txt, 3 with this row, plus73-75)
-vk_tune	DM_VK_PRUNE_MS=2 DM_VK_EVENT_GATE=0
+# DM_VK_RT_SERIAL=1: the ink-map splats (~310 one-quad passes a frame, the targets set through new texture objects each time) stay in one pass: -16.6 % GPU on the raft, the
+# dynamic resolution higher; clean in 6 boots with the parked waits (plus75)
+vk_tune	DM_VK_PRUNE_MS=2 DM_VK_EVENT_GATE=0 DM_VK_RT_SERIAL=1
 # The 3D scenes' size follows the operation mode and the Switch 2 graphics scale (the game imports oe::GetCurrentGraphicsScale, no window getter): the Android launcher's Game
 # resolution sets these. On an AYN Thor (Adreno 740, Turnip) the ink-map scene's main pass is 2560x1440 at the console's scale, 1920x1080 at handheld scale 0 and 1280x720 at
 # handheld scale 2 (GPU busy 63-104, 38-58 and 21-24 ms); Original has no row: the game's own. Phone 1440p is the console's scale 1 (2560x1440). A choice with no row
