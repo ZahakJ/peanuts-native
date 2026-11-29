@@ -45,7 +45,8 @@ def offered(g):
     limit = g.values('fps_limit')
     limited = bool(g.values('fps_decouple')) or bool(limit and limit[0] and limit[0][0] != '0')
     return {'presets': presets, 'options': opts, 'steps': steps, 'limited': limited, 'dlss': bool(g.values('dlss_standin')), 'drs': bool(g.values('drs_ctl')),
-            'vegetation': bool(g.values('mesh_vegetation_cut')), 'skip_layers': bool(g.values('skip_layers'))}
+            'vegetation': bool(g.values('mesh_vegetation_cut')), 'skip_layers': bool(g.values('skip_layers')),
+            'scenes': [v[0] for v in g.values('scene_arg') if len(v) >= 3] + ([v[0] for v in g.values('scene_scale') if len(v) >= 3] if pal else [])}   # PEANUTS(plus): build.gradle sceneOf's names
 
 
 def check_row(g, words, o=None):
@@ -76,8 +77,9 @@ def check_row(g, words, o=None):
         elif k == 'drs': take(DRS, o['drs'])
         elif k == 'vegetation': take(ON_OFF, o['vegetation'])
         elif k == 'skip_layers': take(ON_OFF, o['skip_layers'])
+        elif k == 'scene': take(o['scenes'], bool(o['scenes']))   # PEANUTS(plus)
         elif k.startswith('option.'): take(ON_OFF, k[7:] in o['options'])
-        else: raise Error(f'{where}: unknown setting {k} (res_preset, driver, upscaler, hold60, fps_cap, drs, vegetation, skip_layers, option.<ENV>)')
+        else: raise Error(f'{where}: unknown setting {k} (res_preset, driver, upscaler, hold60, fps_cap, drs, vegetation, skip_layers, scene, option.<ENV>)')
     return match + '|' + ' '.join(sets)
 
 

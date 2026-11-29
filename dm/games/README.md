@@ -377,6 +377,7 @@ One row per profile; the notes are each profile's `README.md`.
   | `drs` | `off`, `80` … `30` (a game with `drs_ctl`) | Dynamic resolution |
   | `vegetation` | `on`, `off` (a game with `mesh_vegetation_cut`) | Full vegetation |
   | `skip_layers` | `on`, `off` (a game with `skip_layers`) | Speedhack |
+  | `scene` | a `scene_arg` name, or a `scene_scale` name with `scene_scale_palette` (a game with 3D scene choices) | 3D scene |
   | `option.<ENV>` | `on`, `off` (a profile `option` row) | the option's row |
 
 ### Readiness rows

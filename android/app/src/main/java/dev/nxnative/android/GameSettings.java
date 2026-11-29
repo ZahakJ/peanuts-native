@@ -671,7 +671,8 @@ final class GameSettings {
         }
         rg.check(cur == null ? 1 : ps.indexOf(cur) + 2);
         rg.setOnCheckedChangeListener((x, w) -> {
-            Prefs.sceneRes(a, g.titleId, w <= 1 ? null : ps.get(w - 2).name);
+            // PEANUTS(plus): Game default is stored as "default" when the profile recommends a scene (Recommend.SCENE), so the recommendation does not come back
+            Prefs.sceneRes(a, g.titleId, w <= 1 ? (Prefs.rec(a, g.titleId, Recommend.SCENE) != null ? "default" : null) : ps.get(w - 2).name);
             keepAdvanced(a, g);
             d[0].dismiss();
             done.run();

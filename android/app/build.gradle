@@ -302,8 +302,9 @@ def recommendOf = { String game ->
             else if (k == 'drs') take(['off', '80', '70', '60', '50', '40', '30'], drsOf(game) == '1')
             else if (k == 'vegetation') take(['on', 'off'], !tsvRows(game, 'mesh_vegetation_cut').isEmpty())
             else if (k == 'skip_layers') take(['on', 'off'], skipLayersOf(game) != '')
+            else if (k == 'scene') { def sc = sceneOf(game).split(';').findAll { it }.collect { it.split('\\|')[0] }; take(sc, !sc.isEmpty()) }   // PEANUTS(plus): the 3D scene (scene_arg / scene_scale names)
             else if (k.startsWith('option.')) take(['on', 'off'], k.substring(7) in opts)
-            else fail("unknown setting $k (res_preset, driver, upscaler, hold60, fps_cap, drs, vegetation, skip_layers, option.<ENV>)")
+            else fail("unknown setting $k (res_preset, driver, upscaler, hold60, fps_cap, drs, vegetation, skip_layers, scene, option.<ENV>)")
         }
         match + '|' + set.join(' ')
     }.join(';') }

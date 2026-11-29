@@ -187,7 +187,8 @@ final class Prefs {
     static void fullVegetation(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("full_vegetation", titleId), on).commit(); }
     /** Advanced › 3D scene (Game settings, a game with scene_scale rows: SceneRes; before the Resolution presets, Scene resolution): the row's name, "" for Game default (the game's own palette).
      *  Applies under Advanced only (resolutionChoice); a value from before the presets picks the preset it matches (ResPresets.current) */
-    static String sceneRes(Context c, String titleId) { return of(c).getString(gameKey("scene_res", titleId), ""); }
+    static String sceneRes(Context c, String titleId) { String r = rec(c, titleId, Recommend.SCENE); return of(c).getString(gameKey("scene_res", titleId), r == null ? "" : r); }   // PEANUTS(plus): a recommended 3D scene (Recommend.SCENE)
+    static String storedSceneRes(Context c, String titleId) { return of(c).getString(gameKey("scene_res", titleId), ""); }   // PEANUTS(plus): the player's own choice alone
     static void sceneRes(Context c, String titleId, String name) {
         if (name == null || name.isEmpty()) of(c).edit().remove(gameKey("scene_res", titleId)).commit(); else of(c).edit().putString(gameKey("scene_res", titleId), name).commit();
     }
@@ -320,6 +321,7 @@ final class Prefs {
         if (drsGame(titleId)) out.add(state(Recommend.DRS, Recommend.DRS_VALUES[drs(c, titleId)], ownDrs(c, titleId), r));
         if (p.vegetationDetail) out.add(state(Recommend.VEGETATION, Recommend.onOff(fullVegetation(c, titleId)), own(c, "full_vegetation", titleId), r));
         if (skipLayersGame(titleId)) out.add(state(Recommend.SKIP_LAYERS, Recommend.onOff(skipLayers(c, titleId)), own(c, "vk_skip_layers", titleId), r));
+        if (!SceneRes.presets(p).isEmpty() && r.containsKey(Recommend.SCENE)) out.add(state(Recommend.SCENE, sceneRes(c, titleId), own(c, "scene_res", titleId), r));   // PEANUTS(plus)
         for (Profile.Option o : p.options) {
             String k = Recommend.OPTION + o.env;
             out.add(new Recommend.State(k, o.label, Recommend.onOff(gameOption(c, titleId, o.env)), own(c, "opt_" + o.env, titleId), r.get(k)));
@@ -357,6 +359,7 @@ final class Prefs {
             return n.contains(" (") ? n.substring(0, n.indexOf(" (")) : n;
         }
         if (setting.equals(Recommend.DRS)) { int i = Recommend.index(Recommend.DRS_VALUES, v); return i < 0 ? v : DRS_NAMES[i]; }
+        if (setting.equals(Recommend.SCENE)) return SceneRes.label(SceneRes.presets(Profile.of(titleId)), v);   // PEANUTS(plus)
         if (setting.equals(Recommend.FPS_CAP)) return v.equals("own") ? "the game's own" : v + " fps";
         return v;
     }
@@ -431,7 +434,7 @@ final class Prefs {
         Profile p = Profile.of(titleId);
         java.util.List<ResPresets.Preset> ps = ResPresets.presets(p);
         if (ps.isEmpty()) return "";
-        boolean legacy = ownWindow(c, titleId) || of(c).contains("window") || !sceneRes(c, titleId).isEmpty();
+        boolean legacy = ownWindow(c, titleId) || of(c).contains("window") || !storedSceneRes(c, titleId).isEmpty();
         String stored = ResPresets.mapStored(ps, p.presetFrom, resPreset(c, titleId)), r = rec(c, titleId, Recommend.RES_PRESET);
         if (stored.isEmpty() && !ownResolution(c, titleId) && ResPresets.of(ps, r) != null) stored = r;   // nothing of the game's own: the recommended preset, before the main screen's window
         return ResPresets.current(ps, p, SceneRes.presets(p), stored, legacy, gameWindow(c, titleId), sceneRes(c, titleId));
@@ -446,7 +449,7 @@ final class Prefs {
     static boolean simpleRes(Context c, String titleId) { return !testerRows(c) && !ResPresets.presets(Profile.of(titleId)).isEmpty(); }
     /** Whether the player chose this game's Resolution: a preset or Advanced, or (from before the presets) its own window or 3D scene */
     static boolean ownResolution(Context c, String titleId) {
-        return !resPreset(c, titleId).isEmpty() || ownWindow(c, titleId) || !sceneRes(c, titleId).isEmpty();
+        return !resPreset(c, titleId).isEmpty() || ownWindow(c, titleId) || !storedSceneRes(c, titleId).isEmpty();
     }
     /** The window the game starts with: its Resolution preset's, else (Advanced, or a game without presets) Game resolution's (gameWindow) */
     static String startWindow(Context c, String titleId) {
