@@ -462,9 +462,23 @@ void vka_rp_note_ts(void) { if (R.on && R.df) g_zs.nts++; if (g_zlog_pass && zlo
 // Game barriers (OP_BARRIER) that came with a pass open: taken inside it (DM_VK_BAR_KEEP), ended it at once, ended it later at a draw that needed it (bar_hazard)
 static uint64_t g_bar_in, g_bar_kept, g_bar_late;
 int vka_rp_on(void) { return R.on; }
-void vka_rp_end(void) {
+// PEANUTS(plus): DM_VK_RP_WHY=<w>x<h> (diagnostic, at start): which call sites end the passes of that size (return addresses as offsets from vka_rp_end, for addr2line
+// on the unstripped library), logged every 1,200 such ends: to find why a game's passes hold one draw each (Splatoon Raiders' 310 ink-map passes a frame)
+static void rp_why(void *ra) {
+    static int w = -1, h; static struct { void *a; uint64_t n; } t[24]; static uint64_t tot;
+    if (w < 0) { const char *e = getenv("DM_VK_RP_WHY"); w = 0; if (e) sscanf(e, "%dx%d", &w, &h); }
+    if (!w || (int)R.full_w != w || (int)R.full_h != h) return;
+    int i = 0; for (; i < 24 && t[i].a && t[i].a != ra; i++) {}
+    if (i < 24) { t[i].a = ra; t[i].n++; }
+    if (++tot % 1200) return;
+    char b[640]; size_t k = 0;
+    for (int j = 0; j < 24 && t[j].a && k < sizeof b; j++) k += (size_t)snprintf(b + k, sizeof b - k, " %+td:%llu", (char *)t[j].a - (char *)(void *)vka_rp_end, (unsigned long long)t[j].n);
+    VLOG("pass ends of %dx%d by caller (offset from vka_rp_end: count), %llu in all:%s", w, h, (unsigned long long)tot, b);
+}
+__attribute__((noinline)) void vka_rp_end(void) {
     if (PC.n) pc_flush();
     if (!R.on) return;
+    rp_why(__builtin_return_address(0));   // PEANUTS(plus): DM_VK_RP_WHY
     if (g_zlog_pass && zlog_room()) VLOG("zlog pass %llu end", (unsigned long long)vka_n_rp);
     dpass_end(R.swrite);   // PEANUTS: the pass's discards stand from here (vka_rp_discard)
     g_zlog_pass = 0;
