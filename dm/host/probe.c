@@ -710,10 +710,53 @@ static void drs_install(void) {
     const char *e = getenv("DM_DRS"); int lo = 0, hi = 0; if (e) sscanf(e, "%d,%d", &lo, &hi);
     nxhost_drs_set(lo, hi);   // (also the game's own: its range clamps the controller's own picks)
 }
+// PEANUTS(plus): ---------- A GPU-percentage dynamic resolution (Splatoon Raiders, main 663c2e08) ----------
+// The game's controller (main+0x337e380, once a frame) keeps entries of 0x588 bytes ([cfg+0x10], [cfg+8] of them): +0 the GPU's share of a 60 fps frame in % (agl
+// perf's timestamps, main+0x337f6b0: µs * 100 / 16666.7), +8 its average, +0x28 the 3D scale (per side, 1.0 the full size), +0x2c the scale's floor, +0x30..+0x3c the
+// gains down / up, +0x74 its state (4: the scale moves). The scale moves by (target - GPU %) * 0.01 * gains, held to [floor, 1.0]; the target is [cfg+0x24].
+// On Turnip the frame's fixed passes (ink maps, shadows) alone cost about the target, so the scale sat at its floor (768x432 of 1536x864) with GPU time to spare.
+// DM_VK_DRS_GPU=<main offset>:<floor %>,<target %> (live; the profile's vk_tune): a probe at the offset, which must hold ldr s2, [x20, #0x24] (x20 the config, x25 the
+// entry), writes the floor (per side, % of the full size) and the target (GPU % of a 60 fps frame) before the controller reads them; 0 keeps the game's own value.
+// <offset>:0,0 only logs the controller (every 2 s)
+extern int vka_env_str(const char *key, char *out, size_t n) __attribute__((weak));
+static _Atomic uint32_t g_dg_want;   // floor % << 16 | target %
+static struct { uint64_t ent; float floor; } g_dg_orig[8]; static float g_dg_otarget; static int g_dg_have_t;
+static uint32_t dg_parse(const char *v) {
+    const char *c = strchr(v, ':'); int f = 0, t = 0; if (!c || sscanf(c + 1, "%d,%d", &f, &t) < 1) return 0;
+    if (f < 0 || f > 100) f = 0; if (t < 0 || t > 200) t = 0;
+    return (uint32_t)f << 16 | (uint32_t)t;
+}
+static void drs_gpu_cb(ucontext_t *uc) {
+    if (&vka_env_gen) { static uint32_t gen = ~0u; uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
+        if (g != gen) { gen = g; char v[64]; atomic_store(&g_dg_want, vka_env_str("DM_VK_DRS_GPU", v, sizeof v) ? dg_parse(v) : 0); } }
+    uint8_t *cfg = (uint8_t *)(uintptr_t)PLAT_UC_X(uc, 20), *ent = (uint8_t *)(uintptr_t)PLAT_UC_X(uc, 25);
+    float *target = (float *)(void *)(cfg + 0x24), *floor_ = (float *)(void *)(ent + 0x2c), *scale = (float *)(void *)(ent + 0x28);
+    int k = 0; for (; k < 8 && g_dg_orig[k].ent && g_dg_orig[k].ent != (uint64_t)(uintptr_t)ent; k++) {}
+    if (k < 8 && !g_dg_orig[k].ent) { g_dg_orig[k].ent = (uint64_t)(uintptr_t)ent; g_dg_orig[k].floor = *floor_; }
+    if (!g_dg_have_t) { g_dg_otarget = *target; g_dg_have_t = 1; }
+    uint32_t w = atomic_load(&g_dg_want), f = w >> 16, t = w & 0xffff;
+    *target = t ? (float)t : g_dg_otarget;
+    if (k < 8) { float fl = f ? (f >= 100 ? 0.99999f : (float)f / 100.0f) : g_dg_orig[k].floor; *floor_ = fl; if (*scale < fl) *scale = fl; }
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); double now = (double)ts.tv_sec + ts.tv_nsec / 1e9;
+    static double last; static _Atomic int nlog;
+    if (now - last >= 2.0 && atomic_fetch_add(&nlog, 1) < 400) { last = now; const float *e = (const float *)(void *)ent;
+        LOG("dynamic resolution (GPU %%): entry %d of %d: GPU %.1f %% (average %.1f), scale %.3f, floor %.3f (game's %.3f), target %.1f (game's %.1f), deadband %.1f, "
+            "flags %#x/%#x, state %d, gains down %.3f*%.3f up %.3f*%.3f", k, *(int32_t *)(void *)(cfg + 8), e[0], e[2], *scale, *floor_, k < 8 ? g_dg_orig[k].floor : -1.0f,
+            *target, g_dg_otarget, *(float *)(void *)(cfg + 0x28), cfg[0x1d], *(uint32_t *)(void *)(cfg + 0x20), *(int32_t *)(void *)(ent + 0x74), e[12], e[13], e[14], e[15]); }
+}
+static void drs_gpu_install(void) {
+    module_t *m = main_mod(); char v[64]; if (!m || !&vka_env_str || !vka_env_str("DM_VK_DRS_GPU", v, sizeof v)) return;
+    uint64_t off = strtoull(v, NULL, 16);
+    if (!off || off + 4 > m->size || *(uint32_t *)(m->base + off) != 0xbd402682u) { LOG("[RED] dynamic resolution (GPU %%): main+%#llx (DM_VK_DRS_GPU) is not ldr s2, [x20, #0x24]: the game keeps its own range", (unsigned long long)off); return; }
+    atomic_store(&g_dg_want, dg_parse(v));
+    probe_add(m, off, -1, drs_gpu_cb);
+    LOG("dynamic resolution (GPU %%): steering the controller at main+%#llx (floor %u %%, target %u %%; 0: the game's own)", (unsigned long long)off, atomic_load(&g_dg_want) >> 16, atomic_load(&g_dg_want) & 0xffff);
+}
 #endif
 void probe_install(void) {
 #if PLAT_ANDROID
     drs_install();
+    drs_gpu_install();
 #endif
 #if !PLAT_IOS
     crash_set_trap_hook(probe_hit);
