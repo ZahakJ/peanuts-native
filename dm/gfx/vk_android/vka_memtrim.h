@@ -132,9 +132,9 @@ static inline void vkmt_psi(const char *t, size_t n, vkmt_sys *s) { s->psi_some1
 //   gentle  over 3/4 of target, or MemAvailable under avail_pct: gentle_mb a pass
 //   none    otherwise, and for anonymous memory while swap is off or SwapFree is under swap_keep_pct of SwapTotal (lmkd counts low swap as a reason to kill)
 // The stall alone never starts it: the pager's own mistakes (a hot chunk read back) stall too, and would feed it
-typedef struct { int avail_pct, urgent_pct, swap_keep_pct; uint64_t rss_target; double psi_some, psi_full; uint32_t gentle_mb, urgent_mb; int comfort_pct; } vkmt_cfg;   // PEANUTS(plus): comfort_pct (vkmt_level)
+typedef struct { int avail_pct, urgent_pct, swap_keep_pct; uint64_t rss_target; double psi_some, psi_full; uint32_t gentle_mb, urgent_mb; int comfort_pct, size_avail_pct; } vkmt_cfg;   // PEANUTS(plus): comfort_pct, size_avail_pct (vkmt_level)
 static inline vkmt_cfg vkmt_cfg_default(uint64_t mem_total) {
-    vkmt_cfg c = {30, 20, 25, mem_total / 100 * 30, 10.0, 3.0, 32, 192};   // (30 %: 4.5 GiB on the 15.2 GiB AYN Thor)
+    vkmt_cfg c = {30, 20, 25, mem_total / 100 * 30, 10.0, 3.0, 32, 192, 0, 45};   // (30 %: 4.5 GiB on the 15.2 GiB AYN Thor)
     return c;
 }
 enum { VKMT_NONE, VKMT_GENTLE, VKMT_URGENT };
@@ -146,11 +146,15 @@ static inline int vkmt_level(const vkmt_sys *s, const vkmt_cfg *c, int burst) {
     // of Time on a 16 GB AYN Thor turned urgent at 3.5 GB resident with 8.6 GB available (the size target), paged 962 MiB out while loading and took it back as major faults
     // (27,525 in one 404 ms frame) on entering the forest
     if (c->comfort_pct > 0 && s->mem_avail && s->mem_avail >= s->mem_total / 100 * (uint64_t)c->comfort_pct) return VKMT_NONE;
-    if (t && s->rss > t) return VKMT_URGENT;
-    if (t && burst && s->rss > t3) return VKMT_URGENT;
+    // plus61: the size rules (over the target, or over 3/4 of it in a burst) only while MemAvailable is under size_avail_pct (45 %) of MemTotal (DM_VK_MEM_TRIM_SIZE_AVAIL_PCT, the profile's vk_tune may set it; 0 =
+    // always, as before): Star Fox'"'"'s cinematic turned urgent 9 times with 9.4 GiB available and paged 1.5 GiB in 10 s, and took it back as 1,000-1,466 major faults a frame
+    // in 180-318 ms frames. With that much memory free paging costs frames and buys nothing; the MemAvailable and stall rules below still act
+    int sized = !c->size_avail_pct || (s->mem_avail && s->mem_avail < s->mem_total / 100 * (uint64_t)c->size_avail_pct);
+    if (sized && t && s->rss > t) return VKMT_URGENT;
+    if (sized && t && burst && s->rss > t3) return VKMT_URGENT;
     if (s->mem_avail && s->mem_avail < urgent) return VKMT_URGENT;
     if (low && (s->psi_some10 >= c->psi_some || s->psi_full10 >= c->psi_full)) return VKMT_URGENT;
-    if (low || (t && s->rss > t3)) return VKMT_GENTLE;
+    if (low || (sized && t && s->rss > t3)) return VKMT_GENTLE;
     return VKMT_NONE;
 }
 // A burst: over the last `window` of samples (oldest first: resident set and alias region mapped bytes), the resident set grew by rss_step or the alias region by

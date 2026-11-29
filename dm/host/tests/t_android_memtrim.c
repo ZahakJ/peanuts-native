@@ -79,7 +79,7 @@ int main(void) {
     }
     // The level: the AYN Thor (15.2 GiB; target 30 %, 4.5 GiB)
     {
-        uint64_t tot = 15255 * MIB; vkmt_cfg c = vkmt_cfg_default(tot);
+        uint64_t tot = 15255 * MIB; vkmt_cfg c = vkmt_cfg_default(tot); c.size_avail_pct = 0;   // (the size rules whatever MemAvailable: the plus27-plus60 rule)
         CHECK(c.rss_target == tot / 100 * 30, "target %llu", (unsigned long long)c.rss_target);
         vkmt_sys s = {.mem_total = tot, .mem_avail = 10 * GIB, .swap_total = 4 * GIB, .swap_free = 3 * GIB, .psi_some10 = 0, .psi_full10 = 0, .rss = 3 * GIB};
         CHECK(vkmt_level(&s, &c, 0) == VKMT_NONE, "the title screen at 3.0 GiB: idle");
@@ -100,6 +100,17 @@ int main(void) {
         CHECK(vkmt_burst(3 * GIB, 3 * GIB, 1 * GIB, 1 * GIB + 200 * MIB, 192 * MIB, 128 * MIB), "the alias region up 200 MiB");
         CHECK(!vkmt_burst(3 * GIB, 3 * GIB + 100 * MIB, 1 * GIB, 1 * GIB + 64 * MIB, 192 * MIB, 128 * MIB), "small growth: none");
         CHECK(!vkmt_burst(5 * GIB, 3 * GIB, 2 * GIB, 1 * GIB, 192 * MIB, 128 * MIB), "shrinking: none");
+    }
+    // plus61: the size rules only under 45 % of MemTotal available (Star Fox's cinematic: urgent with 9.4 GiB available)
+    {
+        uint64_t tot = 15255 * MIB; vkmt_cfg c = vkmt_cfg_default(tot);
+        CHECK(c.size_avail_pct == 45, "default %d", c.size_avail_pct);
+        vkmt_sys s = {.mem_total = tot, .mem_avail = 9400 * MIB, .swap_total = 8 * GIB, .swap_free = 7 * GIB, .rss = 3800 * MIB};
+        CHECK(vkmt_level(&s, &c, 1) == VKMT_NONE, "3.8 GiB in a burst with 9.4 GiB available: idle");
+        s.rss = 5000 * MIB; CHECK(vkmt_level(&s, &c, 0) == VKMT_NONE, "over the target with 9.4 GiB available: idle");
+        s.mem_avail = 6000 * MIB; CHECK(vkmt_level(&s, &c, 0) == VKMT_URGENT, "over the target with 6 GiB (39 %%) available: urgent");
+        s.rss = 3800 * MIB; CHECK(vkmt_level(&s, &c, 1) == VKMT_URGENT && vkmt_level(&s, &c, 0) == VKMT_GENTLE, "3.8 GiB with 6 GiB available: urgent in a burst, else gentle");
+        s.mem_avail = 2500 * MIB; s.rss = 2 * GIB; CHECK(vkmt_level(&s, &c, 0) == VKMT_URGENT, "2.5 GiB available: urgent whatever the size");
     }
     // A chunk's learning (urgent: any chunk)
     {

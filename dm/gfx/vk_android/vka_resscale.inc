@@ -39,6 +39,7 @@ static const char *const g_rs_short[RS_WHY_N] = {"pass mix", "B2T", "T2B", "stor
 static int rs_blit_ok(VkFormat f) { VkFormatFeatureFlags ff = feats(f); return (ff & VK_FORMAT_FEATURE_BLIT_SRC_BIT) && (ff & VK_FORMAT_FEATURE_BLIT_DST_BIT); }
 // The device's start (vka_dev.c vka_init_once, once V.pd is there): the factor, and which depth formats can be blitted, said in every run so the first log of a device
 // tells whether a depth target keeps its content when it changes scale
+static int g_rs_big;   // PEANUTS(plus): DM_VK_BIG_RT_HALF (below), the side from which targets are halved; 0 = not set
 void vka_rs_init(void) {
     static const struct { VkFormat f; const char *n; } df[] = {{VK_FORMAT_D16_UNORM, "D16"}, {VK_FORMAT_X8_D24_UNORM_PACK32, "X8D24"}, {VK_FORMAT_D32_SFLOAT, "D32F"}, {VK_FORMAT_S8_UINT, "S8"},
                                                                {VK_FORMAT_D24_UNORM_S8_UINT, "D24S8"}, {VK_FORMAT_D32_SFLOAT_S8_UINT, "D32FS8"}};
@@ -50,6 +51,11 @@ void vka_rs_init(void) {
     }
     VLOG("res scale: depth and stencil formats of this device: %s (a scaled depth target keeps its content across a change of scale only with a blit)", b);
     const char *e = getenv("DM_RES_SCALE"); uint32_t q = vkrs_parse(e);
+    // PEANUTS(plus): DM_VK_BIG_RT_HALF=<px> (restart; the profile's vk_tune may set it), with DM_RES_SCALE unset: only render targets with a side of at least px are made at
+    // half size, as DM_RES_SCALE=0.5 DM_RES_SCALE_MIN=<px>. Ocarina of Time: 8192, its 12288x12288 D16 shadow target (299 MiB of driver memory allocated and cleared in one
+    // frame) at 6144x6144: the low-memory killer ended the game in that frame in five runs on the AYN Thor (plus58-plus61, Turnip), and Qualcomm's driver lost the device there
+    if (!(e && *e)) { char bb[16]; int big = vka_env_str("DM_VK_BIG_RT_HALF", bb, sizeof bb) ? atoi(bb) : 0;
+        if (big > 0) { g_rs_big = big; vka_rs_q = 2; VLOG("res scale: render targets with a side of %d or more at half size (DM_VK_BIG_RT_HALF), every other one as the game asks", big); return; } }
     if (e && *e && q == VKRS_ONE && strtod(e, NULL) != 1.0) VRED("res scale: DM_RES_SCALE=%s is not one of 0.5, 0.75, 1, 1.25, 1.5, 2: off", e);
     if (q == VKRS_ONE) return;
     vka_rs_q = q;
@@ -59,7 +65,7 @@ void vka_rs_init(void) {
 // PEANUTS(plus): DM_RES_SCALE_MIN=<px> (restart; 0 = every target, as before): only targets with a side of at least px are scaled, power-of-two squares too. Ocarina of Time's
 // 12288x12288 D16 shadow target (290 MiB) was the first thing Qualcomm's driver wrote when it lost the device on the AYN Thor (plus35, qcom v863): DM_RES_SCALE=0.5 with
 // DM_RES_SCALE_MIN=8192 makes it 6144x6144 (72 MiB) and leaves every other target as the game asked
-static int rs_min(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_RES_SCALE_MIN"); v = e && *e ? atoi(e) : 0; if (v < 0) v = 0; } return v; }
+static int rs_min(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_RES_SCALE_MIN"); v = e && *e ? atoi(e) : g_rs_big; if (v < 0) v = 0; } return v; }
 // im may be scaled: what it is and how it is filled, and its shape is not denied. Caller holds g_tmu
 static int rs_can_locked(vka_img *im) {
     if (im->rs_no || !im->inited) return 0;

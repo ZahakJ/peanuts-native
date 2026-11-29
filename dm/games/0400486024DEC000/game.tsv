@@ -65,7 +65,9 @@ vk_opt	mesh_rc mesh_rt mesh_rtx mesh_pack pass_split_busy mesh_sg_lds
 # fell under 40 %, then the pager moved 3.5 GB out in 10 s, worse than the load-time paging (962 MiB out, then 27,525 major faults in one 404 ms frame) it was meant to stop
 # plus59: DM_VK_FSTEP_MAX=4, the frame step may hold 4 vsyncs (15 fps): at 57 ms of GPU a frame hold 3 (50 ms) was never on time, the frames showed for 3, 4 and 5
 # refreshes in turn and game time ran at 0.74 of real time; the stub (patches.py frame_step) takes any interval (60 / step)
-vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_OQ_REUSE=2 DM_VK_GDELTA=1 DM_VK_FSTEP_GPU_SLOW_MAX=3 DM_VK_FSTEP_MAX=4
+# PEANUTS(plus) plus61: the 12288x12288 shadow target at 6144x6144 (DM_VK_BIG_RT_HALF; the frame that first wrote it was where the low-memory killer ended the game in five
+# runs, plus58-plus61), and the pager's size rules whatever MemAvailable (DM_VK_MEM_TRIM_SIZE_AVAIL_PCT=0: its loads need the paging plus59's survivors had)
+vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_OQ_REUSE=2 DM_VK_GDELTA=1 DM_VK_FSTEP_GPU_SLOW_MAX=3 DM_VK_FSTEP_MAX=4 DM_VK_BIG_RT_HALF=8192 DM_VK_MEM_TRIM_SIZE_AVAIL_PCT=0
 
 # ---- Shader split (shader_split.py) ----
 shader_groups	/Shader/=shader /Effect/=effect /Lib/=lib /UI/=layout
