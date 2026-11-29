@@ -3346,24 +3346,27 @@ static VkSamplerAddressMode wrap(int w) {
 // DM_VK_LOD_BIAS=<x>: x added to every sampler's LOD bias (0 the default; 0.5 takes the next smaller level half way sooner: fewer texels fetched, softer). The
 // Adreno filters each anisotropic sample in steps of its own, so 16x on a whole scene of oblique ground costs texture time the game budgeted on Ampere. A game's
 // value can come from its profile (game.tsv vk_tune). A change makes every sampler again: the registrations' resolved samplers and the recording thread's memos
-// are dropped (their versions bumped) and every registered sampler ID of the pool is written again at the next vka_tex_prepare
-static float g_st_cap = -1.f, g_st_bias = 0.f;   // the tuning the samplers were made with (-1: none checked yet)
+// are dropped (their versions bumped) and every registered sampler ID of the pool is written again at the next vka_tex_prepare.
+// DM_VK_ANISO_MIN=<n>: anisotropic filtering at least n on the game's trilinear colour samplers (linear minification between linear mip levels, no depth compare, no
+// min/max reduction; 0, the default: the game's own). Splatoon Raiders asks 1x for every sampler: its planks and decks smear at the Thor's grazing angles
+static float g_st_cap = -1.f, g_st_bias = 0.f, g_st_min = 0.f;   // the tuning the samplers were made with (-1: none checked yet)
 static unsigned g_st_hist[5];                     // samplers made, by the game's anisotropy: 1, 2, 4, 8, 16
 static void samp_tune_check(void) {   // under g_tmu
-    float cap = (float)VKA_ENVF("DM_VK_ANISO_MAX", 0), bias = (float)VKA_ENVF("DM_VK_LOD_BIAS", 0);
-    if (cap == g_st_cap && bias == g_st_bias) return;
-    int first = g_st_cap < 0; g_st_cap = cap; g_st_bias = bias;
-    if (first && !cap && !bias) return;
+    float cap = (float)VKA_ENVF("DM_VK_ANISO_MAX", 0), bias = (float)VKA_ENVF("DM_VK_LOD_BIAS", 0), amin = (float)VKA_ENVF("DM_VK_ANISO_MIN", 0);
+    if (cap == g_st_cap && bias == g_st_bias && amin == g_st_min) return;
+    int first = g_st_cap < 0; g_st_cap = cap; g_st_bias = bias; g_st_min = amin;
+    if (first && !cap && !bias && !amin) return;
     if (g_sres) memset(g_sres, 0, (size_t)g_nsres * sizeof *g_sres);
     for (int id = 1; id < g_nsreg && id < 4096 * 4; id++) {
         if (g_sver) atomic_fetch_add_explicit(&g_sver[id], 1, memory_order_release);
         if (memcmp(&g_sreg[id], &(samp_par){0}, sizeof g_sreg[id])) dirty(&g_sdirty, &g_nsd, &g_sdcap, &g_sdflag, 4096 * 4, id);
     }
-    VLOG("samplers: anisotropy at most %g%s, LOD bias %+g added (DM_VK_ANISO_MAX, DM_VK_LOD_BIAS); made so far by the game's anisotropy: 1x %u, 2x %u, 4x %u, 8x %u, 16x %u",
-         cap, cap ? "" : " (the game's)", bias, g_st_hist[0], g_st_hist[1], g_st_hist[2], g_st_hist[3], g_st_hist[4]);
+    VLOG("samplers: anisotropy at least %g, at most %g%s, LOD bias %+g added (DM_VK_ANISO_MIN, DM_VK_ANISO_MAX, DM_VK_LOD_BIAS); made so far by the game's anisotropy: 1x %u, 2x %u, 4x %u, 8x %u, 16x %u",
+         amin, cap, cap ? "" : " (the game's)", bias, g_st_hist[0], g_st_hist[1], g_st_hist[2], g_st_hist[3], g_st_hist[4]);
 }
 static VkSampler sampler_of(const samp_par *gp) {
     samp_par tp = *gp; const samp_par *p = &tp;
+    if (g_st_min > 1 && tp.aniso < g_st_min && tp.minf == NVN_MIN_FILTER_LINEAR_MIPMAP_LINEAR && tp.cmp_mode != NVN_COMPARE_MODE_COMPARE_R_TO_TEXTURE && !tp.reduction) tp.aniso = g_st_min;
     if (g_st_cap > 0 && tp.aniso > g_st_cap) tp.aniso = g_st_cap;
     if (g_st_bias != 0) tp.lod_bias += g_st_bias;
     // PEANUTS(plus) end
