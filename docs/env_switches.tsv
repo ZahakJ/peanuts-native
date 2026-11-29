@@ -150,6 +150,8 @@ DM_MEM_FILEBACK_KINDS	switch	`=shader` (default), `shader,texture`: `shader` = S
 DM_MEM_FILEBACK_MB	switch	`=<MiB>` (64) with `DM_MEM_FILEBACK_KINDS` holding `texture`: smaller pools of that kind stay anonymous
 DM_MEM_FILEBACK_RAM_GB	switch	`=<GiB>` (Android, read once, 11) with `DM_MEM_FILEBACK` and `DM_MEM_FILEBACK_KINDS` unset, file-backed shader pools are on by default only on a phone with less RAM than this (`/proc/meminfo` MemTotal); the log says when they are off by default [PEANUTS]
 DM_MEM_FILEBACK_SW2	switch	`0` (Android, read once; default 1) a Switch 2 title on a phone of 17 GiB or less does not get file-backed shader and texture pools by default (with `DM_MEM_FILEBACK` and `DM_MEM_FILEBACK_KINDS` unset) [PEANUTS(plus)]
+DM_MEM_ROOM_MB	switch	`=<MiB>` (Android, 128) an image of at least this much driver memory first asks the pager for room: when MemFree is under its size and 256 MiB, about 1.5 times its size of quiet guest memory goes to swap at once and the allocation waits for it (`[mem] room` lines) [PEANUTS(plus)]
+DM_MEM_ROOM_MS	switch	`=<ms>` (Android, 400) the longest a large allocation waits for the pager's room [PEANUTS(plus)]
 DM_MEM_STAT	diagnostic	`0` (Android) no `[mem] process` line: resident memory by kind (smaps), the guest heap and alias region, the Vulkan images and pools, MemAvailable, swap and PSI, the pager's totals; default 1, every `DM_MEM_STAT_S` and at a change of `DM_MEM_STAT_STEP_MB` (`vka_memtrim.c`) [PEANUTS(plus)]
 DM_MEM_STAT_S	diagnostic	`=<s>` (Android, 60) seconds between two `[mem] process` lines [PEANUTS(plus)]
 DM_MEM_STAT_STEP_MB	diagnostic	`=<MiB>` (Android, 384; `0` off) a `[mem] process` line as soon as the resident set moved that much since the last one (at most every 5 s) [PEANUTS(plus)]

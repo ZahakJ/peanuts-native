@@ -72,6 +72,7 @@ int main(void) {
         vkmt_psi(ps, strlen(ps), &s);
         CHECK(s.psi_some10 > 12.49 && s.psi_some10 < 12.51 && s.psi_full10 > 4.24 && s.psi_full10 < 4.26, "psi %f %f", s.psi_some10, s.psi_full10);
         CHECK(vkmt_avg10("", 0, "some") < 0, "no psi");
+        CHECK(s.psi_full_us == 6543 && vkmt_psi_total(ps, strlen(ps), "some") == 123456 && vkmt_psi_total("", 0, "full") == 0, "psi totals %llu", (unsigned long long)s.psi_full_us);
         const char *st = "Name:\tx\nVmRSS:\t 7700000 kB\nRssAnon:\t 5000000 kB\nRssFile:\t 2600000 kB\nRssShmem:\t 100000 kB\nVmSwap:\t 0 kB\n";
         vkmt_status(st, strlen(st), &s);
         CHECK(s.rss == 7700000ull << 10 && s.rss_anon == 5000000ull << 10 && s.rss_file == 2600000ull << 10 && s.rss_shmem == 100000ull << 10 && s.vm_swap == 0, "status");

@@ -36,6 +36,7 @@ static int sharable(VkImage img, uint32_t type, const VkMemoryRequirements *mr) 
     return !dr.prefersDedicatedAllocation && !dr.requiresDedicatedAllocation;
 }
 static VkResult dedicated(VkImage img, uint32_t type, const VkMemoryRequirements *mr, vka_imem *m) {   // as before: one allocation for the image
+    vka_memtrim_room(mr->size, "an image");   // PEANUTS(plus): room before a large allocation (vka_memtrim.c; 128 MiB or more)
     VkMemoryDedicatedAllocateInfo dai = {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .image = img};
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &dai, .allocationSize = mr->size, .memoryTypeIndex = type};
     VkResult r;

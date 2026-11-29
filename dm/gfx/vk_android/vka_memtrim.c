@@ -234,6 +234,29 @@ static void mt_cold_line(void *c, const char *s, const char *e) {
 #ifndef M_PURGE
 #define M_PURGE (-101)
 #endif
+// PEANUTS(plus) plus65: room before a large allocation. The driver commits a VkDeviceMemory when it is allocated (KGSL takes and clears its pages then), so a 299 MiB image
+// (Ocarina of Time's 12288x12288 shadow target) asks the kernel for 299 MiB at once; with MemFree at 400-600 MiB it reclaims inside that call, the whole system stalls, and
+// lmkd's critical-pressure rule ended the game there in five runs while MemAvailable was 7-8 GiB. The image allocator (vka_imgmem.c dedicated) calls this first for any
+// image of DM_MEM_ROOM_MB (128) MiB or more: when MemFree is under its size and 256 MiB, the pager pages about 1.5 times its size of quiet guest memory out to swap at once
+// and the caller waits for it, at most DM_MEM_ROOM_MS (400) ms; one line each time (MemFree before and after)
+static pthread_mutex_t g_rmu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_rcv = PTHREAD_COND_INITIALIZER, g_rdone = PTHREAD_COND_INITIALIZER;
+static uint64_t g_room_need, g_room_seq, g_room_done_seq, g_room_moved;
+void vka_memtrim_room(uint64_t bytes, const char *what) {
+    if (!atomic_load(&g_on) || bytes < ((uint64_t)VKA_ENV("DM_MEM_ROOM_MB", 128) << 20)) return;
+    vkmt_sys s; mt_sys(&s); uint64_t t0 = mt_now();
+    static _Atomic int nl;
+    if (s.mem_free >= bytes + (256ull << 20)) { if (atomic_fetch_add(&nl, 1) < 16) LOG("[mem] room for %s (%.0f MiB): MemFree %.0f MiB is enough, nothing paged", what, bytes / (double)VKMT_MIB, s.mem_free / (double)VKMT_MIB); return; }
+    pthread_mutex_lock(&g_rmu);
+    uint64_t my = ++g_room_seq; g_room_need = bytes + bytes / 2; g_room_moved = 0; pthread_cond_broadcast(&g_rcv);
+    struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl); uint64_t ms = (uint64_t)VKA_ENV("DM_MEM_ROOM_MS", 400);
+    dl.tv_sec += (time_t)(ms / 1000); dl.tv_nsec += (long)(ms % 1000) * 1000000L; if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
+    while (g_room_done_seq < my) if (pthread_cond_timedwait(&g_rdone, &g_rmu, &dl)) break;
+    uint64_t moved = g_room_moved; int done = g_room_done_seq >= my;
+    pthread_mutex_unlock(&g_rmu);
+    vkmt_sys a; mt_sys(&a);
+    if (atomic_fetch_add(&nl, 1) < 32) LOG("[mem] room for %s (%.0f MiB): MemFree %.0f -> %.0f MiB, MemAvailable %.0f, %.0f MiB paged to swap, %s after %.0f ms", what, bytes / (double)VKMT_MIB,
+                                           s.mem_free / (double)VKMT_MIB, a.mem_free / (double)VKMT_MIB, a.mem_avail / (double)VKMT_MIB, moved / (double)VKMT_MIB, done ? "done" : "not done (went on)", (mt_now() - t0) / 1e6);
+}
 static void mt_urgent_extras(uint64_t g_lo, uint64_t g_hi, const vkmt_sys *s) {
     mt_cctx x = {g_lo, g_hi, 0, 0};
     uint64_t t0 = mt_now(); mt_lines("/proc/self/maps", mt_cold_line, &x);
@@ -298,6 +321,24 @@ static void *mt_main(void *arg) {
         // plus60: the chunks are looked at every 2 s while the pager is idle too (DM_MEM_TRIM_OBSERVE), so each one's calm time is known when it is needed
         uint32_t now_ds = (uint32_t)((now - t_start) / 100000000ull), quiet = (uint32_t)VKA_ENV("DM_MEM_TRIM_QUIET_S", 8) * 10;
         if (pager && gb && !g_ch) { g_nch = (size_t)(gs / VKMT_CHUNK) + 1; g_ch = calloc(g_nch, sizeof *g_ch); g_cur = (uint64_t)(uintptr_t)gb; g_hint_lo = g_cur; g_hint_hi = g_cur + gs; if (!g_ch) { VRED("[mem] pager: no memory for its table: off"); atomic_store(&g_on, 0); pager = 0; continue; } }
+        // plus65: a request for room (vka_memtrim_room): an urgent pass of its size now, whatever the level (the quiet rule holds), then the waiter is told
+        { uint64_t need = 0, seq = 0; pthread_mutex_lock(&g_rmu); if (g_room_need && g_room_done_seq < g_room_seq) { need = g_room_need; seq = g_room_seq; } pthread_mutex_unlock(&g_rmu);
+          if (need && pager && gb && g_ch) {
+              uint64_t g_lo = (uint64_t)(uintptr_t)gb, t0r = mt_now();
+              { uint8_t *st; size_t ss, heap; uint64_t alias; svc_guest_regions(&st, &ss, &heap, &alias);
+                if (!mt_runs(g_lo, g_lo + gs, (uint64_t)(uintptr_t)st, (uint64_t)(uintptr_t)st + ss) && !reds++) VRED("[mem] pager: /proc/self/maps not read whole"); g_stale = 0; maps_age = 0; }
+              uint64_t budget = vkmt_swap_ok(&s, &c) ? need / pg : 0, b0 = budget, o0 = g_st.out + g_st.hint_out;
+              if (budget && VKA_ENV("DM_MEM_TRIM_HINTS", 1)) g_st.hint_out += mt_hints(&budget, pg);
+              if (budget) mt_walk(g_lo, &budget, pass, pg, 16384, 1, now_ds, quiet, 0);
+              mallopt(M_PURGE, 0);
+              pass++; g_st.pass_ns += mt_now() - t0r; (void)b0;
+              pthread_mutex_lock(&g_rmu); g_room_moved = (g_st.out + g_st.hint_out - o0) * pg; g_room_done_seq = seq; g_room_need = 0; pthread_cond_broadcast(&g_rdone); pthread_mutex_unlock(&g_rmu);
+          } else if (need) { pthread_mutex_lock(&g_rmu); g_room_done_seq = seq; g_room_need = 0; pthread_cond_broadcast(&g_rdone); pthread_mutex_unlock(&g_rmu); } }
+        // plus65: the system's full memory stall (PSI "full" total) per pass: a line when it grew 100 ms or more since the last pass, with what the process and the pager were doing
+        { static uint64_t last_full, last_t; static int nst; if (s.psi_full_us && last_full && s.psi_full_us - last_full >= 100000 && nst < 60) { nst++;
+              LOG("[mem] stall: %.0f ms of full memory stall in the last %.0f ms (resident %.0f MiB, MemFree %.0f, MemAvailable %.0f, swap free %.0f MiB, pager %s)", (s.psi_full_us - last_full) / 1e3,
+                  (now - last_t) / 1e6, s.rss / (double)VKMT_MIB, s.mem_free / (double)VKMT_MIB, s.mem_avail / (double)VKMT_MIB, s.swap_free / (double)VKMT_MIB, level == VKMT_URGENT ? "urgent" : level ? "gentle" : "idle"); }
+          last_full = s.psi_full_us; last_t = now; }
         if (pager && gb && level == VKMT_NONE && ++idle_n % 4 == 0 && VKA_ENV("DM_MEM_TRIM_OBSERVE", 1)) {
             uint64_t g_lo = (uint64_t)(uintptr_t)gb, nob = 0;
             if (g_stale || ++maps_age >= 8) { uint8_t *st; size_t ss, heap; uint64_t alias; svc_guest_regions(&st, &ss, &heap, &alias);
@@ -335,7 +376,9 @@ static void *mt_main(void *arg) {
             pass++;
         }
         last_level = level;
-        usleep((useconds_t)VKA_ENV("DM_MEM_TRIM_MS", 250) * (level != VKMT_NONE ? 1000 : 2000));
+        { uint64_t wait_us = (uint64_t)VKA_ENV("DM_MEM_TRIM_MS", 250) * (level != VKMT_NONE ? 1000 : 2000); struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);   // (a room request wakes it)
+          dl.tv_sec += (time_t)(wait_us / 1000000); dl.tv_nsec += (long)(wait_us % 1000000) * 1000L; if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
+          pthread_mutex_lock(&g_rmu); if (!(g_room_need && g_room_done_seq < g_room_seq)) pthread_cond_timedwait(&g_rcv, &g_rmu, &dl); pthread_mutex_unlock(&g_rmu); }
     }
     return NULL;
 }
