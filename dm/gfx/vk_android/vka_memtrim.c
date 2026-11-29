@@ -339,6 +339,7 @@ static void *mt_main(void *arg) {
               g_room_file = fx.bytes;
               mallopt(M_PURGE, 0);
               pass++; g_st.pass_ns += mt_now() - t0r; (void)b0;
+              { vkmt_sys s3; mt_sys(&s3); static int nrd; if (nrd++ < 32) LOG("[mem] room pass done: %.0f MiB of guest memory paged to swap, %.0f MiB of data file maps asked to drop, MemFree now %.0f MiB, %.0f ms", (g_st.out + g_st.hint_out - o0) * (double)pg / VKMT_MIB, g_room_file / (double)VKMT_MIB, s3.mem_free / (double)VKMT_MIB, (mt_now() - t0r) / 1e6); }   // (the waiter may have gone on: its line is written at its own time)
               pthread_mutex_lock(&g_rmu); g_room_moved = (g_st.out + g_st.hint_out - o0) * pg; g_room_done_seq = seq; g_room_need = 0; pthread_cond_broadcast(&g_rdone); pthread_mutex_unlock(&g_rmu);
           } else if (need) { pthread_mutex_lock(&g_rmu); g_room_done_seq = seq; g_room_need = 0; pthread_cond_broadcast(&g_rdone); pthread_mutex_unlock(&g_rmu); } }
         // plus65: the system's full memory stall (PSI "full" total) per pass: a line when it grew 100 ms or more since the last pass, with what the process and the pager were doing
