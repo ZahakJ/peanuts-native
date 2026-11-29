@@ -1302,6 +1302,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         runningDisplayMode.clear(this);   // PEANUTS: release this game window's display request
         rotationWatch.pause();   // PEANUTS: #811 (onPause did it already; a destroy without one keeps no listener)
         dev.peanuts.Companion.stop();   // PEANUTS
+        dev.peanuts.overlay.FramesFile.stop();   // PEANUTS(plus)
         dev.peanuts.launch.PlayTime.flush(this);   // PEANUTS: total play time, what is still in memory
         TextInput.gone(this);
         UserPicker.gone(this);
@@ -1708,6 +1709,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         hostInBackground = false;
         pinStart();   // PEANUTS: the thread placement loop ended at the stop (pinTick)
         dev.peanuts.Companion.back(this);   // PEANUTS: the companion returns to the second display with the game (it left at onStop)
+        dev.peanuts.overlay.FramesFile.start(this);   // PEANUTS(plus): ctl/frames.json while the game is on screen (it stopped at onStop)
         // Another app took the audio focus for good while the game was away (AudioFocus): no gain would come, and the game stayed silent. Asked for again here
         if (audio != null && focus != null && focusState.askAgain()) {
             if (requestFocus()) { Native.note("audio focus asked for again on the return: granted"); Native.audioInterrupt(false); }
@@ -1727,13 +1729,15 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private boolean resumedNow;
     @Override protected void onPause() {
         runningDisplayMode.clear(this);   // PEANUTS: a background activity keeps no display request
-        dev.peanuts.overlay.FramesFile.stop();   // PEANUTS(plus)
+        // PEANUTS(plus): frames.json keeps going while paused: a paused game on a second-screen handheld is still on screen and still
+        // running (another window took the focus: the bottom screen, a keyboard, a panel), and a monitor reading it went dark. It stops at onStop
         resumedNow = false;
         rotationWatch.pause();   // PEANUTS: #811
         if (started) { Native.motionStop(); if (padMotion != null) padMotion.pause(); Native.lifecycle(0); }
         super.onPause();
     }
     @Override protected void onStop() {
+        dev.peanuts.overlay.FramesFile.stop();   // PEANUTS(plus): off screen, nothing to report
         if (started) { stopped = true; if (!isChangingConfigurations()) hostInBackground = true; Native.lifecycle(1); }
         if (!isChangingConfigurations()) dev.peanuts.Companion.away();   // PEANUTS: Home or another app is in front: the companion's window leaves the second display (a Presentation outlives its activity's stop)
         super.onStop();

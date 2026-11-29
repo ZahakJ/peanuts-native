@@ -38,9 +38,11 @@ public final class FramesFile {
         handler = new Handler(thread.getLooper());
         handler.post(new Runnable() {
             @Override public void run() {
-                try { write(app); } catch (RuntimeException | UnsatisfiedLinkError e) { /* nothing to show now */ }
-                Handler h = handler;
-                if (h != null) h.postDelayed(this, 1000);
+                try { write(app); } catch (Throwable e) { /* nothing to show now */ }   // never let one bad tick end the loop
+                finally {
+                    Handler h = handler;
+                    if (h != null) h.postDelayed(this, 1000);
+                }
             }
         });
     }
