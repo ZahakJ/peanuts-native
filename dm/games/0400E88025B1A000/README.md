@@ -62,6 +62,11 @@ The GPU is already past its budget at 768x432, so the higher choices cost frame 
 
 **Phone verification (open):** with a choice set, the log should show `game arguments added: -render_resolution_scale_console=0.75 -render_resolution_scale_handheld=0.75`, the engine's `Command line overriding value of 'render.resolution_scale_console'.` (and `_handheld`), and `DLSS network resized to 1440x810` or `1152x648` for 75%.
 
+**On the AYN Thor (Turnip T30, plus63-73; PEANUTS(plus)):**
+- **The game's own 2x network.** At the game's 50 % scene the DLSS stand-in runs at 1:1 (768x432), then the game scales it to 1536x864 with its own network, dispatch `ddc729bcdb4c8df9` (25k instructions, emulated): 14.6-15.8 ms of a 29-32 ms GPU frame in Meteo flight. SGSR 1 in its place (`DM_VK_NDSR_RGBA8`, the profile's `vk_tune`; it stores what it samples, as the network does: encoding it washed the picture out) gives 54-57 fps in flight and cinematics instead of 30-34, with the colour within 2 %.
+- **75 % with FSR 3.1 (the profile's `recommend` row on Turnip).** At 0.75 the game sends 1152x648 straight to DLSS and the network does not run. GSR2 left the game's screen-door fades as a stipple there; FSR 3.1 resolves them. 48-51 fps in Meteo flight. Upscaler and 3D scene stay Game settings choices; Use recommended brings this back.
+- The 3D scene arguments are taken by the engine (the log's `game arguments added:` line; DLSS resized to 1152x648 at 0.75), answering the first point of Open below.
+
 ## Found on this game
 
 - [A Switch 2 game ended by lmkd at a scene load with swap unused](../../../docs/reference/memory.md#a-switch-2-game-ended-by-lmkd-at-a-scene-load-with-swap-unused-android): PEANUTS(plus) 0.1.9-plus26, open. On the AYN Thor the resident set went 3.2 → 6.0 GB at a level load (alias region 6.3 → 6.8 GB mapped; most of what the game maps is touched only then) and lmkd ended it; the cold-page pager (`DM_MEM_TRIM`, default on) moves untouched guest pages to zram before that.

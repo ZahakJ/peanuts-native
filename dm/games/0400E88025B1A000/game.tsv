@@ -34,7 +34,7 @@ scene_arg	s100	1.0	-render_resolution_scale_console={s} -render_resolution_scale
 scene_arg	nodynres	-	-no_render_dynres_enabled	The game's 50%, no dynamic resolution: 3D 960x540
 # PEANUTS(plus): recommended on Turnip (AYN Thor, plus72): the 75 % scene with FSR 3.1 as the stand-in. 0.75 sends 1152x648 straight to DLSS (the 2x network does not run) and GSR2
 # left the game's screen-door fades as a stipple there, which FSR 3.1 resolves; 48-51 fps in Meteo flight against 54-57 at the game's 50 % with SGSR for its network. Still a
-# Game settings choice (Upscaler, 3D scene); Use recommended brings it back
+# Game settings choice (Upscaler, 3D scene); Use recommended brings it back (README.md "The Picture")
 recommend	driver.id=18	upscaler=fsr3	scene=s075
 
 # ---- Files ----
