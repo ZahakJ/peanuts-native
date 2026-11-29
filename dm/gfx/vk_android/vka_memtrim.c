@@ -245,9 +245,13 @@ void vka_memtrim_room(uint64_t bytes, const char *what) {
     if (!atomic_load(&g_on) || bytes < ((uint64_t)VKA_ENV("DM_MEM_ROOM_MB", 128) << 20)) return;
     vkmt_sys s; mt_sys(&s); uint64_t t0 = mt_now();
     static _Atomic int nl;
-    if (s.mem_free >= bytes + (256ull << 20)) { if (atomic_fetch_add(&nl, 1) < 16) LOG("[mem] room for %s (%.0f MiB): MemFree %.0f MiB is enough, nothing paged", what, bytes / (double)VKMT_MIB, s.mem_free / (double)VKMT_MIB); return; }
+    // plus68: the image and the floor (DM_MEM_ROOM_FLOOR_MB, 768) beside it: plus66's "size + 256 MiB" found 650 MiB enough for the 299 MiB shadow target, the load went on
+    // allocating, and lmkd ended the game 15 frames later (the GPU agent's gsum run; 2 of 3 survived)
+    uint64_t floor_b = (uint64_t)VKA_ENV("DM_MEM_ROOM_FLOOR_MB", 768) << 20;
+    if (s.mem_free >= bytes + floor_b) { if (atomic_fetch_add(&nl, 1) < 16) LOG("[mem] room for %s (%.0f MiB): MemFree %.0f MiB is enough, nothing paged", what, bytes / (double)VKMT_MIB, s.mem_free / (double)VKMT_MIB); return; }
     pthread_mutex_lock(&g_rmu);
-    uint64_t my = ++g_room_seq; g_room_need = bytes + bytes / 2; g_room_moved = 0; pthread_cond_broadcast(&g_rcv);
+    uint64_t want = bytes + floor_b - s.mem_free;   // (what MemFree lacks)
+    uint64_t my = ++g_room_seq; g_room_need = want + want / 2; g_room_moved = 0; pthread_cond_broadcast(&g_rcv);
     struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl); uint64_t ms = (uint64_t)VKA_ENV("DM_MEM_ROOM_MS", 800);
     dl.tv_sec += (time_t)(ms / 1000); dl.tv_nsec += (long)(ms % 1000) * 1000000L; if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
     while (g_room_done_seq < my) if (pthread_cond_timedwait(&g_rdone, &g_rmu, &dl)) break;
@@ -321,6 +325,12 @@ static void *mt_main(void *arg) {
         // plus60: the chunks are looked at every 2 s while the pager is idle too (DM_MEM_TRIM_OBSERVE), so each one's calm time is known when it is needed
         uint32_t now_ds = (uint32_t)((now - t_start) / 100000000ull), quiet = (uint32_t)VKA_ENV("DM_MEM_TRIM_QUIET_S", 8) * 10;
         if (pager && gb && !g_ch) { g_nch = (size_t)(gs / VKMT_CHUNK) + 1; g_ch = calloc(g_nch, sizeof *g_ch); g_cur = (uint64_t)(uintptr_t)gb; g_hint_lo = g_cur; g_hint_hi = g_cur + gs; if (!g_ch) { VRED("[mem] pager: no memory for its table: off"); atomic_store(&g_on, 0); pager = 0; continue; } }
+        // plus68: a MemFree floor while the process grows (a burst) or the pager works: under DM_MEM_ROOM_FLOOR_MB (768) the same room pass runs for what is missing and
+        // 256 MiB, at most every 2 s, with no waiter. The kills came with MemFree at 226-577 MiB in the frames after the large allocations, while the load went on
+        { static uint64_t last_floor; uint64_t fl = (uint64_t)VKA_ENV("DM_MEM_ROOM_FLOOR_MB", 768) << 20;
+          if (pager && gb && g_ch && s.mem_free && s.mem_free < fl && (burst || level != VKMT_NONE) && now - last_floor >= 2000000000ull && vkmt_swap_ok(&s, &c)) {
+              pthread_mutex_lock(&g_rmu); if (!(g_room_need && g_room_done_seq < g_room_seq)) { uint64_t w = fl + (256ull << 20) - s.mem_free; g_room_seq++; g_room_need = w + w / 2; } pthread_mutex_unlock(&g_rmu);
+              last_floor = now; static int nfl; if (nfl++ < 24) LOG("[mem] floor: MemFree %.0f MiB under %.0f while %s: a room pass", s.mem_free / (double)VKMT_MIB, fl / (double)VKMT_MIB, burst ? "the process grows" : "the pager works"); } }
         // plus65: a request for room (vka_memtrim_room): an urgent pass of its size now, whatever the level (the quiet rule holds), then the waiter is told
         { uint64_t need = 0, seq = 0; pthread_mutex_lock(&g_rmu); if (g_room_need && g_room_done_seq < g_room_seq) { need = g_room_need; seq = g_room_seq; } pthread_mutex_unlock(&g_rmu);
           if (need && pager && gb && g_ch) {
@@ -330,7 +340,7 @@ static void *mt_main(void *arg) {
               uint64_t budget = vkmt_swap_ok(&s, &c) ? need / pg : 0, b0 = budget, o0 = g_st.out + g_st.hint_out;
               if (budget && VKA_ENV("DM_MEM_TRIM_HINTS", 1)) g_st.hint_out += mt_hints(&budget, pg);
               // plus66: plus65's room pass took only chunks quiet for 8 s and found 29 MiB of the 450 it was asked (OoT died at the 299 MiB allocation all the same): now first
-              // the clean pages of the process'"'"'s own data file maps (the RomFS, a NUP'"'"'s temporary file: MADV_PAGEOUT drops them, the file has them), then guest chunks quiet
+              // the clean pages of the process's own data file maps (the RomFS, a NUP's temporary file: MADV_PAGEOUT drops them, the file has them), then guest chunks quiet
               // for 2 s, then any guest chunk not hot, until MemFree has the room or the walk has seen every chunk
               mt_cctx fx = {g_lo, g_lo + gs, 0, 0, MADV_PAGEOUT}; mt_lines("/proc/self/maps", mt_cold_line, &fx);
               vkmt_sys s2; mt_sys(&s2); uint64_t want_free = need * 2 / 3 + (256ull << 20);
