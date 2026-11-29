@@ -23,6 +23,9 @@ shader_versions	v131072
 # Android: the game's DLSS (NVN2) runs on vka's stand-in, Snapdragon GSR2 3-pass (vka_dlss.c); the launcher's Upscaler row offers its modes, with Motion clarity
 # (DM_VK_GSR2_CLARITY) and Temporal sharpness (DM_VK_DLSS_SHARP) sliders, in Game settings and the in-game panel
 dlss_standin	1
+# PEANUTS(plus): behind the stand-in the game scales 768x432 to 1536x864 with its own network (dispatch ddc729bcdb4c8df9, 25k instructions, emulated): 14.6-15.8 ms of the
+# Thor's 29-32 ms GPU frame in Meteo flight. SGSR 1 in its place (DM_VK_NDSR_RGBA8, 0.46 ms): 34 -> 56 fps in a same-run A/B (plus63, Turnip T30)
+vk_tune	DM_VK_NDSR_RGBA8=1
 # The 3D scene (Game settings › 3D scene): the engine's own settings render.resolution_scale_console (0.5 on this console) and _handheld (0.833) as game arguments, which the
 # engine reads before its settings file and keeps (README.md "The Picture"). Sizes at the phone's 1920x1080 output; dynamic resolution lowers them to 0.8 under load
 scene_arg	s060	0.6	-render_resolution_scale_console={s} -render_resolution_scale_handheld={s}	60%: 3D up to 1152x648

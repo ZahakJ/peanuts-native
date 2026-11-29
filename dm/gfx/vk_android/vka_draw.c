@@ -3567,7 +3567,14 @@ static int ndsr_sgsr(int tin, int tout, vka_img *a, vka_img *b, VkFormat fb, int
     if (!nf_ready() || (fb != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !rgba8) || !(a->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) return 0;
     static int st_ok = -1;
     if (st_ok < 0) { VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, VK_FORMAT_B10G11R11_UFLOAT_PACK32, &fp); st_ok = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0; }
-    int packed = !rgba8 && !st_ok, store = rgba8 ? 2 : packed, srgb = rgba8 && vka_tex_id_srgb(tout);
+    // PEANUTS(plus): the RGBA8 store passes the input's values through as the network does (Star Fox's ddc729bcdb4c8df9 reads display-encoded colour from its RGBA16F or
+    // RGBA8 input and writes it as it is: encoding it again washed flight out, grey mean 0.32 -> 0.58 on the Thor, plus63). Only an input sampled through an sRGB view
+    // (decoded to linear by the sampler) is encoded again for an sRGB output. DM_VK_NDSR_RGBA8_ENC (live) = 0 never encodes, 1 always encodes for an sRGB output
+    VkFormat va_fmt = VK_FORMAT_UNDEFINED; VkImageView va0 = rgba8 ? vka_tex_id_view_rec(tin, g_cb, 1, 0, &va_fmt) : VK_NULL_HANDLE;
+    int dec = va_fmt == VK_FORMAT_R8G8B8A8_SRGB || va_fmt == VK_FORMAT_B8G8R8A8_SRGB || va_fmt == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
+    int enc = VKA_ENV("DM_VK_NDSR_RGBA8_ENC", -1); if (enc < 0) enc = dec;
+    int packed = !rgba8 && !st_ok, store = rgba8 ? 2 : packed, srgb = rgba8 && enc && vka_tex_id_srgb(tout);
+    (void)va0;
     VkPipeline *pp = &g_sg.p[store][sq][srgb];
     if (!*pp && !g_sg.bad[store][sq][srgb]) {   // made at first use, by store, input encoding (specialization constant 0) and sRGB output (1)
         VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = store == 2 ? sizeof vka_ndsr_sgsr_rgba8 : packed ? sizeof vka_ndsr_sgsr_packed : sizeof vka_ndsr_sgsr,
@@ -3831,7 +3838,9 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
         if (a) sq = fa == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || known ? 0 : fa == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 ? 1 : -1;
         // PEANUTS(plus): DM_VK_NDSR_RGBA8=1 (live; Star Fox's profile vk_tune): a network from RGBA16F colour to an RGBA8 texture (Star Fox's ddc729bcdb4c8df9 behind its DLSS:
         // 15 ms of the Thor's GPU a frame emulated) may be replaced too, by SGSR 1 only (it stores RGBA8, encoding an sRGB texture itself)
-        int rgba8 = !known && VKA_ENV("DM_VK_NDSR_RGBA8", 0) && fa == VK_FORMAT_R16G16B16A16_SFLOAT && (fb == VK_FORMAT_R8G8B8A8_UNORM || fb == VK_FORMAT_R8G8B8A8_SRGB);
+        // and from an RGBA8 input (the same network in Star Fox's cinematics: input format 37, ~15 ms a frame there too)
+        int rgba8 = !known && VKA_ENV("DM_VK_NDSR_RGBA8", 0) && (fa == VK_FORMAT_R16G16B16A16_SFLOAT || fa == VK_FORMAT_R8G8B8A8_UNORM || fa == VK_FORMAT_R8G8B8A8_SRGB)
+                    && (fb == VK_FORMAT_R8G8B8A8_UNORM || fb == VK_FORMAT_R8G8B8A8_SRGB);
         if (a && rgba8) sq = 0;
         if (vka_env_str("DM_VK_NDSR_INPUT", iv, sizeof iv) > 0 && iv[0]) sq = !strcmp(iv, "sqrt") ? 1 : !strcmp(iv, "linear") ? 0 : sq;
         int fits = a && b && sq >= 0 && a->aspect == VK_IMAGE_ASPECT_COLOR_BIT && b->aspect == VK_IMAGE_ASPECT_COLOR_BIT && a->samples <= 1 && b->samples <= 1
