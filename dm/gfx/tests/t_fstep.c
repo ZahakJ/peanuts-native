@@ -326,6 +326,26 @@ int main(void) {
         snprintf(b, sizeof b, "  without kcap the hold stays 3 and no step is 4 (k %d, step %d)", o.s.k, o.next);
         check(o.s.k == 3 && o.next <= 3, b);
     }
+    {   // PEANUTS(plus): kcap 4 after a load: the scene's work (DM_VK_FSTEP_ACQ_PACE leaves the waits on the screen out of the cost) brings the hold down a vsyncs at a time
+        // and keeps it there: Ocarina of Time at 2.2 vsyncs of work (37 ms) holds 3 (20 fps), at 1.55 (26 ms) holds 2 (30 fps); no step back up, no flapping
+        sim m = {0}; m.s.kcap = 4; run(&m, 60, 0.5, 1, 4, 0); run(&m, 120, 4.5, 1, 4, 0);
+        int k_load = m.s.k; run(&m, 900, 2.2, 1, 4, 0); int k3 = m.s.k; uint64_t u3 = m.s.ups, d3 = m.s.downs;
+        snprintf(b, sizeof b, "kcap 4: after a load at hold %d, 2.2-vsync work holds 3 (k %d, ups %llu, downs %llu)", k_load, k3, (unsigned long long)u3, (unsigned long long)d3);
+        check(k_load == 4 && k3 == 3 && d3 == 1 && m.s.failed == 0, b);
+        uint64_t late0 = m.s.late; run(&m, 900, 1.55, 1, 4, 0);
+        snprintf(b, sizeof b, "  then 1.55-vsync work holds 2, on time (k %d, downs %llu, failed %llu, late %llu)", m.s.k, (unsigned long long)m.s.downs, (unsigned long long)m.s.failed, (unsigned long long)(m.s.late - late0));
+        check(m.s.k == 2 && m.s.downs == 2 && m.s.failed == 0 && m.s.late == late0 && m.s.ups == u3, b);
+    }
+    {   // PEANUTS(plus): memo: a game whose frames wait on their own GPU work runs longer at hold 2 than its cost says (cost 1.6 vsyncs, 2.3 on screen at hold 2):
+        // one failed trial, then hold 3 stays; without memo a trial every 8 s, three late frames each
+        for (int mo = 1; mo >= 0; mo--) {
+            sim m = {0}; m.s.kcap = 4; m.s.memo = mo; run(&m, 60, 0.5, 1, 4, 0); run(&m, 120, 4.5, 1, 4, 0); run(&m, 300, 2.2, 1, 4, 0);
+            for (int i = 0; i < 3600; i++) { int k = m.s.k, step = m.next ? m.next : 1; double shown = k == 2 ? 2.3 : k > 1.6 ? k : 1.6; m.real += shown; m.game += step; m.next = nvn_fstep_next(&m.s, shown, 1.6, 1, 4, 0, 0); }
+            snprintf(b, sizeof b, "  memo %d: cost 1.6 that runs 2.3 at hold 2: k %d, failed trials %llu over 60 s", mo, m.s.k, (unsigned long long)m.s.failed);
+            check(mo ? m.s.k == 3 && m.s.failed == 1 : m.s.failed > 3, b);
+            if (mo) { run(&m, 600, 1.2, 1, 4, 0); snprintf(b, sizeof b, "  memo: work falls to 1.2 vsyncs, hold 2 is tried again and holds (k %d)", m.s.k); check(m.s.k == 2 && m.s.fk == 0, b); }
+        }
+    }
     printf("== %d checks, %d failed ==\n", checks, fail);
     return fail != 0;
 }
