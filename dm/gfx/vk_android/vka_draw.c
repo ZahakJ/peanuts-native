@@ -208,6 +208,7 @@ static struct {
     uint32_t ncolor; VkFormat cf[8]; uint8_t ckind[8]; VkFormat df, sf;
     vka_img *cim[8]; uint32_t clv[8], cl0[8]; int nci;   // the colour attachments (DM_VK_NANSCAN)
     p_set_rt rt; int has_rt;                             // the targets it was opened for: a later SET_RT of the same targets keeps it open
+    uint64_t cser[8], dser;                              // PEANUTS(plus): their texture serials (DM_VK_RT_SERIAL)
     uint32_t cnl[8], dnl; VkExtent2D cext[8], dext;      // each attachment's layers and level size (clears in the pass must cover what they would outside it)
     int swrite;                                          // a draw of the pass wrote memory (storage buffers or images, raw global stores, a geometry shader's claim)
     int bar_pending;                                     // a game barrier came inside the pass and was taken there (vka_rp_game_barrier): the draws after it are checked (bar_hazard)
@@ -614,6 +615,26 @@ static inline void rs_sc(const p_scissor *sc, int rsc, int64_t *x0, int64_t *y0,
     if (rsc) { vkrs_span(x0, x1, vka_rs_q); vkrs_span(y0, y1, vka_rs_q); }
 }
 // PEANUTS end
+// PEANUTS(plus): DM_VK_RT_SERIAL=1 (live): a SET_RT whose targets are the open pass's by texture serial and view keeps the pass open although its texture objects are
+// other copies (rt_same compares the objects' addresses). Splatoon Raiders sets its 880x880 ink-map targets through a fresh copy of the texture objects for each splat, so each
+// one-quad draw opened a pass of its own: ~310 passes a frame, 2.75 ms of the Thor's GPU in system memory (feedback loops), plus the inline uniform copies at each pass end
+static int rt_same_ser(const p_set_rt *rt, int has_rt) {
+    if (!has_rt || !R.has_rt) return !has_rt && !R.has_rt;
+    if (rt->n != R.rt.n || (rt->depth ? rt->depth->serial : 0) != R.dser || !!rt->has_dview != !!R.rt.has_dview || (rt->has_dview && !view_same(&rt->dview, &R.rt.dview))) return 0;
+    for (int i = 0; i < rt->n && i < 8; i++) {
+        if ((rt->color[i] ? rt->color[i]->serial : 0) != R.cser[i] || !!rt->has_cview[i] != !!R.rt.has_cview[i]) return 0;
+        if (rt->color[i] && rt->has_cview[i] && !view_same(&rt->cview[i], &R.rt.cview[i])) return 0;
+    }
+    for (int i = 0; i < rt->n && i < 8; i++) if (rt->color[i] && !rt->color[i]->serial) return 0;   // (no serial: not known to be the same)
+    if (rt->depth && !rt->depth->serial) return 0;
+    return 1;
+}
+static int rt_same_open(const p_set_rt *rt, int has_rt) {   // rt_same against the open pass, or by serial (DM_VK_RT_SERIAL)
+    if (rt_same(rt, has_rt, &R.rt, R.has_rt)) return 1;
+    if (!VKA_ENV("DM_VK_RT_SERIAL", 0) || !rt_same_ser(rt, has_rt)) return 0;
+    R.rt = *rt;   // (the same targets through the newer objects)
+    return 1;
+}
 // PEANUTS(plus): with DM_VK_RP_WHY, why rp_begin ends a pass of that size (the first 24): what differs between the open pass's targets and the draw's, or the area
 static void rp_why_begin(const p_set_rt *rt, int has_rt, int same) {
     static int w = -1, h, n; if (w < 0) { const char *e = getenv("DM_VK_RP_WHY"); w = 0; if (e) sscanf(e, "%dx%d", &w, &h); }
@@ -621,15 +642,15 @@ static void rp_why_begin(const p_set_rt *rt, int has_rt, int same) {
     n++;
     if (same) { VLOG("pass end of %dx%d at a draw: same targets, its scissor does not fit the area (%u x %u)", w, h, R.area.extent.width, R.area.extent.height); return; }
     if (!has_rt || !R.has_rt) { VLOG("pass end of %dx%d at a draw: targets %d -> %d", w, h, R.has_rt, has_rt); return; }
-    VLOG("pass end of %dx%d at a draw: n %d -> %d, depth %p -> %p, dview %d -> %d (same %d), c0 %p -> %p, cview0 %d -> %d (same %d: level %u/%u layers %u+%u/%u+%u fmt %u/%u target %u/%u)",
-         w, h, R.rt.n, rt->n, (const void *)R.rt.depth, (const void *)rt->depth, R.rt.has_dview, rt->has_dview, R.rt.has_dview && rt->has_dview ? view_same(&R.rt.dview, &rt->dview) : -1,
+    VLOG("pass end of %dx%d at a draw: serials c0 %llu -> %llu, depth %llu -> %llu; n %d -> %d, depth %p -> %p, dview %d -> %d (same %d), c0 %p -> %p, cview0 %d -> %d (same %d: level %u/%u layers %u+%u/%u+%u fmt %u/%u target %u/%u)",
+         w, h, (unsigned long long)R.cser[0], (unsigned long long)(rt->n && rt->color[0] ? rt->color[0]->serial : 0), (unsigned long long)R.dser, (unsigned long long)(rt->depth ? rt->depth->serial : 0), R.rt.n, rt->n, (const void *)R.rt.depth, (const void *)rt->depth, R.rt.has_dview, rt->has_dview, R.rt.has_dview && rt->has_dview ? view_same(&R.rt.dview, &rt->dview) : -1,
          (const void *)R.rt.color[0], (const void *)rt->color[0], R.rt.has_cview[0], rt->has_cview[0], R.rt.has_cview[0] && rt->has_cview[0] ? view_same(&R.rt.cview[0], &rt->cview[0]) : -1,
          R.rt.cview[0].base_level, rt->cview[0].base_level, R.rt.cview[0].min_layer, R.rt.cview[0].nlayers, rt->cview[0].min_layer, rt->cview[0].nlayers,
          R.rt.cview[0].format, rt->cview[0].format, R.rt.cview[0].target, rt->cview[0].target);
 }
 // Opens the pass over the bound targets: 0 = it cannot (no target can be an attachment), logged
 static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const vka_dstate *d) {
-    if (R.on) { if (!g_pass_keep || (rt_same(rt, has_rt, &R.rt, R.has_rt) && rp_area_fits(sc, has_sc, d, rt, has_rt))) return 1; rp_why_begin(rt, has_rt, rt_same(rt, has_rt, &R.rt, R.has_rt)); vka_rp_end(); }   // a new SET_RT of other targets ends the pass at its first draw (exec does not)   // a new SET_RT of other targets ends the pass at its first draw (exec does not)
+    if (R.on) { if (!g_pass_keep || (rt_same_open(rt, has_rt) && rp_area_fits(sc, has_sc, d, rt, has_rt))) return 1; rp_why_begin(rt, has_rt, rt_same(rt, has_rt, &R.rt, R.has_rt)); vka_rp_end(); }   // a new SET_RT of other targets ends the pass at its first draw (exec does not)   // a new SET_RT of other targets ends the pass at its first draw (exec does not)
     if (PC.n && !rt_same(rt, has_rt, &PC.rt, 1)) pc_flush();                             // clears of other targets: done before
     // PEANUTS begin: the targets at one scale before the pass is laid out over them (DM_RES_SCALE)
     int rs = vka_rs_on() ? vka_rp_rs(rt, has_rt) : 0;
@@ -641,6 +662,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
     vka_img *s_im[9] = {0}; uint32_t s_lv[9] = {0}, s_nl[9] = {0};   // per colour slot and the depth / stencil target (8): for a classic pass's framebuffer
     memset(&R, 0, sizeof R);
     if (has_rt) R.rt = *rt; R.has_rt = has_rt;
+    if (has_rt) { for (int i = 0; i < 8; i++) R.cser[i] = i < rt->n && rt->color[i] ? rt->color[i]->serial : 0; R.dser = rt->depth ? rt->depth->serial : 0; }   // PEANUTS(plus): DM_VK_RT_SERIAL
     R.rsc = rs; R.rsf = rs ? vka_rs_q / 4.0f : 1.0f;   // PEANUTS: (DM_RES_SCALE)
     int n = has_rt ? (rt->n < 8 ? rt->n : 8) : 0;
     for (int i = 0; i < n; i++) {
