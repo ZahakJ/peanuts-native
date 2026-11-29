@@ -559,6 +559,20 @@ static void sead_rate_gate(uint64_t *r, int param, struct timespec now) {   // t
 static void sead_rate(uint64_t *r, int param) {
     if (!PLAT_ANDROID) return;   // Android only: elsewhere the game keeps its own division
     struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+    {   // PEANUTS(plus): DM_FPS_GATE_LOG=1: the gate's calls every 10 s, with the interval register and the controller's shortest / longest (Splatoon Raiders' whole-game 30 fps)
+        static int on = -1; static uint64_t n; static struct timespec t0;
+        if (on < 0) { const char *e = getenv("DM_FPS_GATE_LOG"); on = e && atoi(e); }
+        if (on) {
+            n++;
+            if (!t0.tv_sec || now.tv_sec - t0.tv_sec >= 10) {
+                int m = (param >> 5) & 31, c = (param >> 10) & 31; int32_t v[2] = {0, 0};
+                if (c <= 28 && r[c]) rd(r[c], v, sizeof v);
+                LOG("main: sead gate: %llu calls so far, interval %d, controller %#llx shortest %d longest %d, decoupling %d", (unsigned long long)n,
+                    m <= 28 ? (int)(int32_t)r[m] : -1, c <= 28 ? (unsigned long long)r[c] : 0ull, v[0], v[1], sead_rate_on());
+                t0 = now;
+            }
+        }
+    }
     sead_rate_gate(r, param, now);
 }
 __attribute__((constructor)) static void sead_rate_attach(void) { gate_obs_set(OBS_SEAD_RATE, sead_rate); }
@@ -772,6 +786,7 @@ static void steps_tick(const lock_t *L, int r, int target, const char *src) {
 void dm_fps_lock_tick(void) {
     fps_limit_wait();
     atomic_fetch_add_explicit(&g_presents, 1, memory_order_relaxed);   // sead_rate's frame count
+    { static int once; if (!once && atomic_load_explicit(&g_presents, memory_order_relaxed) == 600) { once = 1; const char *e = getenv("DM_FPS_GATE_LOG"); if (e && atoi(e)) LOG("main: sead gate at present 600: in main %d (OBS_SEAD_RATE), decoupling %d", gate_obs_present(OBS_SEAD_RATE), sead_rate_on()); } }   // PEANUTS(plus): DM_FPS_GATE_LOG
     if (fpslocker_tick()) return;   // PEANUTS: one engine-FPS method at a time
     dynamic_resolution_tick();   // separate from the FPS cap
     static int state = -2, nlog[NROWS], target, gen = -1, start_cap; static const char *src; static uint8_t over[NROWS];
