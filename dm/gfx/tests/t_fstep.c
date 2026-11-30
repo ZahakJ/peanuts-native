@@ -353,6 +353,16 @@ int main(void) {
             if (mo) { run(&m, 600, 1.2, 1, 4, 0); snprintf(b, sizeof b, "  memo: work falls to 1.2 vsyncs, hold 2 is tried again and holds (k %d)", m.s.k); check(m.s.k == 2 && m.s.fk == 0, b); }
         }
     }
+    {   // PEANUTS(plus): memo: a slowed report that does not go away (Ocarina of Time at 3.00x its menu-time GPU reference, plus84) with 2.3-vsync work: one failed
+        // probe of hold 1, then hold 3 stays; without memo a probe every 8 s at most, each three late frames or more
+        for (int mo = 1; mo >= 0; mo--) {
+            sim m = {0}; m.s.kcap = 4; m.s.memo = mo; run(&m, 60, 0.5, 1, 4, 0); run(&m, 300, 2.3, 1, 4, 0);
+            uint64_t p0 = m.s.probes; m.slow = 1; run(&m, 3600, 2.3, 1, 4, 0);
+            snprintf(b, sizeof b, "  memo %d: slowed report at 2.3 vsyncs: k %d, probes %llu over 60 s", mo, m.s.k, (unsigned long long)(m.s.probes - p0));
+            check(mo ? m.s.k == 3 && m.s.probes - p0 == 1 : m.s.probes - p0 > 3, b);
+            if (mo) { m.slow = 1; run(&m, 600, 0.4, 1, 4, 0); snprintf(b, sizeof b, "  memo: work falls to 0.4 vsyncs, hold 1 comes back (k %d)", m.s.k); check(m.s.k == 1, b); }
+        }
+    }
     printf("== %d checks, %d failed ==\n", checks, fail);
     return fail != 0;
 }
