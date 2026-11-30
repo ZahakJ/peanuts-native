@@ -136,6 +136,7 @@ typedef struct {
     int64_t l[VKQL_WMAX]; int nl;   // the window's release-to-display times
     int64_t spread_a;           // the spread of the window before a trial move (at the offset before it)
     int trying, frozen;         // 1: the window running is the trial at the other offset; windows left before the offset may move again
+    int strikes;                // PEANUTS(plus): frozen windows in a row with over half their frames a refresh or more after the window's shortest (move 2)
     uint64_t shifts, resyncs, hist[4];   // statistics: moves, chain restarts, release-to-display times against the window's shortest: same refresh, 1, 2, 3+ later
 } vkqlock;
 static inline uint64_t vkql_release(vkqlock *q, uint64_t anchor, uint64_t r, uint32_t hold, uint64_t now) {
@@ -150,6 +151,9 @@ static inline uint64_t vkql_release(vkqlock *q, uint64_t anchor, uint64_t r, uin
     return t > now ? t : now;
 }
 // A frame released at `released` was shown at `actual`. win: frames a window (1..VKQL_WMAX; 0 = VKQL_WIN); move 0: the offset never moves
+// PEANUTS(plus): move 2 (DM_VK_PRESENT_LOCK_MOVE=2): a freeze ends after two windows in a row with over half their frames shown a refresh or more after the window's
+// shortest. Ocarina of Time at hold 3 (plus85) froze on the offset at the deadline after a trial window with a hitch, and showed frames for 2 and 4 refreshes in turn
+// (194 of 304 one refresh later) for most of the 64 windows (about 50 s at 20 fps). A third of the frames read a refresh late (a timestamp artifact) does not end it
 static inline void vkql_seen(vkqlock *q, uint64_t released, uint64_t actual, uint64_t r, int win, int move) {
     if (!r || !released || actual <= released || released < q->since) return;
     if (win <= 0) win = VKQL_WIN;
@@ -158,7 +162,9 @@ static inline void vkql_seen(vkqlock *q, uint64_t released, uint64_t actual, uin
     if (q->nl < win) return;
     int64_t lmin = q->l[0], lmax = q->l[0];
     for (int i = 1; i < q->nl; i++) { if (q->l[i] < lmin) lmin = q->l[i]; if (q->l[i] > lmax) lmax = q->l[i]; }
-    for (int i = 0; i < q->nl; i++) { int64_t k = (q->l[i] - lmin + (int64_t)r / 2) / (int64_t)r; q->hist[k > 3 ? 3 : k]++; }
+    int nlate = 0;
+    for (int i = 0; i < q->nl; i++) { int64_t k = (q->l[i] - lmin + (int64_t)r / 2) / (int64_t)r; q->hist[k > 3 ? 3 : k]++; nlate += k > 0; }
+    int half_late = 2 * nlate > q->nl;
     int64_t spread = lmax - lmin; q->nl = 0;
     if (!move) return;
     uint64_t other = (q->off + r / 2) % r; if (!other) other = 1;
@@ -167,7 +173,11 @@ static inline void vkql_seen(vkqlock *q, uint64_t released, uint64_t actual, uin
         if (spread > q->spread_a) { q->off = other; q->shifts++; q->since = q->due + 1; }   // (back to where it was)
         return;
     }
-    if (q->frozen > 0) { q->frozen--; return; }
+    if (q->frozen > 0) {
+        q->strikes = move >= 2 && half_late ? q->strikes + 1 : 0;
+        if (q->strikes < 2) { q->frozen--; return; }
+        q->frozen = 0; q->strikes = 0;   // PEANUTS(plus): a freeze on a bad offset ends (move 2)
+    }
     if (spread > (int64_t)r / 2) { q->spread_a = spread; q->off = other; q->shifts++; q->since = q->due + 1; q->trying = 1; }
 }
 #endif

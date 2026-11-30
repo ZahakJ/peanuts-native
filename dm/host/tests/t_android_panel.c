@@ -246,6 +246,22 @@ int main(void) {
                 scen == 1 ? "at the first phase" : scen == 2 ? "away, actual times jittering a refresh" : "away", late_bad, bad, from, (unsigned long long)q.shifts, (unsigned long long)q.resyncs);
       } }
 
+    // PEANUTS(plus): a freeze on the offset at the deadline (a trial window with a hitch chose it): move 1 keeps it for 64 windows, frames on three and five refreshes in
+    // turn; move 2 leaves it after two windows with over half their frames a refresh late, and from frame 200 on every frame is four refreshes after the last
+    { const uint64_t R = 8484600, r = R + 3000, P0 = 1000000000ull; enum { N = 600 };
+      for (int mv = 1; mv <= 2; mv++) {
+          uint64_t dl = 2 * R - R / 2 - 76500;
+          vkqlock q = {0}; q.off = r / 2; q.frozen = VKQL_FREEZE; uint64_t shown[N], rel[N], ready = P0 + 50000000, anchor = P0;
+          for (int n = 0; n < N; n++) {
+              if (n >= 3) { anchor = shown[n - 3]; vkql_seen(&q, rel[n - 3], shown[n - 3], r, 0, mv); }
+              uint64_t t = vkql_release(&q, anchor, r, 4, ready), go = t + (uint64_t)(rnd() % 150000);
+              uint64_t k = (go + dl - P0 + R - 1) / R; shown[n] = P0 + k * R; rel[n] = t;
+              ready = t + 20000000 + (uint64_t)(rnd() % 3000000);
+          }
+          int late_bad = 0; for (int n = 200; n < N; n++) if (shown[n] - shown[n - 1] != 4 * R) late_bad++;
+          CHECK(mv == 2 ? late_bad == 0 : late_bad > 50, "frozen at the deadline, move %d: %d intervals not four refreshes after frame 200, %llu shifts", mv, late_bad, (unsigned long long)q.shifts);
+      } }
+
     // PEANUTS: the measured Thor grids and Android-reported queue deadlines at nominal 120/60 Hz.
     deadline_grid_cases(8437500, 11333333, "Thor 118.52 Hz");
     deadline_grid_cases(16710000, 16666666, "Thor 59.84 Hz");
