@@ -82,7 +82,52 @@ static void ubwc_hint(void) {
     setenv("FD_DEV_FEATURES", v >= 700 ? "enable_tp_ubwc_flag_hint=1" : "enable_tp_ubwc_flag_hint=0", 0);
     snprintf(g_ubwc_note, sizeof g_ubwc_note, "Turnip on an Adreno 740 (%s), system driver V@%04d: FD_DEV_FEATURES=%s (DM_VK_TU_UBWC_HINT)", m, v, getenv("FD_DEV_FEATURES"));
 }
-void vka_driver_notes(void) { if (g_ubwc_note[0]) { VLOG("%s", g_ubwc_note); g_ubwc_note[0] = 0; } }   // at device creation, once the log is open
+// The drivers installed beside the one in use (the launcher's gpu_drivers folder): each folder's meta.json name and driverVersion, one line. DM_VK_DRIVER_COPY=1 also
+// copies the driver in use (its folder's files) to <HOME>/drvcopy/<folder>/ on shared storage, where a test job can pull it for offline reading (diagnostic)
+#include <dirent.h>
+#include <sys/stat.h>
+static void meta_str(const char *dir, const char *key, char *out, size_t cap) {
+    out[0] = 0; char p[1024]; snprintf(p, sizeof p, "%s/meta.json", dir);
+    FILE *f = fopen(p, "rb"); if (!f) return;
+    char buf[8192]; size_t n = fread(buf, 1, sizeof buf - 1, f); fclose(f); buf[n] = 0;
+    char *k = strstr(buf, key); if (!k) return; char *c = strchr(k + strlen(key), ':'); if (!c) return;
+    char *q = strchr(c, '"'); if (!q) return; char *e = strchr(q + 1, '"'); if (!e) return;
+    snprintf(out, cap, "%.*s", (int)(e - q - 1), q + 1);
+}
+static void drivers_list(void) {
+    const char *drv = getenv("DM_VK_DRIVER"); if (!drv || !*drv || !strcmp(drv, "system")) return;
+    char dir[1024]; snprintf(dir, sizeof dir, "%s", drv); size_t l = strlen(dir); while (l && dir[l - 1] == '/') dir[--l] = 0;
+    char *sl = strrchr(dir, '/'); if (!sl) return;
+    if (l > 3 && !strcmp(dir + l - 3, ".so")) { *sl = 0; sl = strrchr(dir, '/'); if (!sl) return; }
+    char me[256]; snprintf(me, sizeof me, "%s", sl + 1); *sl = 0;   // dir: the gpu_drivers folder; me: the folder in use
+    DIR *d = opendir(dir); if (!d) return;
+    char line[2000]; size_t n = 0; line[0] = 0; struct dirent *e;
+    while ((e = readdir(d)) && n < sizeof line) {
+        if (e->d_name[0] == '.') continue;
+        char p[1300], nm[96], ver[96]; snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        meta_str(p, "\"name\"", nm, sizeof nm); meta_str(p, "\"driverVersion\"", ver, sizeof ver);
+        n += (size_t)snprintf(line + n, sizeof line - n, " %s%s (%s, %s);", e->d_name, strcmp(e->d_name, me) ? "" : " [in use]", nm, ver);
+    }
+    closedir(d);
+    VLOG("GPU drivers installed (%s):%s", dir, line);
+    if (!VKA_ENV("DM_VK_DRIVER_COPY", 0)) return;
+    const char *home = getenv("HOME"); if (!home || !*home) return;
+    char out[1300]; snprintf(out, sizeof out, "%s/drvcopy", home); mkdir(out, 0770);
+    snprintf(out, sizeof out, "%s/drvcopy/%s", home, me); mkdir(out, 0770);
+    char src[1300]; snprintf(src, sizeof src, "%s/%s", dir, me);
+    if (!(d = opendir(src))) return;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        char a[1600], b[1600]; snprintf(a, sizeof a, "%s/%s", src, e->d_name); snprintf(b, sizeof b, "%s/%s", out, e->d_name);
+        int fi = open(a, O_RDONLY | O_CLOEXEC); if (fi < 0) continue;
+        int fo = open(b, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0660); if (fo < 0) { close(fi); continue; }
+        static char buf[1 << 16]; ssize_t r; long long tot = 0;
+        while ((r = read(fi, buf, sizeof buf)) > 0) { if (write(fo, buf, (size_t)r) != r) break; tot += r; }
+        close(fi); close(fo); VLOG("GPU driver copied: %s (%lld bytes) to %s (DM_VK_DRIVER_COPY)", a, tot, b);
+    }
+    closedir(d);
+}
+void vka_driver_notes(void) { if (g_ubwc_note[0]) { VLOG("%s", g_ubwc_note); g_ubwc_note[0] = 0; } drivers_list(); }   // at device creation, once the log is open
 
 static void *driver_open(void) {
     const char *drv = getenv("DM_VK_DRIVER");

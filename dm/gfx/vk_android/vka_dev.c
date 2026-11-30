@@ -183,6 +183,12 @@ static int init_once(void) {
     { char q[700]; size_t qn = 0; q[0] = 0;   // the vendor's own extensions (tile properties, render pass transforms ...): what a tiler-specific path could use
       for (uint32_t i = 0; i < nde && qn < sizeof q; i++) if (strstr(de[i].extensionName, "_QCOM_")) qn += (size_t)snprintf(q + qn, sizeof q - qn, " %s", de[i].extensionName + 3);
       if (qn) VLOG("device extensions of the vendor:%s", q); }
+    // DM_VK_EXT_LOG=1 (restart): every device extension with its spec version, 8 a line (what a driver offers, e.g. VK_EXT_mesh_shader on a Qualcomm release)
+    if (getenv("DM_VK_EXT_LOG") && atoi(getenv("DM_VK_EXT_LOG")) > 0) {
+        VLOG("device extensions: %u", nde);
+        for (uint32_t i = 0; i < nde; i += 8) { char l[800]; size_t n = 0; l[0] = 0;
+            for (uint32_t k = i; k < nde && k < i + 8; k++) n += (size_t)snprintf(l + n, n < sizeof l ? sizeof l - n : 0, " %s:%u", de[k].extensionName, de[k].specVersion);
+            VLOG("device extensions %u-%u:%s", i, i + 7 < nde ? i + 7 : nde - 1, l); } }
     int swap = has_ext(de, nde, VK_KHR_SWAPCHAIN_EXTENSION_NAME), map2 = has_ext(de, nde, VK_KHR_MAP_MEMORY_2_EXTENSION_NAME), placed = map2 && has_ext(de, nde, VK_EXT_MAP_MEMORY_PLACED_EXTENSION_NAME);
     V.display_timing = swap && has_ext(de, nde, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
     if (swap) dext[ndext++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
