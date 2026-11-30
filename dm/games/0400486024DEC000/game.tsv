@@ -80,7 +80,11 @@ vk_opt	mesh_rc mesh_rt mesh_rtx mesh_pack pass_split_busy mesh_sg_lds
 # reuse only wrote 1 (visible) and the game drew what it would have culled (plus81: 2,413 draws, 50 ms of GPU); with every report counted (plus84 live A/B, 3 rounds)
 # GPU and draws are the same as with reuse paused (39.7 ms, 1,600 draws), and nothing is drawn visible by mistake. DM_VK_FSTEP_GPU_SLOW_MAX 3 -> 2: at 3.00x its menu-time
 # GPU reference Kokiri Forest probed hold 1 every 8 s (plus84: 19 failed probes in 90 s); the Adreno 740 runs at its top clock throughout, so 2x is a heavier scene
-vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_GDELTA=1 DM_VK_PSB_TUNE=1 DM_VK_FSTEP_MEMO=1 DM_VK_FSTEP_PQ=1 DM_VK_FSTEP_GPU_SLOW_MAX=2 DM_VK_FSTEP_MAX=4 DM_VK_MEM_TRIM_SIZE_AVAIL_PCT=0
+# PEANUTS(plus) plus86: DM_VK_PRESENT_LOCK_MOVE=2: at hold 3 the present lock froze on the offset at the system's deadline for up to 64 windows (plus85: frames shown for
+# 2 and 4 refreshes in turn, 54 + 54 of 300, about half the run); a freeze now ends after two windows with over half their frames a refresh late. DM_VK_KREAD_CACHE=1: the
+# deferred texture binds' 5,800-6,000 handle reads a frame come from memory after one read of a page through the kernel (plus85 live A/B, 3 rounds: every read a hit,
+# replay recording about 22.4 -> 20.5 ms a frame at 1,600 draws; GPU and fps the same)
+vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_GDELTA=1 DM_VK_PSB_TUNE=1 DM_VK_FSTEP_MEMO=1 DM_VK_FSTEP_PQ=1 DM_VK_FSTEP_GPU_SLOW_MAX=2 DM_VK_PRESENT_LOCK_MOVE=2 DM_VK_KREAD_CACHE=1 DM_VK_FSTEP_MAX=4 DM_VK_MEM_TRIM_SIZE_AVAIL_PCT=0
 
 # ---- Shader split (shader_split.py) ----
 shader_groups	/Shader/=shader /Effect/=effect /Lib/=lib /UI/=layout
