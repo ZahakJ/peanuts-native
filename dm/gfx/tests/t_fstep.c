@@ -348,8 +348,8 @@ int main(void) {
         for (int mo = 1; mo >= 0; mo--) {
             sim m = {0}; m.s.kcap = 4; m.s.memo = mo; run(&m, 60, 0.5, 1, 4, 0); run(&m, 120, 4.5, 1, 4, 0); run(&m, 300, 2.2, 1, 4, 0);
             for (int i = 0; i < 3600; i++) { int k = m.s.k, step = m.next ? m.next : 1; double shown = k == 2 ? 2.3 : k > 1.6 ? k : 1.6; m.real += shown; m.game += step; m.next = nvn_fstep_next(&m.s, shown, 1.6, 1, 4, 0, 0); }
-            snprintf(b, sizeof b, "  memo %d: cost 1.6 that runs 2.3 at hold 2: k %d, failed trials %llu over 60 s", mo, m.s.k, (unsigned long long)m.s.failed);
-            check(mo ? m.s.k == 3 && m.s.failed == 1 : m.s.failed > 3, b);
+            snprintf(b, sizeof b, "  memo %d: cost 1.6 that runs 2.3 at hold 2: k %d, failed trials %llu over 3,600 frames (2.5 min)", mo, m.s.k, (unsigned long long)m.s.failed);
+            check(mo ? m.s.k == 3 && m.s.failed >= 1 && m.s.failed <= 2 : m.s.failed > 3, b);   // (memo: tried again once after FSTEP_FORGET)
             if (mo) { run(&m, 600, 1.2, 1, 4, 0); snprintf(b, sizeof b, "  memo: work falls to 1.2 vsyncs, hold 2 is tried again and holds (k %d)", m.s.k); check(m.s.k == 2 && m.s.fk == 0, b); }
         }
     }
@@ -362,6 +362,26 @@ int main(void) {
             check(mo ? m.s.k == 3 && m.s.probes - p0 == 1 : m.s.probes - p0 > 3, b);
             if (mo) { m.slow = 1; run(&m, 600, 0.4, 1, 4, 0); snprintf(b, sizeof b, "  memo: work falls to 0.4 vsyncs, hold 1 comes back (k %d)", m.s.k); check(m.s.k == 1, b); }
         }
+    }
+    {   // PEANUTS(plus): memo: a scene whose cost reads 2.2 vsyncs at hold 4 but rises to 3.3 after 200 frames at hold 3 (Ocarina of Time, plus87): one trial that holds,
+        // then three late frames, then hold 4 stays; without memo 4 -> 3 -> 4 again and again
+        for (int mo = 1; mo >= 0; mo--) {
+            sim m = {0}; m.s.kcap = 4; m.s.memo = mo; run(&m, 60, 0.5, 1, 4, 0); run(&m, 120, 4.5, 1, 4, 0);
+            uint64_t u0 = m.s.ups; int at3 = 0;
+            for (int i = 0; i < 3600; i++) {
+                int k = m.s.k, step = m.next ? m.next : 1; at3 = k == 3 ? at3 + 1 : 0;
+                double w = k == 3 && at3 > 200 ? 3.3 : 2.2, shown = w > k ? w : k;
+                m.real += shown; m.game += step; m.next = nvn_fstep_next(&m.s, shown, w, 1, 4, 0, 0);
+            }
+            snprintf(b, sizeof b, "  memo %d: 2.2 at hold 4, 3.3 after 200 frames at hold 3: k %d, %llu steps up over 3,600 frames (3.7 min)", mo, m.s.k, (unsigned long long)(m.s.ups - u0));
+            check(mo ? m.s.k == 4 && m.s.ups - u0 <= 2 : m.s.ups - u0 > 3, b);   // (memo: tried again once after FSTEP_FORGET)
+        }
+    }
+    {   // PEANUTS(plus): memo: hold 3 held at 2.3 vsyncs, a heavier place (3.3) right after steps up to 4; back in the light place (2.3) hold 3 comes back within FSTEP_FORGET
+        sim m = {0}; m.s.kcap = 4; m.s.memo = 1; run(&m, 60, 0.5, 1, 4, 0); run(&m, 120, 4.5, 1, 4, 0); run(&m, 300, 2.3, 1, 4, 0); int k3 = m.s.k;
+        run(&m, 300, 3.3, 1, 4, 0); int k4 = m.s.k; double t0 = m.real; run(&m, 2400, 2.3, 1, 4, 0);
+        snprintf(b, sizeof b, "  memo: 2.3 holds %d, 3.3 steps to %d, 2.3 again: k %d after %.0f s", k3, k4, m.s.k, (m.real - t0) / 60);
+        check(k3 == 3 && k4 == 4 && m.s.k == 3, b);
     }
     printf("== %d checks, %d failed ==\n", checks, fail);
     return fail != 0;

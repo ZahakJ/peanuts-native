@@ -35,6 +35,8 @@
 #define FSTEP_RETRY 0.9       // PEANUTS(plus): with memo, the share of a failed fit trial's cost the cost must fall to before that hold is tried again (a game whose frames
                               // wait on their own GPU work runs longer than its cost says: Ocarina of Time at 1.6 vsyncs of cost could not hold 2, and a trial every 8 s was a stutter)
 #define FSTEP_FIT_MEMO 0.95   // PEANUTS(plus): with memo, the fit a trial needs (a failed one is tried once, not every few seconds, so the trial may be bolder)
+#define FSTEP_FORGET 7200.0  // PEANUTS(plus): with memo, vsyncs (2 min) after which a failed hold is tried again whatever the cost (the scene may be the light one it held in)
+#define FSTEP_KEEP 1920.0     // PEANUTS(plus): with memo, vsyncs (32 s) after a trial held within which a step up from its hold counts as the trial failing after all
 
 typedef struct {
     int k, step;              // vsyncs each frame stays on screen; the step handed to the game for the next frame (k, or k + 1 while paying back)
@@ -43,6 +45,7 @@ typedef struct {
     int memo;                 // PEANUTS(plus): 1 = fit trials at FSTEP_FIT_MEMO, and one that failed is not tried again at its hold until the cost is FSTEP_RETRY of what it was (set by the caller)
     int fk; double fcost, tcost;   // PEANUTS(plus): the hold a fit trial failed at (0 = none) and the cost it was started at; the cost the trial in progress was started at
     double pcost, pstart;     // PEANUTS(plus): with memo, the cost at the longer hold a probe failed from (0 = none: probes as before); the cost the probe in progress started from
+    int tk; double tage, fage;   // (fage: vsyncs since fk was set)      // PEANUTS(plus): with memo, the hold the last fit trial that held went to (0 = none) and vsyncs since it held
     double debt;              // real time the game is behind, in vsyncs
     int late_run, fit_run, trial;   // late frames in a row; frames in a row whose cost fits k − 1; frames left of a trial at k − 1 (0 = none)
     int probe, grace;         // 1: the trial in progress is a probe; 2: a probe held and its run at kmin has not ended yet; frames left of the probe's grace
@@ -82,7 +85,8 @@ static inline int nvn_fstep_next(nvn_fstep *s, double shown, double cost, int km
     s->debt += shown - s->step;
     if (s->debt > FSTEP_DEBT_MAX) { s->dropped += s->debt - FSTEP_DEBT_MAX; s->debt = FSTEP_DEBT_MAX; }
     if (s->debt < -1) s->debt = -1;   // ahead (a frame shorter than its step): nothing slows the game down, so at most one vsync is remembered
-    s->since += shown;
+    s->since += shown; s->tage += shown;
+    if (s->fk && (s->fage += shown) > FSTEP_FORGET) s->fk = 0;   // PEANUTS(plus)
     int cap_probe = kmin < s->kmin && s->kmin <= FSTEP_LIMIT && s->k > kmin;
     if (cap_probe) {   // the cap rose: a probe at once, whose grace covers the clocks still set for the longer hold
         s->k = kmin; s->probes++; s->trial = FSTEP_RUN; s->probe = 1; s->grace = FSTEP_GRACE; s->fit_run = s->late_run = 0;
@@ -114,7 +118,11 @@ static inline int nvn_fstep_next(nvn_fstep *s, double shown, double cost, int km
         int want = (int)ceil(cost - 0.05);
         if (want < s->k + 1) want = s->k + 1;
         if (want > kmax) want = kmax;
-        if (s->memo && s->trial && !s->probe) { s->fk = s->k; s->fcost = s->tcost; }   // PEANUTS(plus)
+        if (s->memo && s->trial && !s->probe) { s->fk = s->k; s->fcost = s->tcost; s->fage = 0; }   // PEANUTS(plus)
+        // PEANUTS(plus): with memo, three late frames at the hold a trial went to within FSTEP_KEEP of its holding are that trial failing late: Ocarina of Time's cost
+        // rose from 2.1-2.3 vsyncs at hold 4 to 3.2-3.4 at hold 3 (its occlusion path drawing more, plus87) and went 4 -> 3 -> 4 every 10-15 s, three late frames each
+        else if (s->memo && !s->probe && s->tk && held == s->tk && s->tage < FSTEP_KEEP) { s->fk = held; s->fcost = s->tcost; s->fage = 0; s->failed++; }
+        s->tk = 0;
         // PEANUTS(plus): with memo a failed probe is remembered as a failed trial is: no probe again until the cost falls to FSTEP_RETRY of what it started from. Ocarina of
         // Time (plus84) sat right at its GPU_SLOW_MAX bound (GPU 3.00x its menu-time reference) and probed hold 1 every 8 s: 19 failed probes in 90 s, each a stutter
         if (s->memo && s->probe && (s->trial || (s->probe == 2 && s->since < FSTEP_HOLD_MAX))) s->pcost = s->pstart > 0 ? s->pstart : cost;
@@ -123,7 +131,7 @@ static inline int nvn_fstep_next(nvn_fstep *s, double shown, double cost, int km
         else if (s->probe == 2) s->hold = FSTEP_HOLD0;   // the probe's run at kmin lasted
         if (held == kmin && s->run >= FSTEP_HOLD_MAX) s->cref = s->crun;   // kmin held 8 s at this cost
         s->k = want; s->ups++; s->late_run = s->fit_run = 0; s->since = 0; s->probe = 0;
-    } else if (s->trial && !grace && !--s->trial) { if (s->probe) { s->probe = 2; s->since = 0; } else { s->hold = FSTEP_HOLD0; s->fk = 0; } }   // the trial held (a probe's run at kmin is judged at the next step up)
+    } else if (s->trial && !grace && !--s->trial) { if (s->probe) { s->probe = 2; s->since = 0; } else { s->hold = FSTEP_HOLD0; s->fk = 0; s->tk = s->k; s->tage = 0; } }   // the trial held (a probe's run at kmin is judged at the next step up)
     if (!late) s->fit_run = s->k > kmin && cost <= (s->memo ? FSTEP_FIT_MEMO : FSTEP_FIT) * (s->k - 1) ? s->fit_run + 1 : 0;
     if (s->fit_run >= FSTEP_RUN && s->since >= s->hold && !s->trial && !(s->memo && s->fk == s->k - 1 && s->ccur > FSTEP_RETRY * s->fcost)) { s->k--; s->downs++; s->trial = FSTEP_RUN; s->fit_run = 0; s->tcost = s->ccur; }
     else if ((slow || nvn_fstep_same(s)) && s->k > kmin && s->since >= s->hold && !s->trial && !(s->memo && s->pcost > 0 && s->ccur > FSTEP_RETRY * s->pcost)) {   // probe: straight to kmin, so the controller sees the whole deadline
