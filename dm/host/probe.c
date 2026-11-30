@@ -783,6 +783,9 @@ static void cnt_install(void) {
     char spec[1024]; strlcpy(spec, e, sizeof spec); g_cnt_mod = m;
     for (char *t = strtok(spec, ", "); t && g_ncnt < NCNT; t = strtok(NULL, ", ")) {
         uint64_t off = strtoull(t, NULL, 16); if (!off || off + 4 > m->size) continue;
+        uint32_t in = *(uint32_t *)(m->base + off);   // the trampoline runs the instruction elsewhere: no adr / adrp, b / bl, b.cond, cbz / cbnz, tbz / tbnz, ldr literal
+        if ((in & 0x1f000000) == 0x10000000 || (in & 0x7c000000) == 0x14000000 || (in & 0xff000010) == 0x54000000 || (in & 0x7e000000) == 0x34000000 ||
+            (in & 0x7e000000) == 0x36000000 || (in & 0x3b000000) == 0x18000000) { LOG("[RED] DM_PROBE_COUNT: main+%llx holds a PC-relative instruction (%08x): not counted", (unsigned long long)off, in); continue; }
         g_cnt_at[g_ncnt] = (uint64_t)m->base + off; g_ncnt++;   // (counted before the brk is written: probe_add publishes it)
         probe_add(m, off, -1, cnt_cb);
     }
