@@ -108,6 +108,7 @@ void mtl_set_origin_lower_left(int on) { if (__atomic_exchange_n(&g_origin_ll, o
 void vka_rp_set_queue_origin(int on) { g_queue_origin_ll = on != 0; }
 void mtl_set_depth_zero(int on) { g_depth_zero = on != 0; }
 static void oq_stats(char *b, size_t n, double frames);   // (Occlusion queries)
+static void oqw_stats(char *b, size_t n, double frames);   // PEANUTS(plus): DM_VK_OQ_READ
 // Replay statistics every 300 frames (DM_VK_STATS=0: none): what a frame costs the GPU in passes and barriers (each pass loads and stores its attachments on a tiler), and the
 // CPU per draw (recording: mtl_sub_begin to vkEndCommandBuffer)
 extern uint64_t vka_n_rp, vka_n_bar, vka_n_sbar; static uint64_t g_n_ub, g_n_sub, g_rec_ns, g_n_pclear, g_n_chunks;   // PEANUTS: vka_n_sbar
@@ -171,6 +172,7 @@ void mtl_set_frame(uint64_t f) {
           vka_rp_disc_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);   // PEANUTS: NVN discards (vka_rp_discard)
           vka_gbar_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
           oq_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
+          pb[0] = 0; oqw_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);   // PEANUTS(plus): DM_VK_OQ_READ
           {   // PEANUTS(plus): guest reads through the kernel (vka_draw.c vka_kread)
               extern _Atomic uint64_t vka_kread[3][2]; static uint64_t kr0[3][2]; uint64_t kr[3][2];
               for (int i = 0; i < 3; i++) for (int j = 0; j < 2; j++) kr[i][j] = atomic_load_explicit(&vka_kread[i][j], memory_order_relaxed);
@@ -325,6 +327,18 @@ static uint64_t g_rcgs_gpu, g_rcgs_cpu, g_rcgs_no, g_rcgs_copies, g_rcgs_cq;
 enum { OQE_N = 4096 };
 static struct { uint64_t addr, q0, q1; uint32_t lost; } g_oqe[OQE_N]; static uint64_t g_oqe_h, g_oqe_t;   // under g_oq_mu
 static _Atomic uint64_t g_oqes_early, g_oqes_late; static int g_oqe_th;   // statistics: conditions given to the GPU, skipped on the CPU (=2), left drawing; copies, queries copied
+// PEANUTS(plus): DM_VK_OQ_READ=<main offset> (probe.c, at start; OoT 354ae88: its object-query reader's load of a report's count): the game reads its samples-passed
+// reports on the CPU two of its frames after it made them, with no wait (main+0x364cb40 asks for its stamp + 2 == the frame counter), trusting the GPU to be done, as
+// on the console. A report is written here only after its submission's fence: one not written yet reads what the slot held before (another object's count, frames old).
+// Each read is counted by what this table knows of its address (recorded and still in flight, written, never seen) and by the age of the time written with it; with
+// DM_VK_OQ_READ_WAIT=<ms> (live; default 0) a read of a report still in flight waits for its completion up to that long, so the game reads what the console's would
+enum { OQW_N = 1 << 15 };
+static struct { _Atomic uint64_t addr; _Atomic uint32_t rec, done; } g_oqw[OQW_N];   // direct-mapped by report address; rec: reports recorded, done: written
+static _Atomic uint64_t g_oqws_n, g_oqws_fly, g_oqws_none, g_oqws_wait, g_oqws_tmo, g_oqws_wns, g_oqws_zero, g_oqws_age[5];
+static void oqw_rec(uint64_t a) { unsigned i = (unsigned)(a >> 4) & (OQW_N - 1);
+    if (atomic_load_explicit(&g_oqw[i].addr, memory_order_relaxed) != a) { atomic_store(&g_oqw[i].done, 0); atomic_store(&g_oqw[i].rec, 0); atomic_store(&g_oqw[i].addr, a); }
+    atomic_fetch_add_explicit(&g_oqw[i].rec, 1, memory_order_release); }
+static void oqw_done(uint64_t a) { unsigned i = (unsigned)(a >> 4) & (OQW_N - 1); if (atomic_load_explicit(&g_oqw[i].addr, memory_order_relaxed) == a) atomic_fetch_add_explicit(&g_oqw[i].done, 1, memory_order_release); }
 int64_t vka_rc_pred_off = -1; int vka_rc_pred_inv, vka_rc_pred_open;   // vka_draw.c: the next vertex draw is predicated on this word of the buffer (-1: none)
 static int rc_known(uint64_t a, uint64_t *v);
 static int rcg_mode(void) { return VKA_ENV("DM_VK_RC_GPU", 0); }
@@ -454,6 +468,7 @@ static int oq_report(uint64_t ad, uint32_t t) {   // OP_REPORT_COUNTER(SAMPLES_P
           return 1;
       } }
     post((pop){5, (uint32_t)g_oq_fresh, g_oq_lost, t, ad, g_oq_seg0, g_oq_head});
+    oqw_rec(ad);   // PEANUTS(plus): DM_VK_OQ_READ (above)
     if (g_oq_fresh && g_oq_head > g_oq_seg0 && VKA_ENV("DM_VK_OQ_EARLY", 0)) {   // PEANUTS(plus): DM_VK_OQ_EARLY (above)
         void oqe_start(void); oqe_start();
         pthread_mutex_lock(&g_oq_mu);
@@ -486,6 +501,7 @@ static void oq_done(const pop *o, uint64_t ticks) {   // post_run, after the fen
         g_oq_acc += sum;
         if (!g_oq_acc) atomic_fetch_add_explicit(&g_oqs_zero, 1, memory_order_relaxed);
         uint64_t rec[2] = {g_oq_acc, ticks}; memcpy((void *)(uintptr_t)o->addr, rec, sizeof rec);
+        oqw_done(o->addr);   // PEANUTS(plus): DM_VK_OQ_READ
         { int s = oqr_slot(o->addr); if (s >= 0) { g_oqr[s].value = g_oq_acc; g_oqr[s].have = 1; } }   // PEANUTS(plus): DM_VK_OQ_REUSE's last count of the address
     }
     if (o->q1 > o->q0) {   // given back, in order
@@ -577,6 +593,38 @@ void oqe_start(void) {
     if (g_oqe_th) return;
     g_oqe_th = 1; pthread_t th;
     if (!pthread_create(&th, NULL, oqe_main, NULL)) { pthread_detach(th); VLOG("occlusion reports written as soon as their queries are available (DM_VK_OQ_EARLY)"); }
+}
+// PEANUTS(plus): DM_VK_OQ_READ's reader (probe.c, on the game's thread, before its load of the count at a): counted, and with DM_VK_OQ_READ_WAIT a report in flight waited for
+void vka_oq_read(uint64_t a) {
+    unsigned i = (unsigned)(a >> 4) & (OQW_N - 1); atomic_fetch_add_explicit(&g_oqws_n, 1, memory_order_relaxed);
+    if (atomic_load_explicit(&g_oqw[i].addr, memory_order_acquire) != a) atomic_fetch_add_explicit(&g_oqws_none, 1, memory_order_relaxed);
+    else if (atomic_load_explicit(&g_oqw[i].done, memory_order_acquire) != atomic_load_explicit(&g_oqw[i].rec, memory_order_acquire)) {
+        atomic_fetch_add_explicit(&g_oqws_fly, 1, memory_order_relaxed);
+        int ms = VKA_ENV("DM_VK_OQ_READ_WAIT", 0);
+        if (ms > 0) {
+            struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0); uint64_t lim = (uint64_t)ms * 1000000ull, el = 0;
+            while (atomic_load_explicit(&g_oqw[i].addr, memory_order_acquire) == a && atomic_load_explicit(&g_oqw[i].done, memory_order_acquire) != atomic_load_explicit(&g_oqw[i].rec, memory_order_acquire)) {
+                clock_gettime(CLOCK_MONOTONIC, &t1); el = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000ull + (uint64_t)t1.tv_nsec - (uint64_t)t0.tv_nsec;
+                if (el >= lim) { atomic_fetch_add_explicit(&g_oqws_tmo, 1, memory_order_relaxed); break; }
+                struct timespec sl = {0, 100000}; nanosleep(&sl, NULL);
+            }
+            atomic_fetch_add_explicit(&g_oqws_wait, 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_oqws_wns, el, memory_order_relaxed);
+        }
+    }
+    uint64_t rec[2]; memcpy(rec, (const void *)(uintptr_t)a, sizeof rec);
+    if (!rec[0]) atomic_fetch_add_explicit(&g_oqws_zero, 1, memory_order_relaxed);
+    uint64_t g = guest_ns(); if (!g) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); g = (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+    uint64_t now = nvn_timestamp_from_ns(g), w = rec[1] && rec[1] <= now ? nvn_timestamp_to_ns(now - rec[1]) / 1000000ull : 100000;
+    atomic_fetch_add_explicit(&g_oqws_age[w < 50 ? 0 : w < 100 ? 1 : w < 200 ? 2 : w < 1000 ? 3 : 4], 1, memory_order_relaxed);
+}
+static void oqw_stats(char *b, size_t n, double frames) {
+    static uint64_t p[11]; uint64_t c[11] = {atomic_load(&g_oqws_n), atomic_load(&g_oqws_fly), atomic_load(&g_oqws_none), atomic_load(&g_oqws_wait), atomic_load(&g_oqws_tmo), atomic_load(&g_oqws_wns), atomic_load(&g_oqws_zero),
+                                            atomic_load(&g_oqws_age[0]), atomic_load(&g_oqws_age[1]), atomic_load(&g_oqws_age[2]), atomic_load(&g_oqws_age[3])};
+    size_t l = strlen(b);
+    if (frames > 0 && c[0] != p[0] && l + 2 < n) { double d[11]; for (int k = 0; k < 11; k++) d[k] = (double)(c[k] - p[k]) / frames;
+        snprintf(b + l, n - l, "%sgame's report reads a frame (DM_VK_OQ_READ): %.1f, %.1f still in flight (%.1f waited, %.2f ms a frame, %.1f past the limit), %.1f at an address never recorded, %.1f read 0; "
+                 "written <50 ms before %.1f, 50-100 %.1f, 100-200 %.1f, 200-1000 %.1f, older or never %.1f", l ? "; " : "", d[0], d[1], d[3], d[5] / 1e6, d[4], d[2], d[6], d[7], d[8], d[9], d[10], d[0] - d[7] - d[8] - d[9] - d[10]); }
+    memcpy(p, c, sizeof p);
 }
 static void post_run(void *ops_, int n) {   // the completion thread, in submission order, before the fence reads as done
     pop *ops = ops_;

@@ -752,11 +752,23 @@ static void drs_gpu_install(void) {
     probe_add(m, off, -1, drs_gpu_cb);
     LOG("dynamic resolution (GPU %%): steering the controller at main+%#llx (floor %u %%, target %u %%; 0: the game's own)", (unsigned long long)off, atomic_load(&g_dg_want) >> 16, atomic_load(&g_dg_want) & 0xffff);
 }
+// PEANUTS(plus): DM_VK_OQ_READ=<offset in main> (profile vk_tune; Ocarina of Time 354ae88): the game's load of a samples-passed report's count (ldr x8, [x8, x21], the
+// report at x8 + x21) goes through vka_exec.c's vka_oq_read first, which counts what it reads and, with DM_VK_OQ_READ_WAIT, waits for a report still in flight
+void vka_oq_read(uint64_t a) __attribute__((weak));
+static void oq_read_cb(ucontext_t *uc) { if (&vka_oq_read) vka_oq_read(PLAT_UC_X(uc, 8) + PLAT_UC_X(uc, 21)); }
+static void oq_read_install(void) {
+    module_t *m = main_mod(); char v[64]; if (!m || !&vka_env_str || !&vka_oq_read || !vka_env_str("DM_VK_OQ_READ", v, sizeof v)) return;
+    uint64_t off = strtoull(v, NULL, 16);
+    if (!off || off + 4 > m->size || *(uint32_t *)(m->base + off) != 0xf8756908u) { LOG("[RED] occlusion report reads: main+%#llx (DM_VK_OQ_READ) is not ldr x8, [x8, x21]: not watched", (unsigned long long)off); return; }
+    probe_add(m, off, -1, oq_read_cb);
+    LOG("occlusion report reads: the game's reads at main+%#llx counted (DM_VK_OQ_READ; DM_VK_OQ_READ_WAIT=<ms> waits for reports in flight)", (unsigned long long)off);
+}
 #endif
 void probe_install(void) {
 #if PLAT_ANDROID
     drs_install();
     drs_gpu_install();
+    oq_read_install();
 #endif
 #if !PLAT_IOS
     crash_set_trap_hook(probe_hit);
