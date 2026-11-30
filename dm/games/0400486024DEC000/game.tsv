@@ -76,7 +76,11 @@ vk_opt	mesh_rc mesh_rt mesh_rtx mesh_pack pass_split_busy mesh_sg_lds
 # PEANUTS(plus) plus82: DM_VK_FSTEP_PQ=1, the acquire's wait for the present queue counts as pacing: at hold 4 that wait was 40 ms of its 67 ms frames (the present thread
 # hands each frame over at its release time), so the step read a cost of 3.7-4.0 vsyncs with 38.7 ms of GPU and never left hold 4. With it (plus81a, live A/B, standing in
 # Kokiri Forest, 1,610 draws): cost 2.30 vsyncs, hold 4 -> 3 once and no change after, 14.9 -> 19.8 fps, GPU the same 38.7 ms
-vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_OQ_REUSE=2 DM_VK_GDELTA=1 DM_VK_PSB_TUNE=1 DM_VK_FSTEP_MEMO=1 DM_VK_FSTEP_PQ=1 DM_VK_FSTEP_GPU_SLOW_MAX=3 DM_VK_FSTEP_MAX=4 DM_VK_MEM_TRIM_SIZE_AVAIL_PCT=0
+# PEANUTS(plus) plus85: no DM_VK_OQ_REUSE. Its report addresses never come back (plus84: 0.2 of ~1,000 reused reports a frame found a count at any address), so
+# reuse only wrote 1 (visible) and the game drew what it would have culled (plus81: 2,413 draws, 50 ms of GPU); with every report counted (plus84 live A/B, 3 rounds)
+# GPU and draws are the same as with reuse paused (39.7 ms, 1,600 draws), and nothing is drawn visible by mistake. DM_VK_FSTEP_GPU_SLOW_MAX 3 -> 2: at 3.00x its menu-time
+# GPU reference Kokiri Forest probed hold 1 every 8 s (plus84: 19 failed probes in 90 s); the Adreno 740 runs at its top clock throughout, so 2x is a heavier scene
+vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_GDELTA=1 DM_VK_PSB_TUNE=1 DM_VK_FSTEP_MEMO=1 DM_VK_FSTEP_PQ=1 DM_VK_FSTEP_GPU_SLOW_MAX=2 DM_VK_FSTEP_MAX=4 DM_VK_MEM_TRIM_SIZE_AVAIL_PCT=0
 
 # ---- Shader split (shader_split.py) ----
 shader_groups	/Shader/=shader /Effect/=effect /Lib/=lib /UI/=layout
