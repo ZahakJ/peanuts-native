@@ -88,7 +88,10 @@ vk_opt	mesh_rc mesh_rt mesh_rtx mesh_pack pass_split_busy mesh_sg_lds
 # reports were still in flight when recorded) predicated on the GPU on those queries' results, as the console does (vka_exec.c). plus90 live A/B standing in Kokiri Forest
 # on the AYN Thor (Turnip T30, 2 rounds, 1,510 draws): GPU busy 38.8 -> 37.5 ms (-4.2 %), the picture the same. DM_VK_OQ_EARLY (reports written as soon as their queries are
 # available) is not set: 3-round A/B at 1,770 draws, no change in draws or GPU
-vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_GDELTA=1 DM_VK_PSB_TUNE=1 DM_VK_FSTEP_MEMO=1 DM_VK_FSTEP_PQ=1 DM_VK_FSTEP_GPU_SLOW_MAX=2 DM_VK_PRESENT_LOCK_MOVE=2 DM_VK_KREAD_CACHE=1 DM_VK_FSTEP_MAX=4 DM_VK_MEM_TRIM_SIZE_AVAIL_PCT=0 DM_VK_RC_GPU=1
+# PEANUTS(plus) plus95: DM_VK_MESH_SG_LDS=2, the mesh emulation's shuffles through workgroup memory and its ballots left native: the workgroup-memory ballot's atomic OR
+# stalls (an a740 offline compile: about 760 estimated cycles on SY syncs against 86 for the native ballot). plus95 live A/B standing (3 rounds): task 99280b7b
+# 0.90 -> 0.73 ms, mesh eb021183 1.97 -> 1.90, 65a079a2 0.59 -> 0.53, GPU 38.7 -> 38.4 ms (-0.8 %), the picture the same
+vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_GDELTA=1 DM_VK_PSB_TUNE=1 DM_VK_FSTEP_MEMO=1 DM_VK_FSTEP_PQ=1 DM_VK_FSTEP_GPU_SLOW_MAX=2 DM_VK_PRESENT_LOCK_MOVE=2 DM_VK_KREAD_CACHE=1 DM_VK_FSTEP_MAX=4 DM_VK_MEM_TRIM_SIZE_AVAIL_PCT=0 DM_VK_RC_GPU=1 DM_VK_MESH_SG_LDS=2
 
 # ---- Shader split (shader_split.py) ----
 shader_groups	/Shader/=shader /Effect/=effect /Lib/=lib /UI/=layout
