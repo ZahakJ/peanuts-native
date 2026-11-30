@@ -763,12 +763,38 @@ static void oq_read_install(void) {
     probe_add(m, off, -1, oq_read_cb);
     LOG("occlusion report reads: the game's reads at main+%#llx counted (DM_VK_OQ_READ; DM_VK_OQ_READ_WAIT=<ms> waits for reports in flight)", (unsigned long long)off);
 }
+// PEANUTS(plus): DM_PROBE_COUNT=<offset in main>[,<offset>...] (at start; up to 32): each guest address only counted, no print; every 5 s one line with each one's hits a
+// guest frame over the last 5 s (dm_guest_frame). To compare runs or phases by which code runs how often (Ocarina of Time's culling: which branches a high-draw run takes)
+enum { NCNT = 32 };
+static uint64_t g_cnt_at[NCNT]; static _Atomic uint64_t g_cnt_n[NCNT]; static int g_ncnt; static module_t *g_cnt_mod;
+static void cnt_cb(ucontext_t *uc) { uint64_t pc = PLAT_UC_PC(uc); for (int i = 0; i < g_ncnt; i++) if (g_cnt_at[i] == pc) { atomic_fetch_add_explicit(&g_cnt_n[i], 1, memory_order_relaxed); return; } }
+static void *cnt_run(void *u) {
+    (void)u; uint64_t prev[NCNT] = {0}, f0 = dm_guest_frame();
+    for (;;) {
+        sleep(5); uint64_t f = dm_guest_frame(), df = f > f0 ? f - f0 : 1; f0 = f;
+        char line[2048]; size_t l = 0;
+        for (int i = 0; i < g_ncnt && l < sizeof line - 48; i++) { uint64_t c = atomic_load(&g_cnt_n[i]); l += (size_t)snprintf(line + l, sizeof line - l, " %llx=%.1f", (unsigned long long)(g_cnt_at[i] - (uint64_t)g_cnt_mod->base), (double)(c - prev[i]) / (double)df); prev[i] = c; }
+        LOG("probe counts a guest frame (frames %llu-%llu, DM_PROBE_COUNT):%s", (unsigned long long)(f - df), (unsigned long long)f, line);
+    }
+    return NULL;
+}
+static void cnt_install(void) {
+    const char *e = getenv("DM_PROBE_COUNT"); module_t *m = main_mod(); if (!e || !m) return;
+    char spec[1024]; strlcpy(spec, e, sizeof spec); g_cnt_mod = m;
+    for (char *t = strtok(spec, ", "); t && g_ncnt < NCNT; t = strtok(NULL, ", ")) {
+        uint64_t off = strtoull(t, NULL, 16); if (!off || off + 4 > m->size) continue;
+        g_cnt_at[g_ncnt] = (uint64_t)m->base + off; g_ncnt++;   // (counted before the brk is written: probe_add publishes it)
+        probe_add(m, off, -1, cnt_cb);
+    }
+    pthread_t th; if (g_ncnt && !pthread_create(&th, NULL, cnt_run, NULL)) pthread_detach(th);
+}
 #endif
 void probe_install(void) {
 #if PLAT_ANDROID
     drs_install();
     drs_gpu_install();
     oq_read_install();
+    cnt_install();
 #endif
 #if !PLAT_IOS
     crash_set_trap_hook(probe_hit);
