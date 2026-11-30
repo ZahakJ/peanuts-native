@@ -175,8 +175,10 @@ void mtl_set_frame(uint64_t f) {
               extern _Atomic uint64_t vka_kread[3][2]; static uint64_t kr0[3][2]; uint64_t kr[3][2];
               for (int i = 0; i < 3; i++) for (int j = 0; j < 2; j++) kr[i][j] = atomic_load_explicit(&vka_kread[i][j], memory_order_relaxed);
               if (kr[0][0] + kr[1][0] + kr[2][0] > kr0[0][0] + kr0[1][0] + kr0[2][0])
-                  VLOG("guest reads through the kernel a frame (process_vm_readv): texture handles %.1f (%.0f B), uniform words %.1f (%.0f B), shader code %.1f (%.0f B)",
-                       (kr[0][0] - kr0[0][0]) / n, (kr[0][1] - kr0[0][1]) / n, (kr[1][0] - kr0[1][0]) / n, (kr[1][1] - kr0[1][1]) / n, (kr[2][0] - kr0[2][0]) / n, (kr[2][1] - kr0[2][1]) / n);
+              { extern _Atomic uint64_t vka_krc_hit, vka_krc_miss; static uint64_t h0, m0; uint64_t h = atomic_load(&vka_krc_hit), m = atomic_load(&vka_krc_miss);
+                  VLOG("guest reads outside placed memory a frame: texture handles %.1f (%.0f B), uniform words %.1f (%.0f B), shader code %.1f (%.0f B); handle reads from memory %.1f, through the kernel %.1f (DM_VK_KREAD_CACHE)",
+                       (kr[0][0] - kr0[0][0]) / n, (kr[0][1] - kr0[0][1]) / n, (kr[1][0] - kr0[1][0]) / n, (kr[1][1] - kr0[1][1]) / n, (kr[2][0] - kr0[2][0]) / n, (kr[2][1] - kr0[2][1]) / n, (h - h0) / n, (m - m0) / n);
+                  h0 = h; m0 = m; }
               memcpy(kr0, kr, sizeof kr);
           }
           { char rb[1400]; vka_rs_stats(rb, sizeof rb, n); if (rb[0]) VLOG("%s", rb); }   // PEANUTS: DM_RES_SCALE (vka_resscale.inc)

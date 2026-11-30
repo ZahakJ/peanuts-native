@@ -41,6 +41,7 @@
 #include "vka_fileback.h"
 #include "vka_holes.h"   // PEANUTS: ranges given back inside a placed segment
 #include "../../host/plat/plat_guestmap.h"
+#include "../../host/plat/plat.h"
 
 static void fb_placed(uintptr_t lo, uintptr_t hi);           // File-backed pools (below): a placement took [lo, hi) from the file
 static void fb_gone(uintptr_t lo, uintptr_t hi, int back);   // a pool's range finalized (back 1: its pieces go back to anonymous memory) or released (0: dropped)
@@ -172,6 +173,29 @@ static void prot_mark(uintptr_t a, size_t n) {   // async-signal-safe (the dirty
         _Atomic uint64_t *e = &b[(x - g_pg_lo) >> PBLK_SHIFT]; uint64_t o = atomic_load_explicit(e, memory_order_relaxed);
         while (o < g && !atomic_compare_exchange_weak_explicit(e, &o, g, memory_order_release, memory_order_relaxed)) {}
     }
+}
+// PEANUTS(plus): DM_VK_KREAD_CACHE=1 (live; default 0; the profile's vk_tune may set it): a guest read outside the placed segments (vka_draw.c: deferred texture handles in
+// the game's heap) goes through process_vm_readv once per page, then straight from memory while the page's 256 KiB block has no protection change marked since
+// (prot_mark: every mmap, munmap, mprotect and mremap of this library, the guest's releases among them). Ocarina of Time read 5,950 single handles a frame through the
+// kernel (plus81a), about 15 % of the replay thread. A page is taken as readable only after a read of it went through; a read across a page edge, or outside the guest
+// block, always goes through the kernel. Per thread: a direct-mapped cache of 256 pages, each with the generation the block must stay below
+static __thread struct { uint64_t page, gen; } t_krc[256];
+_Atomic uint64_t vka_krc_hit, vka_krc_miss;
+int vka_guest_read(uint64_t addr, void *out, size_t n) {   // 0 = read (as plat_mem_read)
+    _Atomic uint64_t *b = atomic_load_explicit(&g_pblk, memory_order_acquire);
+    uint64_t page = addr >> 12;
+    if (!n || !b || addr < g_pg_lo || addr + n > g_pg_hi || (addr + n - 1) >> 12 != page || !VKA_ENV("DM_VK_KREAD_CACHE", 0)) return plat_mem_read(addr, out, n);
+    _Atomic uint64_t *e = &b[(addr - g_pg_lo) >> PBLK_SHIFT];
+    unsigned i = (unsigned)(page & 255);
+    if (t_krc[i].page == page && atomic_load_explicit(e, memory_order_acquire) < t_krc[i].gen) {
+        memcpy(out, (const void *)(uintptr_t)addr, n); atomic_fetch_add_explicit(&vka_krc_hit, 1, memory_order_relaxed); return 0;
+    }
+    // A mark numbered g0 or below took its number after its system call, so the read below sees that change; a later one raises the block to g0 + 1 or more
+    uint64_t g0 = atomic_load_explicit(&g_pgen, memory_order_acquire);
+    int r = plat_mem_read(addr, out, n);
+    atomic_fetch_add_explicit(&vka_krc_miss, 1, memory_order_relaxed);
+    if (!r) { t_krc[i].page = page; t_krc[i].gen = g0 + 1; } else t_krc[i].page = 0;
+    return r;
 }
 // The swap's own memory calls (under g_swmu): the system calls without the mark. A failed one (a protection not put back, a range not mapped) sets g_sw_fail, and the swap
 // marks its range at its end
