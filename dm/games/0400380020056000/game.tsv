@@ -74,7 +74,11 @@ gpu_timestamps	segment
 # does not hold it). Parked: 6 of 6 boots at 59.5 fps (3 with DM_VK_EVENT_GATE=0 in env.txt, 3 with this row, plus73-75)
 # DM_VK_RT_SERIAL=1: the ink-map splats (~310 one-quad passes a frame, the targets set through new texture objects each time) stay in one pass: -16.6 % GPU on the raft, the
 # dynamic resolution higher; clean in 6 boots with the parked waits (plus75)
-vk_tune	DM_VK_PRUNE_MS=2 DM_VK_EVENT_GATE=0 DM_VK_RT_SERIAL=1
+# DM_VK_DRS_GPU=337e554:60,0: the game's dynamic resolution (main+0x337e380: GPU % of a 60 fps frame from its timestamps, target 90 %, the 3D scale per side between
+# 0.5 and 1.0) read our segment timestamps as 87-99 % with the GPU busy only 11 ms (the gaps between the replay's parts count), so it held the 3D at its floor, 768x432 of
+# 1536x864. The floor raised to 0.60 (922x518 at least, +44 % pixels; it still climbs when the game measures room): 57.5, 57.6, 55.4, 56.6 fps walking the raft against
+# the game's own 57.5-59.1 (plus82-83 live A/B); 0.65 56.4, 0.70 48-55, 0.80 43-45; a raised target (100 %) 51 fps: the game also paces on those timestamps
+vk_tune	DM_VK_PRUNE_MS=2 DM_VK_EVENT_GATE=0 DM_VK_RT_SERIAL=1 DM_VK_DRS_GPU=337e554:60,0
 # The 3D scenes' size follows the operation mode and the Switch 2 graphics scale (the game imports oe::GetCurrentGraphicsScale, no window getter): the Android launcher's Game
 # resolution sets these. On an AYN Thor (Adreno 740, Turnip) the ink-map scene's main pass is 2560x1440 at the console's scale, 1920x1080 at handheld scale 0 and 1280x720 at
 # handheld scale 2 (GPU busy 63-104, 38-58 and 21-24 ms); Original has no row: the game's own. Phone 1440p is the console's scale 1 (2560x1440). A choice with no row
