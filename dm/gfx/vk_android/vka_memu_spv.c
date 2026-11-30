@@ -879,7 +879,7 @@ int vka_memu_fs_input_locs(const uint32_t *w, size_t nw, uint64_t *mask) {
 // the word of the lane it reads; a ballot becomes each active lane clearing the two mask words, ORing its bit into its half's word and loading both. Memory barriers of
 // workgroup scope (no execution barrier: divergent code may reach them) keep the compiler from moving the stores and loads across each other. Only 32-bit scalar shuffles
 // are taken (others stay). NULL with err empty when the module has none of them; *nrew the operations rewritten
-uint32_t *vka_memu_sg_lds(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t *nrew, char *err, size_t errn) {
+uint32_t *vka_memu_sg_lds(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t *nrew, char *err, size_t errn, int what) {
     err[0] = 0; *nrew = 0;
     if (nw < 5 || w[0] != 0x07230203) { snprintf(err, errn, "not SPIR-V"); return NULL; }
     uint32_t bound = w[3], ver = w[1];
@@ -893,8 +893,8 @@ uint32_t *vka_memu_sg_lds(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t
         if (op == OpDecorate && wc >= 4 && w[i + 2] == DecBuiltIn && w[i + 3] == 41) sid = w[i + 1];   // SubgroupLocalInvocationId
         if (op == OpEntryPoint && !ep) ep = i;
         if (op == OpFunction && !fn0) fn0 = i;
-        if (op == 339 && wc == 5) nba++;
-        if (op == 345 && wc == 6 && w[i + 1] < bound && w32[w[i + 1]]) nsh++;
+        if (op == 339 && wc == 5 && (what & 2)) nba++;
+        if (op == 345 && wc == 6 && w[i + 1] < bound && w32[w[i + 1]] && (what & 1)) nsh++;
         i += wc;
     }
     if (!nba && !nsh) { free(w32); return NULL; }
@@ -917,7 +917,7 @@ uint32_t *vka_memu_sg_lds(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t
             INS(&O, OpTypePointer, t_pa2, SCWorkgroup, t_a2); INS(&O, OpTypePointer, t_pa64, SCWorkgroup, t_a64); INS(&O, OpTypePointer, t_pu, SCWorkgroup, t_uint);
             INS(&O, OpVariable, t_pa2, v_bal, SCWorkgroup); INS(&O, OpVariable, t_pa64, v_shf, SCWorkgroup);
         }
-        if (op == 339 && wc == 5) {   // OpGroupNonUniformBallot type result scope predicate
+        if (op == 339 && wc == 5 && (what & 2)) {   // OpGroupNonUniformBallot type result scope predicate
             uint32_t rt = w[i + 1], r = w[i + 2], pr = w[i + 4];
             uint32_t s = NEWID(), h = NEWID(), h1 = NEWID(), bn = NEWID(), sh = NEWID(), wv = NEWID(), p0 = NEWID(), p1 = NEWID(), ph = NEWID(), a = NEWID(), m0 = NEWID(), m1 = NEWID();
             INS(&O, OpLoad, t_uint, s, sid);
@@ -934,7 +934,7 @@ uint32_t *vka_memu_sg_lds(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t
             INS(&O, OpCompositeConstruct, rt, r, m0, m1, c0, c0);
             (*nrew)++; i += wc; continue;
         }
-        if (op == 345 && wc == 6 && w[i + 1] < bound && w32[w[i + 1]]) {   // OpGroupNonUniformShuffle type result scope value index
+        if (op == 345 && wc == 6 && w[i + 1] < bound && w32[w[i + 1]] && (what & 1)) {   // OpGroupNonUniformShuffle type result scope value index
             uint32_t rt = w[i + 1], r = w[i + 2], val = w[i + 4], idx = w[i + 5];
             uint32_t s = NEWID(), sm = NEWID(), ps = NEWID(), u = val, im = NEWID(), pi = NEWID();
             INS(&O, OpLoad, t_uint, s, sid); INS(&O, OpBitwiseAnd, t_uint, sm, s, c63); INS(&O, OpAccessChain, t_pu, ps, v_shf, sm);

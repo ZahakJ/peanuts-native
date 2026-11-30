@@ -87,14 +87,15 @@ static vka_shader *cs_of(vka_shader *s, int gl, int gm, int pk, int sg);
 vka_shader *vka_memu_cs_of(vka_shader *s, int gl) {
     int task = s && s->e && s->e->stage == DMSH_VK_STAGE_TS;
     int pk = task ? VKA_ENV("DM_VK_MESH_PACK_TASK", vka_opt(VKA_OPT_MESH_PACK)) : VKA_ENV("DM_VK_MESH_PACK_MESH", vka_opt(VKA_OPT_MESH_PACK_MESH));
-    return cs_of(s, gl, VKA_ENV("DM_VK_MESH_GMEM", 1) != 0, pk != 0, VKA_ENV("DM_VK_MESH_SG_LDS", vka_opt(VKA_OPT_MESH_SG_LDS)) != 0);
+    int sg = VKA_ENV("DM_VK_MESH_SG_LDS", vka_opt(VKA_OPT_MESH_SG_LDS));   // PEANUTS(plus): 1 ballots and shuffles, 2 shuffles only, 3 ballots only
+    return cs_of(s, gl, VKA_ENV("DM_VK_MESH_GMEM", 1) != 0, pk != 0, sg >= 1 && sg <= 3 ? sg : 0);
 }
 static vka_shader *cs_of(vka_shader *s, int gl, int gm, int pk, int sg) {
     vka_memu_sh *d = vka_memu_of(s); if (!d) return NULL;
-    gl = gl && (s->e->flags & DMSH_VK_F_GL_DEPTH) ? 1 : 0; gm = gm ? 1 : 0; pk = pk ? 1 : 0; sg = sg ? 1 : 0;
+    gl = gl && (s->e->flags & DMSH_VK_F_GL_DEPTH) ? 1 : 0; gm = gm ? 1 : 0; pk = pk ? 1 : 0; sg = sg >= 1 && sg <= 3 ? sg : 0;
     pthread_mutex_lock(&g_mu); vka_shader *have = d->cs[gl][gm][pk][sg]; int same = d->gm_same, pkbad = d->pk_bad, sgnone = d->sg_none; pthread_mutex_unlock(&g_mu);
     if (have) return have;
-    if (sg && sgnone) return cs_of(s, gl, gm, pk, 0);
+    if (sg && (sgnone >> sg & 1)) return cs_of(s, gl, gm, pk, 0);
     if (pk && pkbad) return cs_of(s, gl, gm, 0, sg);
     if (gm && same > 0) return cs_of(s, gl, 0, pk, sg);
     char err[256] = ""; size_t nb = 0, fn = 0, on = 0;
@@ -114,9 +115,9 @@ static vka_shader *cs_of(vka_shader *s, int gl, int gm, int pk, int sg) {
     }
     if (pk && o) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) VLOG("%s shader %016llx: two of its workgroups a compute workgroup of 64 (DM_VK_MESH_PACK_TASK / _MESH)", stage_name(s->e->stage), (unsigned long long)s->key); }
     if (sg && o) {   // PEANUTS(plus): DM_VK_MESH_SG_LDS (above)
-        size_t sn = 0; uint32_t nr = 0; char se[128]; uint32_t *so = vka_memu_sg_lds(o, on, &sn, &nr, se, sizeof se);
+        size_t sn = 0; uint32_t nr = 0; char se[128]; uint32_t *so = vka_memu_sg_lds(o, on, &sn, &nr, se, sizeof se, sg == 1 ? 3 : sg == 2 ? 1 : 2);
         if (!so) { if (se[0]) VRED("%s shader %016llx: subgroup operations not moved to workgroup memory (%s)", stage_name(s->e->stage), (unsigned long long)s->key, se);
-                   free(w); free(fz); free(o); pthread_mutex_lock(&g_mu); d->sg_none = 1; pthread_mutex_unlock(&g_mu); return cs_of(s, gl, gm, pk, 0); }
+                   free(w); free(fz); free(o); pthread_mutex_lock(&g_mu); d->sg_none |= 1 << sg; pthread_mutex_unlock(&g_mu); return cs_of(s, gl, gm, pk, 0); }
         { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) VLOG("%s shader %016llx: %u subgroup ballots and shuffles through workgroup memory (DM_VK_MESH_SG_LDS)", stage_name(s->e->stage), (unsigned long long)s->key, nr); }
         free(o); o = so; on = sn;
     }
@@ -125,8 +126,8 @@ static vka_shader *cs_of(vka_shader *s, int gl, int gm, int pk, int sg) {
     free(w); free(fz); free(o);
     if (!mod) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) VRED("%s shader %016llx: its compute form%s not made (%s); its draws are skipped", stage_name(s->e->stage), (unsigned long long)s->key,
                                                                          gm ? " with raw loads by base pointer" : "", err[0] ? err : "vkCreateShaderModule failed"); return NULL; }
-    dmsh_vk_entry *e = malloc(sizeof *e); *e = d->ce; e->key = s->key ^ VKA_MEMU_KEY_CS ^ (gl ? VKA_MEMU_KEY_GL : 0) ^ (gm ? VKA_MEMU_KEY_GM : 0) ^ (pk ? VKA_MEMU_KEY_PK : 0) ^ (sg ? VKA_MEMU_KEY_SG : 0);
-    if (sg) e->shared += 66 * 4;   // PEANUTS(plus): the ballot and shuffle words
+    dmsh_vk_entry *e = malloc(sizeof *e); *e = d->ce; e->key = s->key ^ VKA_MEMU_KEY_CS ^ (gl ? VKA_MEMU_KEY_GL : 0) ^ (gm ? VKA_MEMU_KEY_GM : 0) ^ (pk ? VKA_MEMU_KEY_PK : 0) ^ (sg ? VKA_MEMU_KEY_SG : 0) ^ (sg > 1 ? (uint64_t)sg * VKA_MEMU_KEY_SGW : 0);
+    if (sg) e->shared += 66 * 4;   // (the same words whichever ops moved)   // PEANUTS(plus): the ballot and shuffle words
     e->flags &= (uint16_t)~DMSH_VK_F_GL_DEPTH;   // (the depth convention is in the module)
     vka_shader *v = derive(s, e, mod, 1);
     pthread_mutex_lock(&g_mu);
@@ -150,12 +151,13 @@ vka_shader *vka_memu_vs_of(vka_shader *s) {
     return v;
 }
 vka_shader *vka_memu_by_key(uint64_t key) {
-    for (int i = 0; i < 17; i++) {   // i 16: the vertex shader; else a compute form, bit 0 GL depth, bit 1 the rewritten raw loads, bit 2 the pack, bit 3 subgroup operations in workgroup memory (PEANUTS(plus): bits 1-3)
-        uint64_t t = i == 16 ? VKA_MEMU_KEY_VS : VKA_MEMU_KEY_CS ^ (i & 1 ? VKA_MEMU_KEY_GL : 0) ^ (i & 2 ? VKA_MEMU_KEY_GM : 0) ^ (i & 4 ? VKA_MEMU_KEY_PK : 0) ^ (i & 8 ? VKA_MEMU_KEY_SG : 0);
+    for (int i = 0; i < 33; i++) {   // i 32: the vertex shader; else a compute form, bit 0 GL depth, bit 1 the rewritten raw loads, bit 2 the pack, bits 3-4 subgroup operations in workgroup memory (PEANUTS(plus): bits 1-4)
+        int sg = i >> 3 & 3;
+        uint64_t t = i == 32 ? VKA_MEMU_KEY_VS : VKA_MEMU_KEY_CS ^ (i & 1 ? VKA_MEMU_KEY_GL : 0) ^ (i & 2 ? VKA_MEMU_KEY_GM : 0) ^ (i & 4 ? VKA_MEMU_KEY_PK : 0) ^ (sg ? VKA_MEMU_KEY_SG : 0) ^ (sg > 1 ? (uint64_t)sg * VKA_MEMU_KEY_SGW : 0);
         uint64_t k = key ^ t;
         if (!vka_shader_lib_has(k)) continue;
         vka_shader *s = vka_shader_by_key(k); if (!s || !s->e || s->e->stage < DMSH_VK_STAGE_TS) continue;
-        return i == 16 ? vka_memu_vs_of(s) : cs_of(s, i & 1, i >> 1 & 1, i >> 2 & 1, i >> 3 & 1);
+        return i == 32 ? vka_memu_vs_of(s) : cs_of(s, i & 1, i >> 1 & 1, i >> 2 & 1, sg);
     }
     return NULL;
 }

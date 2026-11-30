@@ -46,7 +46,7 @@ uint32_t *vka_memu_vs(const vka_memu_layout *L, size_t *out_nw, char *err, size_
 // A pixel shader of per-primitive inputs (PerPrimitiveEXT, made Flat by the library build) for a vertex pipeline: the decoration, MeshShadingEXT and SPV_EXT_mesh_shader
 // dropped, every such input flat. malloc'd (*out_nw words); NULL with err empty when the module has none
 // PEANUTS(plus): a compute form's subgroup ballots and 32-bit shuffles through workgroup memory (vka_memu_spv.c); NULL with err empty when it has none
-uint32_t *vka_memu_sg_lds(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t *nrew, char *err, size_t errn);
+uint32_t *vka_memu_sg_lds(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t *nrew, char *err, size_t errn, int what);   // what: 1 shuffles, 2 ballots, 3 both
 uint32_t *vka_memu_fs_flat(const uint32_t *w, size_t nw, size_t *out_nw, char *err, size_t errn);
 // The locations a mesh layout's vertex shader (vka_memu_vs) writes: bit L for location L (per-vertex and per-primitive ones)
 uint64_t vka_memu_vs_locs(const vka_memu_layout *L);
