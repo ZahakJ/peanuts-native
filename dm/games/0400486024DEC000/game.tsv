@@ -84,7 +84,11 @@ vk_opt	mesh_rc mesh_rt mesh_rtx mesh_pack pass_split_busy mesh_sg_lds
 # 2 and 4 refreshes in turn, 54 + 54 of 300, about half the run); a freeze now ends after two windows with over half their frames a refresh late. DM_VK_KREAD_CACHE=1: the
 # deferred texture binds' 5,800-6,000 handle reads a frame come from memory after one read of a page through the kernel (plus85 live A/B, 3 rounds: every read a hit,
 # replay recording about 22.4 -> 20.5 ms a frame at 1,600 draws; GPU and fps the same)
-vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_GDELTA=1 DM_VK_PSB_TUNE=1 DM_VK_FSTEP_MEMO=1 DM_VK_FSTEP_PQ=1 DM_VK_FSTEP_GPU_SLOW_MAX=2 DM_VK_PRESENT_LOCK_MOVE=2 DM_VK_KREAD_CACHE=1 DM_VK_FSTEP_MAX=4 DM_VK_MEM_TRIM_SIZE_AVAIL_PCT=0
+# PEANUTS(plus) plus92: DM_VK_RC_GPU=1, the colour draws under render conditions on the depth pass's occlusion queries (about 430 a frame, all drawn before: their
+# reports were still in flight when recorded) predicated on the GPU on those queries' results, as the console does (vka_exec.c). plus90 live A/B standing in Kokiri Forest
+# on the AYN Thor (Turnip T30, 2 rounds, 1,510 draws): GPU busy 38.8 -> 37.5 ms (-4.2 %), the picture the same. DM_VK_OQ_EARLY (reports written as soon as their queries are
+# available) is not set: 3-round A/B at 1,770 draws, no change in draws or GPU
+vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_GDELTA=1 DM_VK_PSB_TUNE=1 DM_VK_FSTEP_MEMO=1 DM_VK_FSTEP_PQ=1 DM_VK_FSTEP_GPU_SLOW_MAX=2 DM_VK_PRESENT_LOCK_MOVE=2 DM_VK_KREAD_CACHE=1 DM_VK_FSTEP_MAX=4 DM_VK_MEM_TRIM_SIZE_AVAIL_PCT=0 DM_VK_RC_GPU=1
 
 # ---- Shader split (shader_split.py) ----
 shader_groups	/Shader/=shader /Effect/=effect /Lib/=lib /UI/=layout
