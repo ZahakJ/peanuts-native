@@ -171,8 +171,12 @@ public final class GameStats {
 
     /** PEANUTS(plus): ctl/frames.json's text (overlay/FramesFile): every figure NaN or not above 0 is left out; judder NaN leaves judder_ms and off_cadence out */
     public static String framesJson(long written, float gameFps, float displayFps, int targetFps, float judderMs, float offCadence, float oneLowFps, int cause) {
-        StringBuilder b = new StringBuilder(200);
-        b.append("{\"schema\":1,\"written\":").append(written);
+        return "{\"schema\":1,\"written\":" + written + figures(gameFps, displayFps, targetFps, judderMs, offCadence, oneLowFps, cause) + "}";
+    }
+
+    /** PEANUTS(plus): frames.json's figures after "written" (framesJson), each with its leading comma: worked out once a second, kept between the ring's writes */
+    public static String figures(float gameFps, float displayFps, int targetFps, float judderMs, float offCadence, float oneLowFps, int cause) {
+        StringBuilder b = new StringBuilder(160);
         jnum(b, "game_fps", gameFps, 1);
         jnum(b, "display_fps", displayFps, 1);
         if (targetFps > 0) b.append(",\"target_fps\":").append(targetFps);
@@ -180,7 +184,26 @@ public final class GameStats {
         jnum(b, "one_low_fps", oneLowFps, 1);
         String name = causeName(cause);
         if (!name.isEmpty()) b.append(",\"bottleneck\":\"").append(name).append('"');
-        return b.append('}').toString();
+        return b.toString();
+    }
+
+    /**
+     * PEANUTS(plus): frames.json schema 2, for a live graph in another app: schema 1's fields ({@link #figures}), then "seq" how many frames the writer has
+     * counted (the newest frame's number: a reader takes seq minus its last seq as new), "last_ns" when the writer first saw the newest frame and "now_ns" when it
+     * wrote (System.nanoTime: CLOCK_MONOTONIC, the clock every app shares), and "frame_us" the newest max frame times of ms[0..n) in microseconds, oldest first.
+     * Plain integers: no number formatting on the writer's thread
+     */
+    public static String framesJson2(long written, String figures, long seq, long lastNs, long nowNs, float[] ms, int n, int max) {
+        int k = Math.max(0, Math.min(n, max));
+        StringBuilder b = new StringBuilder(120 + figures.length() + k * 6);
+        b.append("{\"schema\":2,\"written\":").append(written).append(figures)
+            .append(",\"seq\":").append(seq).append(",\"last_ns\":").append(lastNs).append(",\"now_ns\":").append(nowNs).append(",\"frame_us\":[");
+        for (int i = n - k; i < n; i++) {
+            if (i > n - k) b.append(',');
+            float v = ms[i];
+            b.append(v > 0f && v < 1e6f ? Math.round(v * 1000f) : 0);
+        }
+        return b.append("]}").toString();
     }
 
     private static void jnum(StringBuilder b, String key, float v, int digits) {
