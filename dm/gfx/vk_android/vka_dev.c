@@ -3,6 +3,7 @@
 #if defined(__ANDROID__)
 #include "vka.h"
 #include <dlfcn.h>
+#include <unistd.h>
 #include <sys/mman.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -945,6 +946,24 @@ static void fault_report(void) {
     for (uint32_t i = 0; i < n.vendorInfoCount; i++)
         VRED("GPU hang: vendor fault \"%s\": code %#llx, data %#llx", vi[i].description, (unsigned long long)vi[i].vendorFaultCode, (unsigned long long)vi[i].vendorFaultData);
 }
+// After a lost device: the driver's own logcat lines of this process (Qualcomm's user-mode driver logs the KGSL ioctl that failed and its fault/snapshot notes under
+// tags like Adreno-GSL / Adreno-UMD; an app may read its own process's log). Lines that name the driver or the kernel GPU interface, at most DM_VK_HANG_LOGCAT
+// (default 60; 0 = off)
+static void hang_logcat(void) {
+    int max = VKA_ENV("DM_VK_HANG_LOGCAT", 60); if (max <= 0) return;
+    char cmd[128]; snprintf(cmd, sizeof cmd, "logcat -d -v brief --pid=%d -t 3000 2>/dev/null", (int)getpid());
+    FILE *p = popen(cmd, "r"); if (!p) { VRED("GPU hang: logcat not run"); return; }
+    char l[600]; int n = 0, all = 0;
+    while (fgets(l, sizeof l, p)) {
+        all++;
+        if (!(strstr(l, "Adreno") || strstr(l, "adreno") || strstr(l, "GSL") || strstr(l, "gsl") || strstr(l, "kgsl") || strstr(l, "KGSL") || strstr(l, "fault") || strstr(l, "snapshot") || strstr(l, "qgl") || strstr(l, "Vulkan") || strstr(l, "vulkan"))) continue;
+        size_t k = strlen(l); if (k && l[k - 1] == '\n') l[k - 1] = 0;
+        if (n < max) VRED("GPU hang: driver log: %s", l);
+        n++;
+    }
+    pclose(p);
+    VLOG("GPU hang: %d driver log lines of %d this process logged (DM_VK_HANG_LOGCAT)", n, all);
+}
 void vka_device_lost(const char *what) {
     if (vka_hung()) return;
     char w[96]; snprintf(w, sizeof w, "%s returned -4 (the device is lost)", what);
@@ -958,7 +977,7 @@ static void hang_declare(uint64_t want, uint64_t at, double s, const char *what)
     VRED("GPU hang: %s; fence %llu not reached in %.1f s (the timeline at %llu, %llu handed to the queue, %llu reserved): nothing more is submitted, every fence reads as done",
          what, (unsigned long long)want, s, (unsigned long long)at, (unsigned long long)vka_fence_queued(), (unsigned long long)vka_fence_last());
     vka_exec_hang_report(at + 1);
-    if (strstr(what, "-4") && !atomic_exchange(&g_fault_reported, 1)) fault_report();   // (a lost device: the driver may know where the GPU faulted)
+    if (strstr(what, "-4") && !atomic_exchange(&g_fault_reported, 1)) { fault_report(); hang_logcat(); }   // (a lost device: the driver may know where the GPU faulted)
     if (!VKA_ENV("DM_VK_HANG_EXIT", 1)) { VRED("GPU hang: DM_VK_HANG_EXIT=0, the game runs on without the GPU"); return; }
     VRED("GPU hang: the host exits (DM_VK_HANG_EXIT=0 runs on without the GPU)");
     pthread_t th; if (!pthread_create(&th, NULL, hang_exit_main, NULL)) pthread_detach(th);
