@@ -947,21 +947,21 @@ static void fault_report(void) {
         VRED("GPU hang: vendor fault \"%s\": code %#llx, data %#llx", vi[i].description, (unsigned long long)vi[i].vendorFaultCode, (unsigned long long)vi[i].vendorFaultData);
 }
 // After a lost device: the driver's own logcat lines of this process (Qualcomm's user-mode driver logs the KGSL ioctl that failed and its fault/snapshot notes under
-// tags like Adreno-GSL / Adreno-UMD; an app may read its own process's log). Lines that name the driver or the kernel GPU interface, at most DM_VK_HANG_LOGCAT
-// (default 60; 0 = off)
+// tags like Adreno-GSL / Adreno-UMD; an app may read its own process's log). The last DM_VK_HANG_LOGCAT (default 60; 0 = off) lines not of the host's own tag
+// (nxnative) and not the driver's start-up banner
 static void hang_logcat(void) {
-    int max = VKA_ENV("DM_VK_HANG_LOGCAT", 60); if (max <= 0) return;
-    char cmd[128]; snprintf(cmd, sizeof cmd, "logcat -d -v brief --pid=%d -t 3000 2>/dev/null", (int)getpid());
+    int max = VKA_ENV("DM_VK_HANG_LOGCAT", 60); if (max <= 0) return; if (max > 400) max = 400;
+    char cmd[128]; snprintf(cmd, sizeof cmd, "logcat -d -v brief --pid=%d -t 4000 2>/dev/null", (int)getpid());
     FILE *p = popen(cmd, "r"); if (!p) { VRED("GPU hang: logcat not run"); return; }
-    char l[600]; int n = 0, all = 0;
+    static char ring[400][400]; char l[600]; int n = 0, all = 0;
     while (fgets(l, sizeof l, p)) {
         all++;
-        if (!(strstr(l, "Adreno") || strstr(l, "adreno") || strstr(l, "GSL") || strstr(l, "gsl") || strstr(l, "kgsl") || strstr(l, "KGSL") || strstr(l, "fault") || strstr(l, "snapshot") || strstr(l, "qgl") || strstr(l, "Vulkan") || strstr(l, "vulkan"))) continue;
+        if (strstr(l, "nxnative") || strstr(l, "AdrenoVK-0") || strstr(l, "AdrenoGLES-0") || strstr(l, "hook_impl") || strstr(l, "Codec2") || strstr(l, "D/vulkan")) continue;
         size_t k = strlen(l); if (k && l[k - 1] == '\n') l[k - 1] = 0;
-        if (n < max) VRED("GPU hang: driver log: %s", l);
-        n++;
+        snprintf(ring[n % max], sizeof ring[0], "%s", l); n++;
     }
     pclose(p);
+    for (int i = n > max ? n - max : 0; i < n; i++) VRED("GPU hang: driver log: %s", ring[i % max]);
     VLOG("GPU hang: %d driver log lines of %d this process logged (DM_VK_HANG_LOGCAT)", n, all);
 }
 void vka_device_lost(const char *what) {
