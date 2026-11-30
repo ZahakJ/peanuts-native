@@ -288,11 +288,15 @@ static int init_once(void) {
     VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &f12};
     VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f11};
     vk.vkGetPhysicalDeviceFeatures2(V.pd, &f2);
-    f2.features.robustBufferAccess = VK_FALSE; f13.robustImageAccess = VK_FALSE;
+    // PEANUTS(plus): DM_VK_ROBUST (restart, diagnostic) 1 turns on robustBufferAccess (out-of-range buffer reads return values from inside the buffer or zero instead
+    // of reaching memory past it), 2 robustBufferAccess2 as well: is a lost device a shader reading past a buffer? (Qualcomm's driver, Ocarina of Time)
+    int robust = VKA_ENV("DM_VK_ROBUST", 0), rb1 = robust >= 1 && f2.features.robustBufferAccess;
+    f2.features.robustBufferAccess = rb1 ? VK_TRUE : VK_FALSE; f13.robustImageAccess = VK_FALSE;
     int vka_bda_probe_on(void); void vka_bda_probe(int);   // PEANUTS(plus): DM_VK_BDA_PROBE (vka_bdaprobe.c) keeps capture-replay addresses to ask for them
     int bda_cr = f12.bufferDeviceAddressCaptureReplay && vka_bda_probe_on();
     f12.bufferDeviceAddressCaptureReplay = bda_cr ? VK_TRUE : VK_FALSE; f12.bufferDeviceAddressMultiDevice = VK_FALSE;
-    frob.robustBufferAccess2 = VK_FALSE; frob.robustImageAccess2 = VK_FALSE;   // only nullDescriptor: unbound slots read a null descriptor
+    frob.robustBufferAccess2 = rb1 && robust >= 2 && frob.robustBufferAccess2 ? VK_TRUE : VK_FALSE; frob.robustImageAccess2 = VK_FALSE;   // only nullDescriptor: unbound slots read a null descriptor
+    if (robust) VLOG("robust buffer access (DM_VK_ROBUST=%d): robustBufferAccess %s, robustBufferAccess2 %s", robust, rb1 ? "on" : "not offered", frob.robustBufferAccess2 ? "on" : "off");
     ffault.deviceFaultVendorBinary = VK_FALSE; g_fault_on = x_fault && ffault.deviceFault;   // (the vendor's binary dump: not read)
     // Mesh shading: the task and mesh stages only (multiview, shading-rate and query support each need more of the device than the replay enables or uses)
     fmesh.multiviewMeshShader = VK_FALSE; fmesh.primitiveFragmentShadingRateMeshShader = VK_FALSE; fmesh.meshShaderQueries = VK_FALSE;
