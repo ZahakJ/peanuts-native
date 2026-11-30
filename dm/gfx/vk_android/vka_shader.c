@@ -661,6 +661,13 @@ static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, con
     }
     if (fcomp && vka_spv_fout_comps(w, nb / 4, fcomp)) memset(fcomp, 0xf, 8);   // a pixel shader's output components (the colour write mask: vka_draw.c)
     prep_words(e, key, &w, &nb);
+    {   // DM_VK_SPV_DUMP=<key>[,<key>...] (diagnostic, restart): the module as it goes to the driver, written to $DM_TEMP/spv-<key>-v<variant>.spv (any stage; for spirv-dis)
+        char want[1024], hex[17]; const char *dir = getenv("DM_TEMP");
+        snprintf(hex, sizeof hex, "%016llx", (unsigned long long)key);
+        if (dir && vka_env_str("DM_VK_SPV_DUMP", want, sizeof want) && strstr(want, hex)) {
+            char p[600]; snprintf(p, sizeof p, "%s/spv-%s-v%d.spv", dir, hex, variant);
+            FILE *f = fopen(p, "wb"); if (f) { fwrite(w, 1, nb, f); fclose(f); VLOG("DM_VK_SPV_DUMP: %s (%zu bytes)", p, nb); } else VRED("DM_VK_SPV_DUMP: cannot write %s", p);
+        } }
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nb, .pCode = w};
     VkShaderModule mod = VK_NULL_HANDLE; VkResult r = vk.vkCreateShaderModule(V.dev, &ci, NULL, &mod);
     free(w);
