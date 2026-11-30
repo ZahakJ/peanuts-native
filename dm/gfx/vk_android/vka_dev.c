@@ -288,9 +288,11 @@ static int init_once(void) {
     VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &f12};
     VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f11};
     vk.vkGetPhysicalDeviceFeatures2(V.pd, &f2);
-    // PEANUTS(plus): DM_VK_ROBUST (restart, diagnostic) 1 turns on robustBufferAccess (out-of-range buffer reads return values from inside the buffer or zero instead
-    // of reaching memory past it), 2 robustBufferAccess2 as well: is a lost device a shader reading past a buffer? (Qualcomm's driver, Ocarina of Time)
-    int robust = VKA_ENV("DM_VK_ROBUST", 0), rb1 = robust >= 1 && f2.features.robustBufferAccess;
+    // PEANUTS(plus): DM_VK_ROBUST (restart; unset: 1 on Qualcomm's driver, driverID, else 0) 1 turns on robustBufferAccess (out-of-range buffer reads return values
+    // from inside the buffer or zero instead of reaching memory past it), 2 robustBufferAccess2 as well. Translated shaders index guest storage buffers by values the
+    // game computes, and a read past the bound range is undefined: Turnip reads whatever memory is there, Qualcomm's driver (v863.1, A740) faults and loses the device
+    // (Ocarina of Time's model vertex shader 9d5b9ed068b6f711 at the first 3D frame: its storage buffer index comes from an instance number in its constants)
+    const char *rob_env = getenv("DM_VK_ROBUST"); int robust = rob_env && *rob_env ? atoi(rob_env) : pdr0.driverID == VK_DRIVER_ID_QUALCOMM_PROPRIETARY, rb1 = robust >= 1 && f2.features.robustBufferAccess;
     f2.features.robustBufferAccess = rb1 ? VK_TRUE : VK_FALSE; f13.robustImageAccess = VK_FALSE;
     int vka_bda_probe_on(void); void vka_bda_probe(int);   // PEANUTS(plus): DM_VK_BDA_PROBE (vka_bdaprobe.c) keeps capture-replay addresses to ask for them
     int bda_cr = f12.bufferDeviceAddressCaptureReplay && vka_bda_probe_on();

@@ -3269,11 +3269,11 @@ static void bindless_init_once(void) {
     if ((r = vk.vkCreateDescriptorSetLayout(V.dev, &li, NULL, &g_dsl)) || (r = vk.vkCreateDescriptorPool(V.dev, &pi, NULL, &g_dpool)) || ((ai.descriptorPool = g_dpool), (r = vk.vkAllocateDescriptorSets(V.dev, &ai, &g_set)))) {
         VRED("bindless set (%u textures, %u samplers, %u images): %d", g_ntex_slots, g_nsamp_slots, g_nimg_slots, r); g_set = VK_NULL_HANDLE; return; }
     VLOG("bindless tables: %u textures, %u samplers, %u images (update after bind)%s", g_ntex_slots, g_nsamp_slots, g_nimg_slots, pfb ? "; the pool reads' bitmap in a set of its own" : "");
-    // PEANUTS(plus): DM_VK_SAMP_FILL (restart; unset: on with Qualcomm's driver, driverID): every sampler slot starts with a plain sampler (linear, clamp to edge), so a
+    // PEANUTS(plus): DM_VK_SAMP_FILL=1 (restart, diagnostic, default off): every sampler slot starts with a plain sampler (linear, clamp to edge), so a
     // shader that samples through a sampler ID the game never registered (a bindless handle read before the game wrote it) reads a defined descriptor instead of an
-    // unwritten one, which Vulkan leaves undefined. Turnip reads zeros there; on Qualcomm's driver (A740, v863.1) a vertex shader that sampled through the pool lost the
-    // device at Ocarina of Time's first 3D frame (switch-perf-playbook OoT "qcom")
-    { const char *e = getenv("DM_VK_SAMP_FILL"); int on = e && *e ? atoi(e) != 0 : V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY;
+    // unwritten one, which Vulkan leaves undefined. Tried for Ocarina of Time's lost device on Qualcomm's driver: not its cause (that was a storage
+    // buffer read past its range: DM_VK_ROBUST, vka_dev.c)
+    { const char *e = getenv("DM_VK_SAMP_FILL"); int on = e && *e ? atoi(e) != 0 : 0;
       VkSamplerCreateInfo sci = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_LINEAR, .minFilter = VK_FILTER_LINEAR, .mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR,
                                  .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                                  .maxLod = VK_LOD_CLAMP_NONE};
