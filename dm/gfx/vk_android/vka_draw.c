@@ -3006,6 +3006,12 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     }
     if (!mesh && sh[1] && skip_fs(sh[1]->key)) { g_skipped++; return; }
     if (bisect_drop(sh)) { g_skipped++; return; }
+    // PEANUTS(plus): DM_VK_QCOM_SKIP_VS=<key>[,...] (live; a profile's vk_tune): draws of those vertex shaders are not drawn on Qualcomm's driver (driverID) only. A workaround
+    // for a lost device whose cause in the driver is open (Ocarina of Time: model vertex shader 9d5b9ed068b6f711, which samples 2D-array textures through the pool,
+    // lost the device at the first 3D frame on v863.1 / A740; dropping it alone runs the game)
+    if (!mesh && sh[0] && V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY) { static char ks[512]; static uint32_t gen = ~0u; uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
+        if (g != gen) { gen = g; if (!vka_env_str("DM_VK_QCOM_SKIP_VS", ks, sizeof ks)) ks[0] = 0; }
+        if (ks[0]) { char hex[17]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)sh[0]->key); if (strstr(ks, hex)) { g_skipped++; return; } } }
     if (!mesh && VKA_ENV("DM_VK_SHADER_STATS", 0)) {
         int slot = ss_slot(sh[0]->key, sh[1] ? sh[1]->key : 1, sh[2] ? sh[2]->key : 0); g_ss_last = slot;
         if (slot >= 0) { ss_ent *e = &g_ss[slot]; int32_t c = dw ? dw->count : di->count; int inst = dw ? dw->instances : di->instances; if (inst < 1) inst = 1;
