@@ -95,6 +95,7 @@ typedef struct {
     void *perf_hint;                                // vkQueueSetPerfHintQCOM (VK_QCOM_queue_perf_hint), NULL without it: vka_gpu_floor
     // The draw path's device facts: push descriptors (and how many a set may hold), vertex input dynamic state, robustness2's null descriptors, 8-bit indices,
     // instance-rate divisors, logic operations, dual-source blending, geometry and tessellation stages, depth clamp, fill mode lines, wide lines
+    int cond_render;   // PEANUTS(plus): VK_EXT_conditional_rendering (vka_exec.c DM_VK_RC_GPU)
     int host_qreset;   // hostQueryReset (Vulkan 1.2): the completion's end markers are reset on the host (vka_exec.c "End markers")
     int imageless;   // imagelessFramebuffer (Vulkan 1.2): classic render passes need it (DM_VK_CLASSIC_RP)
     int minmax;      // samplerFilterMinmax (Vulkan 1.2): NVN's min / max sampler reduction (vka_tex.c sampler_of)
@@ -737,6 +738,8 @@ void vka_rw_commit(uint64_t fence);          // the submission's copies, logged 
 void vka_nan_dispatch(VkCommandBuffer cb, uint64_t key, vka_img *const *ims, int n);   // after a dispatch (its writes made visible): its float storage images, as a pass's attachments
 void vka_nan_commit(uint64_t fence);
 void vka_draw_stats(uint64_t *draws, uint64_t *skipped, uint64_t *dispatches, uint64_t *pipelines);
+extern int64_t vka_rc_pred_off; extern int vka_rc_pred_inv, vka_rc_pred_open;   // PEANUTS(plus): DM_VK_RC_GPU (vka_exec.c): the next vertex draw's predicate word, its sense; begun
+void vka_rc_pred_begin(VkCommandBuffer cb); void vka_rc_pred_end(VkCommandBuffer cb);
 void vka_draw_run_break(void);   // an instanced run (DM_VK_INSTANCE) is not extended past this point (an occlusion query boundary)
 void vka_oq_draw(void);          // vka_exec.c Occlusion queries: a draw about to be recorded in the open pass (begins a query while counting)
 void vka_oq_pass_end(void);      // the open pass ends, or a clear is recorded inside it: its query ends
