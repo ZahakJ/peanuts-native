@@ -744,7 +744,7 @@ static void window_take(void) {   // g_pmu held
 }
 
 // ---------- The present queue ----------
-typedef struct { tex_t t; double period; int crop[4], has_crop; uint64_t ticket, fence; vka_img *src; double hold; } pq_item;   // src, hold: a generated frame (vka_framegen.c)
+typedef struct { tex_t t; double period; int crop[4], has_crop; uint64_t ticket, fence; vka_img *src; double hold; uint32_t rep; } pq_item;   // src, hold: a generated frame (vka_framegen.c); rep: a repeat (fg_repeat)
 static pq_item g_pq[PQ];
 static uint64_t g_pq_in, g_pq_read, g_pq_done, g_pq_fill;   // tickets: reserved, taken by the present thread, shown; filled (a ticket is reserved by the game's present, filled when the replay reaches it: vka_worker.c)
 
@@ -758,7 +758,7 @@ static _Atomic uint32_t g_grid_timed, g_grid_late, g_grid_presents;
 static vkqlock g_ql; static struct { uint64_t n, t; } g_qrel[PRING];   // DM_VK_PRESENT_LOCK (vka_panel.h vkql_*): each released present's time by its ticket
 static _Atomic uint32_t g_ql_on;   // the present lock released the last present (the panel line)
 static _Atomic uint32_t g_vs_t[4], g_vs_n; static _Atomic int64_t g_vs_margin; static int g_grid_aim = 50;
-static void pres_note(uint64_t n, double t) { if (!n) return; g_pres[n % PRING].n = n; g_pres[n % PRING].t = t; }
+static void pres_note(uint64_t n, double t) { if (!n || n & 0x80000000u) return;   /* PEANUTS(plus): a repeat's present ID (fg_repeat) */ g_pres[n % PRING].n = n; g_pres[n % PRING].t = t; }
 // PEANUTS(plus): every frame shown, generated ones (frame generation) included: how many refreshes each stayed on screen and how often that count changes (an even 2x
 // cadence at 15 fps on a 60 Hz panel is 2, 2, 2, ...), and each game frame's latency from its fill (the replay handed its last submission to the queue) to shown.
 // timing_poll (present thread) adds, vka_panel_line (the game's thread) prints and clears: a count may be off by one
@@ -771,6 +771,7 @@ static void all_shown(const VkPastPresentationTimingGOOGLE *pt, uint32_t n, uint
     for (uint32_t i = 0; i < n; i++) {
         uint64_t a = pt[i].actualPresentTime, id = pt[i].presentID;
         if (!a) continue;
+        if (id & 0x80000000u) continue;   // a repeat of the image before it (fg_repeat): not a new image
         if (id && g_fill[id % PRING].n == id && a > g_fill[id % PRING].t) { uint32_t k = atomic_fetch_add_explicit(&g_lat_n, 1, memory_order_relaxed); g_lat_us[k % NLAT] = (uint32_t)((a - g_fill[id % PRING].t) / 1000); }
         if (a <= last) continue;
         if (last && per) {
@@ -784,16 +785,17 @@ static void all_shown(const VkPastPresentationTimingGOOGLE *pt, uint32_t n, uint
     }
 }
 static int u32cmp(const void *a, const void *b) { uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
-// PEANUTS(plus): frame generation's lead (DM_VK_FG_LEAD, live: 1 learned, the default; 0 none; above 1 fixed, in ms): each game frame and its generated frames are
+// PEANUTS(plus): frame generation's lead (DM_VK_FG_LEAD, live, a diagnostic: 0 none, the default; 1 learned; above 1 fixed, in ms; with DM_VK_FG_REPEAT=0 only): each game frame and its generated frames are
 // handed over at the present call, while the game frame's GPU work still runs, so their desired times (one hold apart) are anchored that much later than the call. Learned from
 // the frames shown a refresh or more after their desired time (timing_poll): half the lateness is added, and after 240 frames on time a quarter refresh is taken back
+// Harmful on the AYN Thor: with the times anchored later the compositor dropped frames, 14.9 shown a second at 2x (plus109 fg109-lead, learned 145-150 ms and fixed 35 ms)
 static uint64_t g_fg_lead; static int g_fg_timed; static uint32_t g_fg_ontime;
 static void fg_lead_note(int64_t late, int64_t r) {
-    if (!g_fg_timed || VKA_ENV("DM_VK_FG_LEAD", 1) != 1) return;
+    if (!g_fg_timed || VKA_ENV("DM_VK_FG_LEAD", 0) != 1) return;
     if (late > r / 2) { g_fg_lead += (uint64_t)late / 2; if (g_fg_lead > 150000000ull) g_fg_lead = 150000000ull; g_fg_ontime = 0; }
     else if (++g_fg_ontime >= 240) { g_fg_ontime = 0; g_fg_lead = g_fg_lead > (uint64_t)r / 4 ? g_fg_lead - (uint64_t)r / 4 : 0; }
 }
-static uint64_t fg_lead(void) { int m = VKA_ENV("DM_VK_FG_LEAD", 1); return m == 1 ? g_fg_lead : m > 1 ? (uint64_t)m * 1000000ull : 0; }
+static uint64_t fg_lead(void) { int m = VKA_ENV("DM_VK_FG_LEAD", 0); return m == 1 ? g_fg_lead : m > 1 ? (uint64_t)m * 1000000ull : 0; }
 static void timing_poll(void) {
     if (!V.display_timing || !g_swap || !vk.vkGetPastPresentationTimingGOOGLE) return;
     VkPastPresentationTimingGOOGLE pt[16]; uint32_t n = 16;
@@ -858,6 +860,7 @@ static void frame_rate(double period) {
     g_fps_set = fps; g_refresh_n = 1;   // the panel may switch within a few frames
 }
 void vka_present_rates(int *fps, double *hz) { if (fps) *fps = g_fps_set; if (hz) *hz = g_refresh_ns ? 1e9 / (double)g_refresh_ns : 0; }   // the pace line (vka_perf.c)
+static int g_fg_rep;   // PEANUTS(plus): this game frame's images are repeated (DM_VK_FG_REPEAT, present_main)
 static int g_fg_on;   // frame generation on (present thread): its generated frames follow the panel's refresh (vka_framegen.c), so the refresh is read on while it runs
 static void refresh_poll(void) {
     if (!V.display_timing || !vk.vkGetRefreshCycleDurationGOOGLE) return;
@@ -1137,6 +1140,7 @@ static int present_one(const pq_item *it) {
         } else g_grid.last = 0;
         if (it->ticket) atomic_fetch_add_explicit(&g_grid_presents, 1, memory_order_relaxed);
         if (grid) { }   // PEANUTS: timed above
+        else if (g_fg_rep) g_last_desired = 0;   // PEANUTS(plus): fg_repeat: no desired time, FIFO shows each present for one refresh
         else
         if (g_refresh_ns && (period > g_refresh_ns * 3 / 2 || g_fg_on)) {   // hold each image for its present period: the panel refreshes faster than the game presents
             uint64_t now = now_ns(), lead = g_fg_on ? fg_lead() : 0; want = g_last_desired ? g_last_desired + period : now + lead;   // PEANUTS(plus): lead (fg_lead)
@@ -1144,7 +1148,7 @@ static int present_one(const pq_item *it) {
             g_fg_timed = g_fg_on;
             g_last_desired = want; want -= g_refresh_ns / 2;
         } else g_last_desired = 0;
-        VkPresentTimeGOOGLE pt = {(uint32_t)it->ticket, want};
+        VkPresentTimeGOOGLE pt = {it->rep ? 0x80000000u | it->rep : (uint32_t)it->ticket, want};
         VkPresentTimesInfoGOOGLE ptv = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, .swapchainCount = 1, .pTimes = &pt};
         VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .pNext = V.display_timing ? &ptv : NULL, .waitSemaphoreCount = 1, .pWaitSemaphores = &g_sdone[idx], .swapchainCount = 1, .pSwapchains = &g_swap, .pImageIndices = &idx};
         // DM_VK_PRESENT_LOCK (live, default 1): a game frame whose period is a whole number of the panel's measured refreshes is handed to vkQueuePresentKHR at its release time
@@ -1220,9 +1224,20 @@ static void *present_main(void *arg) {
         g_fg_on = out_period > 0;
         if (out_period > 0) it.period = out_period;
         g_fg_acq_ns = 0; g_fg_gpu_ns = 0;   // PEANUTS(upstream-candidate)
-        for (int g = 0; g < ng; g++) { pq_item gi = it; gi.src = gen[g]; gi.has_crop = 0; gi.ticket = 0; gi.fence = 0; gi.hold = hold; vka_fps_note(present_one(&gi), 1); }
+        // PEANUTS(plus): DM_VK_FG_REPEAT (live, default 1): each image presented once for every refresh it is to stay on screen (its hold, the game's frame interval over the images, in
+        // refreshes), no desired times: FIFO shows one present a refresh in order, so 2x at 15 fps on a 60 Hz panel is generated, generated, game, game. On the AYN Thor
+        // desired times did not place them: frames whose GPU work still ran at their time were shown late (the generated one a refresh before its game frame, 1 / 3
+        // refreshes, fg105-on), and anchoring the times later (fg_lead) made the compositor drop frames (14.9 shown a second, fg109-lead)
+        g_fg_rep = ng && g_refresh_ns && VKA_ENV("DM_VK_FG_REPEAT", 1);
+        double each = hold > game_period / (ng + 1) ? hold : game_period / (ng + 1);   // the pacer's hold (the measured interval), else the declared period
+        int reps = g_fg_rep ? (int)(each * 1e9 / (double)g_refresh_ns + 0.5) : 1; if (reps < 1) reps = 1; if (reps > 4) reps = 4;
+        static uint32_t repn;
+        for (int g = 0; g < ng; g++) { pq_item gi = it; gi.src = gen[g]; gi.has_crop = 0; gi.ticket = 0; gi.fence = 0; gi.hold = hold; gi.rep = 0; vka_fps_note(present_one(&gi), 1);
+            for (int r = 1; r < reps; r++) { gi.rep = (++repn & 0x7fffffffu) | 1u; present_one(&gi); } }
         it.hold = ng ? hold : game_period;
         int shown = present_one(&it);
+        if (g_fg_rep) for (int r = 1; r < reps; r++) { pq_item ri = it; ri.ticket = 0; ri.fence = 0; ri.rep = (++repn & 0x7fffffffu) | 1u; present_one(&ri); }   // PEANUTS(plus): fg_repeat
+        g_fg_rep = 0;
         prev_acq_ns = g_fg_acq_ns; prev_gpu_ns = g_fg_gpu_ns;   // PEANUTS(upstream-candidate)
         if (shown) { dm_guest_frame_tick(); if (peanuts_tick) peanuts_tick(); }   // PEANUTS: the companion's per-frame tick (dm/peanuts)
         if (!shown || !V.display_timing) pres_note(it.ticket, shown ? now_ns() / 1e9 : -1);
@@ -1259,7 +1274,7 @@ void vka_present_fill(uint64_t tk, const tex_t *t, double period_s, const int cr
     // The last submission handed to the queue, not the last fence reserved: a submission another thread is still recording (its fence taken at the top of mtl_sub_commit) would
     // be queued after this copy, which then waits for it forever (a wait-before-signal on one queue). On the Adreno 840 phone that froze the queue while the first level loaded
     // (fence N+2 never reached at N, android-perf c1ff15fa, three runs), and the compositor waiting on the frame restarted the system server
-    it->ticket = tk; it->fence = vka_fence_queued(); it->src = NULL; it->hold = 0;
+    it->ticket = tk; it->fence = vka_fence_queued(); it->src = NULL; it->hold = 0; it->rep = 0;
     g_fill[tk % PRING].t = mono_now(); g_fill[tk % PRING].n = tk;   // PEANUTS(plus): (all_shown)
     uint64_t res = vka_fence_last();
     if (res > it->fence && !vka_worker_on()) { static _Atomic uint64_t n; uint64_t k = atomic_fetch_add(&n, 1) + 1;
