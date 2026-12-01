@@ -1152,14 +1152,19 @@ static int present_one(const pq_item *it) {
         // hold after the image before it, with no desired present time, as the present lock does for game frames. With desired times alone the AYN Thor's compositor showed
         // each pair back to back at the next refreshes: OoT at 15 fps with 2x on a 60 Hz panel showed the generated frame for 1 refresh and the game's for 3, every pair
         // (fg105-on: 300 / 300 frames at 1 / 3 refreshes, 29.7 shown a second): the generated frame came a refresh before the frame it leads into, a judder at 15 Hz.
-        // A hand-over that comes later than its time (the next game frame late) goes at once and starts the chain again
+        // A hand-over that comes later than its time (the next game frame late) goes at once and starts the chain again.
+        // Each image is handed over once it is drawn (its copy's fence): the present call comes while the game frame's GPU work still runs, so a pair handed over a hold
+        // apart but drawn at the same moment was still shown on two neighbouring refreshes (plus107 fg107-ab: 370 of 601 at 2 refreshes in the first window, then 1 / 3 again)
         if (g_fg_on && g_refresh_ns && VKA_ENV("DM_VK_FG_HANDOVER", 1)) {
-            static uint64_t next; uint64_t now = now_ns();
+            static uint64_t next;
+            pthread_mutex_unlock(&V.qmu);
+            vk.vkWaitForFences(V.dev, 1, &g_fr[k].fence, VK_TRUE, 250000000ull);
+            uint64_t now = now_ns();
             if (next > now && next - now <= period + g_refresh_ns) {
-                pthread_mutex_unlock(&V.qmu);
                 struct timespec ts = {(time_t)(next / 1000000000ull), (long)(next % 1000000000ull)}; while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {}
-                pthread_mutex_lock(&V.qmu); now = now_ns();
+                now = now_ns();
             }
+            pthread_mutex_lock(&V.qmu);
             next = now + period; pt.desiredPresentTime = 0; g_last_desired = 0;
         }
         // PEANUTS: trace the original target as well as the API timestamp; a midpoint request and a missed GPU deadline are different failures.
