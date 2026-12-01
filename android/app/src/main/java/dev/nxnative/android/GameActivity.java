@@ -92,10 +92,29 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private android.content.BroadcastReceiver peanutsCtl;   // PEANUTS: the adb control's live game commands (dev.peanuts.ctl.GameLink)
     private final dev.peanuts.display.RotationWatch rotationWatch = new dev.peanuts.display.RotationWatch(this, ui, Native::motionRotation);   // PEANUTS: the display rotation the host maps the phone's motion sensors with, every turn (#811)
 
+    // PEANUTS(plus): Tandem kept at the game's importance while the game runs. On the AYN Thor the vendor lmkd, after a critical memory event (Ocarina of Time's
+    // first area load), kills one process every 100 ms down to adj 50; when it reached Tandem (adj 100, the bottom screen's home), Android started Tandem again as
+    // the top activity, the game lost the top app's adj 0 for 50 and was the next kill (owner session 2026-12-01 09:24, test runs plus113-plus115). A binding
+    // with BIND_IMPORTANT to Tandem's inert GameKeepAlive service gives Tandem the game's own adj (0 while the game is the top app), so the cascade stops short of
+    // both. No Tandem, or an older one without the service: bindService returns false and nothing changes
+    private android.content.ServiceConnection tandemKeep;
+    private void tandemKeepBind() {
+        if (tandemKeep != null) return;
+        android.content.ServiceConnection c = new android.content.ServiceConnection() {
+            @Override public void onServiceConnected(android.content.ComponentName n, android.os.IBinder b) { android.util.Log.i("peanuts", "Tandem kept at the game's importance (" + n.flattenToShortString() + ")"); }
+            @Override public void onServiceDisconnected(android.content.ComponentName n) { }
+        };
+        android.content.Intent i = new android.content.Intent().setComponent(new android.content.ComponentName("io.github.zahakj.tandem", "io.github.zahakj.tandem.GameKeepAlive"));
+        boolean ok;
+        try { ok = bindService(i, c, Context.BIND_AUTO_CREATE | Context.BIND_IMPORTANT); } catch (SecurityException | IllegalArgumentException e) { ok = false; }
+        if (ok) tandemKeep = c; else { try { unbindService(c); } catch (IllegalArgumentException ignored) {} android.util.Log.i("peanuts", "no Tandem GameKeepAlive service to bind: Tandem keeps its own importance"); }
+    }
+    private void tandemKeepUnbind() { if (tandemKeep == null) return; try { unbindService(tandemKeep); } catch (IllegalArgumentException ignored) {} tandemKeep = null; }
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         dev.peanuts.ui.GameControls.host(controlsHost = peanutsControls());   // PEANUTS: the stats page's console mode and frame rate cap pop-ups
         peanutsCtl = dev.peanuts.ctl.GameLink.register(this);   // PEANUTS: the same controls for the adb control's game command, from the launcher's process
+        tandemKeepBind();   // PEANUTS(plus): Tandem at the game's importance (tandemKeepBind)
         fitOrientation();
         // PEANUTS: the game stays behind the lock screen (GitHub issue #198: after the lid closed it was drawn over the lock screen, which then had no way to the PIN
         // prompt). Only a control command asks for it (--ez show_when_locked true, as Ondevice's), for test runs on a phone that locks
@@ -1299,6 +1318,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override protected void onDestroy() {
         dev.peanuts.ui.GameControls.clear(controlsHost);   // PEANUTS: no game, no controls on the stats page (unless a newer screen of the game set its own)
         dev.peanuts.ctl.GameLink.unregister(this, peanutsCtl);   // PEANUTS
+        tandemKeepUnbind();   // PEANUTS(plus)
         peanutsCtl = null;
         runningDisplayMode.clear(this);   // PEANUTS: release this game window's display request
         rotationWatch.pause();   // PEANUTS: #811 (onPause did it already; a destroy without one keeps no listener)

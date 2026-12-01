@@ -19,6 +19,8 @@
     <!-- allowNativeHeapPointerTagging off: the host hands malloc'd blocks to guest code, which must see untagged pointers (also turned off in nxhost_main) -->
     <!-- hasFragileUserData: the app's storage holds the saves and the packs (AppStorage); uninstalling asks whether to keep it -->
     <!-- NxApp: every process opens a .nup picked in place (PickedNup) -->
+    <!-- PEANUTS(plus): Tandem's GameKeepAlive service, bound while a game runs (GameActivity.tandemKeepBind; Android 11+ hides other packages without this) -->
+    <queries><package android:name="io.github.zahakj.tandem" /></queries>
     <application
         android:name=".NxApp"
         android:label="@string/app_name"
