@@ -763,6 +763,7 @@ static void pres_note(uint64_t n, double t) { if (!n || n & 0x80000000u) return;
 // cadence at 15 fps on a 60 Hz panel is 2, 2, 2, ...), and each game frame's latency from its fill (the replay handed its last submission to the queue) to shown.
 // timing_poll (present thread) adds, vka_panel_line (the game's thread) prints and clears: a count may be off by one
 static _Atomic uint32_t g_all_h[5], g_all_chg, g_all_pairs; static _Atomic uint64_t g_all_sum_us, g_all_sq_us;
+static _Atomic uint32_t g_rep_h[4], g_rep_free;   // fg_repeat's acquires (present_one)
 static struct { uint64_t n, t; } g_fill[PRING];
 enum { NLAT = 256 }; static uint32_t g_lat_us[NLAT]; static _Atomic uint32_t g_lat_n;
 static uint64_t mono_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
@@ -969,6 +970,15 @@ static int present_one(const pq_item *it) {
     uint64_t acq_dt = now_ns() - t0;   // (with DM_VK_PRESENT_ACQ_CPU=1 the fence wait above too)
     g_drawable_ns += acq_dt;
     g_fg_acq_ns += acq_dt;   // PEANUTS(upstream-candidate): per-game-frame swapchain acquire wait
+    // PEANUTS(plus): fg_repeat's cadence. The timing records cannot follow 60 presents a second (Android's frame event history is a few frames deep), but with the FIFO
+    // queue full an acquire returns when the compositor latches the next image: the time between two acquires that waited, in refreshes, is how long an image stayed
+    // on screen (1 every time: a new image every refresh, so 2x at 15 fps on 60 Hz shows generated, generated, game, game). Printed in the shown line
+    if (g_fg_rep && g_refresh_ns) {
+        static uint64_t last; uint64_t t = now_ns();
+        if (acq_dt < 2000000ull) atomic_fetch_add_explicit(&g_rep_free, 1, memory_order_relaxed);
+        else if (last) { int k2 = (int)floor((double)(t - last) / (double)g_refresh_ns + 0.5); atomic_fetch_add_explicit(&g_rep_h[k2 < 1 ? 0 : k2 > 3 ? 3 : k2], 1, memory_order_relaxed); }
+        last = acq_dt < 2000000ull ? 0 : t;
+    }
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { g_recreate = 1; vka_tex_drop(im); return 0; }
     if (r == VK_SUBOPTIMAL_KHR) suboptimal();   // presented this once; the next present recreates when the size or the rotation changed
     if (r && r != VK_SUBOPTIMAL_KHR) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("vkAcquireNextImageKHR %d", r); vka_tex_drop(im); return 0; }
@@ -1367,6 +1377,9 @@ void vka_panel_line(unsigned long long frame, const double *iv_ms, unsigned n, u
         uint32_t h[5], m = 0; for (int i = 0; i < 5; i++) { h[i] = atomic_exchange_explicit(&g_all_h[i], 0, memory_order_relaxed); m += h[i]; }
         uint32_t chg = atomic_exchange_explicit(&g_all_chg, 0, memory_order_relaxed), pairs = atomic_exchange_explicit(&g_all_pairs, 0, memory_order_relaxed);
         uint64_t su = atomic_exchange_explicit(&g_all_sum_us, 0, memory_order_relaxed), sq = atomic_exchange_explicit(&g_all_sq_us, 0, memory_order_relaxed);
+        { uint32_t rh[4], rf = atomic_exchange_explicit(&g_rep_free, 0, memory_order_relaxed), rn = 0; for (int i = 0; i < 4; i++) { rh[i] = atomic_exchange_explicit(&g_rep_h[i], 0, memory_order_relaxed); rn += rh[i]; }
+          if (rn || rf) VLOG("frame generation repeats up to frame %llu: %u acquires waited for the compositor, each a new image after 1 / 2 / 3+ refreshes: %u / %u / %u (under half a refresh: %u); %u did not wait (the queue had room)",
+                              frame, rn, rh[1], rh[2], rh[3], rh[0], rf); }
         uint32_t ln = atomic_exchange_explicit(&g_lat_n, 0, memory_order_relaxed), l[NLAT]; if (ln > NLAT) ln = NLAT;
         memcpy(l, g_lat_us, ln * sizeof l[0]); qsort(l, ln, sizeof l[0], u32cmp);
         if (m > 1) { double mean = (double)su / m / 1e3, var = (double)sq / m / 1e6 - mean * mean;
