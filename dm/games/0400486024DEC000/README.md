@@ -38,12 +38,25 @@ Current, 2026-11-12 (on the dump and the JVM; phone check open). One player-faci
 | choice | id | window | 3D scene | palette |
 |---|---|---|---|---|
 | **Quality** | `quality` | 1920x1080 (handheld scale 0) | the game's own dynamic resolution (1440x810 at level 0 if the output is the crop; the controller now lowers it under load) | as shipped |
-| **Balanced** | `medium` | 1920x1080 | fixed 1280x720 | fixed 0.666667 |
-| **Performance** (recommended and the start for a player who chose nothing) | `performance` | 1280x720 (handheld scale 2) | fixed about 960x540 | fixed 0.75 |
+| **Balanced** (recommended from PEANUTS(plus) plus110) | `medium` | 1920x1080 | fixed 1280x720 | fixed 0.666667 |
+| **Performance** (recommended until plus110) | `performance` | 1280x720 (handheld scale 2) | fixed about 960x540 | fixed 0.75 |
 
 The window changes at once in a running game (`Native.graphicsModeSet`); the 3D scene changes at the next start (the RomFS overlay is read at boot); the setting's subtitle says so. Before 2026-11-12 there were four choices (Quality, Balanced as a floor of 720 lines, Performance, Max performance at 640x360); Max performance is gone from players, and Balanced is now a fixed scene under a new id (`medium`, so that an older pack's floor overlay named `balanced` cannot pass for it: the launcher says "needs Prepare again" until the pack has the new one). `res_preset_from` rows map a stored old id: `balanced` to `medium`, `max-performance` to `performance`; an Advanced setup keeps its values and keeps applying (the row then reads "Custom setup" until a choice is made).
 
-Default: `recommend any res_preset=performance vegetation=off`. A player who never chose a Resolution gets Performance (`Prefs.resolutionChoice` takes the recommended preset when nothing of the player's own is stored; an explicit choice, including Quality, stays), Full vegetation starts off. Fastest per default, measured 2026-11-12 (Kokiri Forest, system driver): Resolution Max performance 37.2 ms < Performance 39.0 < Quality 42.7 (Max performance is no choice for players; Balanced changed nothing at its level); Full vegetation off 41.0 ms vs 42.7; Upscaler: Native 48.7 ms, Bilinear no change, so SGSR 1 stays; Max resolution and Texture pool x2 (the latter only for Max resolution) are more work and memory, off; Unlocked frame rate does not raise fps, off; Hold 60 fps is not offered (no `fps_steps` rows).
+Default (PEANUTS(plus) plus110): `recommend any res_preset=medium vegetation=on framegen=2x`, the console's handheld picture with frame generation for the motion: see [Native look with frame generation](#native-look-with-frame-generation). Before plus110: `recommend any res_preset=performance vegetation=off`. A player who never chose a Resolution gets Performance (`Prefs.resolutionChoice` takes the recommended preset when nothing of the player's own is stored; an explicit choice, including Quality, stays), Full vegetation starts off. Fastest per default, measured 2026-11-12 (Kokiri Forest, system driver): Resolution Max performance 37.2 ms < Performance 39.0 < Quality 42.7 (Max performance is no choice for players; Balanced changed nothing at its level); Full vegetation off 41.0 ms vs 42.7; Upscaler: Native 48.7 ms, Bilinear no change, so SGSR 1 stays; Max resolution and Texture pool x2 (the latter only for Max resolution) are more work and memory, off; Unlocked frame rate does not raise fps, off; Hold 60 fps is not offered (no `fps_steps` rows).
+
+### Native look with frame generation
+
+PEANUTS(plus), 2026-12-01, AYN Thor (Adreno 740, Turnip main 01638af585), standing at the save in Kokiri Forest (about 2,450 draws), every figure a same-run A/B or equal draws:
+
+| setting | window / 3D scene | GPU a frame | fps | picture |
+|---|---|---|---|---|
+| Performance, Full vegetation off (the earlier default) | 1280x720 / 960x540, upscaled twice (SGSR 1 to 720p, the present to the 1080p panel) | 47.9 ms | 14.9 (4 vsyncs) | soft, bare branches where the console has leaves |
+| Quality (the game's own dynamic resolution) | 1920x1080 / 854x480 under load | | | its controller reads our GPU time as overloaded and sits low: softer than Performance |
+| **Balanced, Full vegetation on** (the default from plus110) | 1920x1080 / fixed 1280x720, one upscale | 53.0 ms | 14.9 (4 vsyncs) | the console's leaves and bushes, sharper faces |
+| Max resolution | 1920x1080 / 1920x1080 | 64.0 ms | 14.5-14.6 | full size, no room left |
+
+Full vegetation costs nothing measurable here (-0.2 % Balanced, -0.5 % Max resolution). The game's own NDSR network instead of SGSR 1 costs +36 % (72.4 ms, 12.9 fps) at Balanced, so the Upscaler stays SGSR 1. Frame generation 2x (`recommend framegen=2x`, the player's own Lossless.dll) costs 1.1 ms of GPU a game frame at 1280x720 and shows 29.7 frames a second over the game's 14.9; its pacing on the Thor's panel is in [docs/reference/rendering.md](../../../docs/reference/rendering.md) via `DM_VK_FG_LEAD` (vka_present.c). Without a Lossless.dll the recommendation leaves frame generation off.
 
 Tester rows: Settings › Help › **Tester settings** (`Prefs.testerRows`, off by default) shows, for a game with `res_preset` rows, the Advanced choice with Window and 3D scene, the Upscaler, and the Dynamic resolution slider in Game settings and the in-game panel; what is stored keeps applying while they are hidden. A player with an older choice gets the preset it matches (`ResPresets.current`), else Advanced with that choice as it was. **Max resolution** (`DM_OOT_MAX_RESOLUTION`) selects the controller's full-scale path, so it is meant for Quality; its option text says the other presets' 3D scene may not apply with it (open: whether that path reads the palette at all).
 

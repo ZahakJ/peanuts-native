@@ -149,10 +149,13 @@ res_preset_from	max-performance	performance
 # Gate (STOPGAP, cause inside the driver open; README.md "Recommended settings on Qualcomm phones", Forgejo #182): Qualcomm's 2023 driver 0x802a4035 (Adreno 740, AYN Thor)
 # crashed in a burst of pipeline compiles, so the system driver is recommended only from driver.version 0x80320000 (0x80320040 and 0x8034a02c ran well), keyed on the reported version
 recommend	driver.id=8,driver.version>=0x80320000	driver=system
-# The game starts in its fastest picture on every phone (2026-11-12): Performance and Full vegetation off are the settings that change its frame time (README.md "Recommended settings on
-# Qualcomm phones"); a player who never chose Resolution gets Performance (Prefs.resolutionChoice takes the recommended preset), an explicit choice stays. Not changed: the Upscaler
-# (Native 48.7 ms, Bilinear no change, so SGSR stays), Max resolution and Texture pool x2 (more work and memory, off), Unlocked frame rate (no fps gain). No Hold 60 fps: fps_steps is not set
-recommend	any	res_preset=performance	vegetation=off
+# PEANUTS(plus) plus110: the console's handheld picture, with frame generation 2x for the motion (README.md "Native look with frame generation"). Balanced is the 1920x1080 window
+# with the scene fixed at the game's own 0.6667 level (1280x720), one upscale to the panel; Performance was 960x540 into a 1280x720 window that the present scaled again to 1080p.
+# Full vegetation on: the trees in Kokiri Forest had bare branches without it. On the AYN Thor (Turnip main, standing at the save, 2,450 draws) Balanced costs 53.0 ms of GPU a
+# frame against Performance's 47.9, still 4 vsyncs (14.9 fps); Full vegetation -0.2 % (no cost there); frame generation 2x 1.1 ms (720p). Not changed: the Upscaler (the game's own
+# network +36 %, 12.9 fps, so SGSR stays), Max resolution and Texture pool x2, Unlocked frame rate. framegen=2x turns frame generation on only with the player's own Lossless.dll
+# found (Lsfg.env); Game settings › Frame generation changes it. Before plus110: res_preset=performance vegetation=off (the fastest picture, 2026-11-12)
+recommend	any	res_preset=medium	vegetation=on	framegen=2x
 # Advanced › 3D scene (testers): fixed scales, labelled by scale (the launcher adds the size at the Advanced window where it has an output row). Names kept from before the
 # presets: a stored choice keeps working (ResPresets.current maps it to a preset where one matches)
 scene_scale	720p	0.6133	fixed	Fixed 0.6133
