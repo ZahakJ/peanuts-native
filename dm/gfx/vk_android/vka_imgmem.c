@@ -37,6 +37,7 @@ static int sharable(VkImage img, uint32_t type, const VkMemoryRequirements *mr) 
 }
 static VkResult dedicated(VkImage img, uint32_t type, const VkMemoryRequirements *mr, vka_imem *m) {   // as before: one allocation for the image
     vka_memtrim_room(mr->size, "an image");   // PEANUTS(plus): room before a large allocation (vka_memtrim.c; 128 MiB or more)
+    vka_memtrim_commit(mr->size);             // PEANUTS(plus) plus113: the reserve first (vka_memtrim.c)
     VkMemoryDedicatedAllocateInfo dai = {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .image = img};
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &dai, .allocationSize = mr->size, .memoryTypeIndex = type};
     VkResult r;
@@ -66,6 +67,7 @@ VkResult vka_imem_bind(VkImage img, uint32_t type, const VkMemoryRequirements *m
     for (iblock *b = g_blocks[type]; b && !got; b = b->next) got = take(b, n, al, mr, m);
     pthread_mutex_unlock(&g_imu);
     if (!got) {   // a new block, allocated without the lock; another thread may have added one meanwhile, which is tried first
+        vka_memtrim_commit(BLOCK);   // PEANUTS(plus) plus113: the reserve before the block commits its pages (vka_memtrim.c)
         iblock *nb = calloc(1, sizeof *nb);
         VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = BLOCK, .memoryTypeIndex = type};
         int ok = nb && vke_init(&nb->free, (uint32_t)(BLOCK / UNIT)) && !vk.vkAllocateMemory(V.dev, &ai, NULL, &nb->dm);

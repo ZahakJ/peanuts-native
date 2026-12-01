@@ -241,8 +241,62 @@ static void mt_cold_line(void *c, const char *s, const char *e) {
 // and the caller waits for it, at most DM_MEM_ROOM_MS (800) ms; one line each time (MemFree before and after)
 static pthread_mutex_t g_rmu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_rcv = PTHREAD_COND_INITIALIZER, g_rdone = PTHREAD_COND_INITIALIZER;
 static uint64_t g_room_need, g_room_seq, g_room_done_seq, g_room_moved, g_room_file;
+
+// PEANUTS(plus) plus113: a reserve of GPU memory for the area load (DM_VK_MEM_RESERVE_MB, 0 = none; Ocarina of Time's profile sets it). The owner's 09:19 session died
+// 2 s after the first area load: the load ends with ~1.8 GB of new images (KGSL commits and clears the pages at the allocation) on top of the guest's growth, MemFree
+// (400-700 MiB, the kernel's normal slack) was gone at once, the kernel reclaimed inside the allocations and our room passes paged 0.7-0.9 GB of guest memory in 2 s
+// (dm-memtrim the busiest thread, frames of 1-2 s), and lmkd's critical-pressure rule killed 25 processes in 2 s and then the game (adj 50). The reserve moves that
+// reclaim to the title screen: 64 MiB VkDeviceMemory blocks taken while the process is calm and MemAvailable is ample (the kernel reclaims cold page cache for them
+// at its own pace), never used, and given back at once when a large image asks for room, when MemFree falls under DM_VK_MEM_RESERVE_LOW_MB (400) while the process
+// grows, or when the system stalls; the image burst then finds free pages. Taken again (DM_VK_MEM_RESERVE_REARM, 1) after 60 s without growth, a block every 2 s
+#define RES_CHUNK (64ull << 20)
+#define RES_MAX 64
+static pthread_mutex_t g_resmu = PTHREAD_MUTEX_INITIALIZER;
+static VkDeviceMemory g_res[RES_MAX]; static int g_nres, g_res_given, g_res_full_logged;
+static uint64_t g_res_t_given;
+static _Atomic int g_res_n_pub;   // blocks held (the watch line)
+static int res_want(void) { int mb = VKA_ENV("DM_VK_MEM_RESERVE_MB", 0); if (mb <= 0) return 0; int n = (int)(((uint64_t)mb << 20) / RES_CHUNK); return n > RES_MAX ? RES_MAX : n; }
+static void res_give_n(int want_n, const char *why) {   // want_n blocks back (<= 0: all)
+    VkDeviceMemory d[RES_MAX]; int n, left;
+    pthread_mutex_lock(&g_resmu); n = want_n <= 0 || want_n > g_nres ? g_nres : want_n; g_nres -= n; memcpy(d, g_res + g_nres, (size_t)n * sizeof *d);
+    if (n) { g_res_given++; g_res_t_given = mt_now(); g_res_full_logged = 0; } left = g_nres; pthread_mutex_unlock(&g_resmu);
+    if (!n) return;
+    vkmt_sys a; mt_sys(&a);
+    for (int i = 0; i < n; i++) vk.vkFreeMemory(V.dev, d[i], NULL);
+    atomic_store(&g_res_n_pub, left);
+    vkmt_sys b; mt_sys(&b); static int nl;
+    if (nl++ < 40) LOG("[mem] reserve: %d MiB of GPU memory given back (%s), %d MiB still held: MemFree %.0f -> %.0f MiB, MemAvailable %.0f", (int)(n * (RES_CHUNK >> 20)), why,
+                       (int)(left * (RES_CHUNK >> 20)), a.mem_free / (double)VKMT_MIB, b.mem_free / (double)VKMT_MIB, b.mem_avail / (double)VKMT_MIB);
+}
+static void res_give(const char *why) { res_give_n(0, why); }
+static void res_take(const vkmt_sys *s, int calm, uint64_t now) {   // one block a call when the process is calm and memory ample (the pager thread)
+    int want = res_want(); if (!want || !V.dev || V.local_type >= V.memp.memoryTypeCount) return;
+    static uint64_t last; uint64_t gap = g_res_given ? 2000000000ull : 250000000ull;
+    if (g_res_given && (!VKA_ENV("DM_VK_MEM_RESERVE_REARM", 1) || now - g_res_t_given < 60000000000ull)) return;
+    if (!calm || now - last < gap || g_nres >= want) return;
+    uint64_t keep = (uint64_t)VKA_ENV("DM_VK_MEM_RESERVE_AVAIL_MB", 3072) << 20;   // MemAvailable that stays beside it
+    if (s->mem_avail < keep + RES_CHUNK || s->mem_free < ((uint64_t)VKA_ENV("DM_VK_MEM_RESERVE_FREE_MB", 128) << 20)) return;   // (the kernel's reclaim keeps MemFree over its watermarks: the reserve stops where that stops)
+    last = now;
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = RES_CHUNK, .memoryTypeIndex = V.local_type};
+    VkDeviceMemory dm = VK_NULL_HANDLE; uint64_t t0 = mt_now();
+    if (vk.vkAllocateMemory(V.dev, &ai, NULL, &dm) || !dm) { static int nf; if (nf++ < 4) LOG("[mem] reserve: a 64 MiB block was refused by the driver"); return; }
+    pthread_mutex_lock(&g_resmu); g_res[g_nres++] = dm; int n = g_nres; pthread_mutex_unlock(&g_resmu);
+    atomic_store(&g_res_n_pub, n);
+    if (n == want && !g_res_full_logged) { g_res_full_logged = 1; vkmt_sys a; mt_sys(&a);
+        LOG("[mem] reserve: %d MiB of GPU memory held for the next load (%s; last block %.0f ms): MemFree %.0f MiB, MemAvailable %.0f", (int)(n * (RES_CHUNK >> 20)), g_res_given ? "taken again" : "first", (mt_now() - t0) / 1e6, a.mem_free / (double)VKMT_MIB, a.mem_avail / (double)VKMT_MIB); }
+}
+
+// plus113: before every allocation that commits pages (an image block of 64 MiB, a dedicated image): while the reserve is held and MemFree is under the allocation and the
+// floor (DM_MEM_ROOM_FLOOR_MB, 768), the blocks that cover it go back first, in the allocating thread (the pager thread looks only every 250-500 ms, and the load's
+// images come faster: in the owner's death MemFree stayed under the kernel's watermarks for 2 s while lmkd killed 25 processes, the images taking what each kill freed)
+void vka_memtrim_commit(uint64_t bytes) {
+    if (!g_nres) return;
+    vkmt_sys s; mt_sys(&s); uint64_t need = bytes + ((uint64_t)VKA_ENV("DM_MEM_ROOM_FLOOR_MB", 768) << 20);
+    if (s.mem_free && s.mem_free < need) res_give_n((int)((need - s.mem_free + RES_CHUNK - 1) / RES_CHUNK), "an image allocation with MemFree under the floor");
+}
 void vka_memtrim_room(uint64_t bytes, const char *what) {
     if (!atomic_load(&g_on) || bytes < ((uint64_t)VKA_ENV("DM_MEM_ROOM_MB", 128) << 20)) return;
+    if (g_nres) { char w[96]; snprintf(w, sizeof w, "room for %s of %.0f MiB", what, bytes / (double)VKMT_MIB); res_give(w); }   // PEANUTS(plus) plus113: the reserve first
     vkmt_sys s; mt_sys(&s); uint64_t t0 = mt_now();
     static _Atomic int nl;
     // plus68: the image and the floor (DM_MEM_ROOM_FLOOR_MB, 768) beside it: plus66's "size + 256 MiB" found 650 MiB enough for the 299 MiB shadow target, the load went on
@@ -325,12 +379,20 @@ static void *mt_main(void *arg) {
         // plus60: the chunks are looked at every 2 s while the pager is idle too (DM_MEM_TRIM_OBSERVE), so each one's calm time is known when it is needed
         uint32_t now_ds = (uint32_t)((now - t_start) / 100000000ull), quiet = (uint32_t)VKA_ENV("DM_MEM_TRIM_QUIET_S", 8) * 10;
         if (pager && gb && !g_ch) { g_nch = (size_t)(gs / VKMT_CHUNK) + 1; g_ch = calloc(g_nch, sizeof *g_ch); g_cur = (uint64_t)(uintptr_t)gb; g_hint_lo = g_cur; g_hint_hi = g_cur + gs; if (!g_ch) { VRED("[mem] pager: no memory for its table: off"); atomic_store(&g_on, 0); pager = 0; continue; } }
+        // plus113: the reserve: given back when MemFree runs low while the process grows or the pager works, or when the system stalls; taken while calm
+        { static uint64_t pf; uint64_t full_d = s.psi_full_us && pf ? s.psi_full_us - pf : 0; pf = s.psi_full_us;
+          if (g_nres && full_d >= 100000) res_give("the system stalled"); }
+        { int pend; pthread_mutex_lock(&g_rmu); pend = g_room_need && g_room_done_seq < g_room_seq; pthread_mutex_unlock(&g_rmu);
+          if (pager && gb) res_take(&s, !burst && level == VKMT_NONE && !pend, now); }
         // plus68: a MemFree floor while the process grows (a burst) or the pager works: under DM_MEM_ROOM_FLOOR_MB (768) the same room pass runs for what is missing and
         // 256 MiB, at most every 2 s, with no waiter. The kills came with MemFree at 226-577 MiB in the frames after the large allocations, while the load went on
         { static uint64_t last_floor; uint64_t fl = (uint64_t)VKA_ENV("DM_MEM_ROOM_FLOOR_MB", 768) << 20;
           if (pager && gb && g_ch && s.mem_free && s.mem_free < fl && (burst || level != VKMT_NONE) && now - last_floor >= 2000000000ull && vkmt_swap_ok(&s, &c)) {
-              pthread_mutex_lock(&g_rmu); if (!(g_room_need && g_room_done_seq < g_room_seq)) { uint64_t w = fl + (256ull << 20) - s.mem_free; g_room_seq++; g_room_need = w + w / 2; } pthread_mutex_unlock(&g_rmu);
-              last_floor = now; static int nfl; if (nfl++ < 24) LOG("[mem] floor: MemFree %.0f MiB under %.0f while %s: a room pass", s.mem_free / (double)VKMT_MIB, fl / (double)VKMT_MIB, burst ? "the process grows" : "the pager works"); } }
+              uint64_t w = fl + (256ull << 20) - s.mem_free;
+              if (g_nres) { res_give_n((int)((w + RES_CHUNK - 1) / RES_CHUNK), "MemFree under the floor"); last_floor = now - 1500000000ull; }   // plus113: the reserve before any paging (looked at again in 0.5 s)
+              else {
+              pthread_mutex_lock(&g_rmu); if (!(g_room_need && g_room_done_seq < g_room_seq)) { g_room_seq++; g_room_need = w + w / 2; } pthread_mutex_unlock(&g_rmu);
+              last_floor = now; static int nfl; if (nfl++ < 24) LOG("[mem] floor: MemFree %.0f MiB under %.0f while %s: a room pass", s.mem_free / (double)VKMT_MIB, fl / (double)VKMT_MIB, burst ? "the process grows" : "the pager works"); } } }
         // plus65: a request for room (vka_memtrim_room): an urgent pass of its size now, whatever the level (the quiet rule holds), then the waiter is told
         { uint64_t need = 0, seq = 0; pthread_mutex_lock(&g_rmu); if (g_room_need && g_room_done_seq < g_room_seq) { need = g_room_need; seq = g_room_seq; } pthread_mutex_unlock(&g_rmu);
           if (need && pager && gb && g_ch) {
@@ -400,6 +462,44 @@ static void *mt_main(void *arg) {
     }
     return NULL;
 }
+// PEANUTS(plus) plus113: the watch (DM_VK_MEM_WATCH=1; Ocarina of Time's profile): its own thread, so it writes while the pager thread is busy in a room pass. Every
+// 250 ms; a "[mem] watch" line every 500 ms while MemFree is under 1 GiB or the system stalled, at most DM_VK_MEM_WATCH_MAX (400) lines: what the kernel did since the
+// last line (PSI some/full ms, direct-reclaim stalls, compaction stalls, pages scanned and taken by kswapd / direct reclaim, swapped in/out, refaults), the file cache,
+// dirty pages, anonymous pages, the process's GPU memory and the reserve. It tells which pressure lmkd saw
+typedef struct { uint64_t v[12]; } mt_vm;
+static const char *const mt_vm_keys[12] = {"allocstall_normal ", "allocstall_movable ", "compact_stall ", "pgscan_kswapd ", "pgscan_direct ", "pgsteal_kswapd ", "pgsteal_direct ",
+                                          "pswpin ", "pswpout ", "workingset_refault_anon ", "workingset_refault_file ", "pgmajfault "};
+static void mt_vmstat(mt_vm *m) {
+    static char b[16384]; size_t n = mt_slurp("/proc/vmstat", b, sizeof b); memset(m, 0, sizeof *m); if (!n) return;
+    for (int k = 0; k < 12; k++) { size_t kl = strlen(mt_vm_keys[k]); for (const char *p = b; p && *p; p = strchr(p, '\n'), p = p ? p + 1 : NULL)
+        if (!strncmp(p, mt_vm_keys[k], kl)) { m->v[k] = strtoull(p + kl, NULL, 10); break; } }
+}
+static void *mt_watch(void *arg) {
+    (void)arg; pthread_setname_np(pthread_self(), "dm-memwatch");
+    int maxl = VKA_ENV("DM_VK_MEM_WATCH_MAX", 400), lines = 0; double pgm = getpagesize() / (double)VKMT_MIB;
+    char b[4096]; mt_vm v0; mt_vmstat(&v0); uint64_t some0 = 0, full0 = 0, t0 = mt_now(), tick = 0;
+    { size_t n = mt_slurp("/proc/pressure/memory", b, sizeof b); if (n) { some0 = vkmt_psi_total(b, n, "some"); full0 = vkmt_psi_total(b, n, "full"); } }
+    while (lines < maxl) {
+        usleep(250000); tick++;
+        size_t n = mt_slurp("/proc/meminfo", b, sizeof b); if (!n) continue;
+        uint64_t fr = vkmt_field(b, n, "MemFree:"), av = vkmt_field(b, n, "MemAvailable:"), af = vkmt_field(b, n, "Active(file):"), inf = vkmt_field(b, n, "Inactive(file):"),
+                 dirty = vkmt_field(b, n, "Dirty:") + vkmt_field(b, n, "Writeback:"), anon = vkmt_field(b, n, "AnonPages:"), swt = vkmt_field(b, n, "SwapTotal:"), swf = vkmt_field(b, n, "SwapFree:");
+        uint64_t some = 0, full = 0; { size_t m2 = mt_slurp("/proc/pressure/memory", b, sizeof b); if (m2) { some = vkmt_psi_total(b, m2, "some"); full = vkmt_psi_total(b, m2, "full"); } }
+        uint64_t fd = full > full0 ? full - full0 : 0;
+        int hot = (fr && fr < (1ull << 30)) || fd >= 50000;
+        if (!hot) { some0 = some; full0 = full; mt_vmstat(&v0); t0 = mt_now(); continue; }   // (calm: the next line counts from here)
+        if (tick % 2 && fd < 50000) continue;                                               // (a line every 500 ms, at once on a stall)
+        mt_vm v1; mt_vmstat(&v1); uint64_t d[12]; for (int k = 0; k < 12; k++) d[k] = v1.v[k] > v0.v[k] ? v1.v[k] - v0.v[k] : 0;
+        uint64_t ku = mt_kgsl_file("gpumem_unmapped"), km = mt_kgsl_file("gpumem_mapped"); uint64_t kg = (ku == UINT64_MAX ? 0 : ku) + (km == UINT64_MAX ? 0 : km);
+        LOG("[mem] watch (%.0f ms): MemFree %.0f MiB, MemAvailable %.0f, file cache %.0f (inactive %.0f), dirty %.0f, anon %.0f, swap used %.0f; GPU %.0f, reserve %d MiB; "
+            "PSI some %.0f full %.0f ms; stalls: reclaim %llu, compaction %llu; scanned/taken MiB kswapd %.0f/%.0f, direct %.0f/%.0f; swap in/out %.0f/%.0f MiB; refaults anon %.0f file %.0f MiB; major faults %llu",
+            (mt_now() - t0) / 1e6, fr / (double)VKMT_MIB, av / (double)VKMT_MIB, (af + inf) / (double)VKMT_MIB, inf / (double)VKMT_MIB, dirty / (double)VKMT_MIB, anon / (double)VKMT_MIB,
+            (swt - swf) / (double)VKMT_MIB, kg / (double)VKMT_MIB, (int)(atomic_load(&g_res_n_pub) * (RES_CHUNK >> 20)), (some - some0) / 1e3, fd / 1e3,
+            (unsigned long long)(d[0] + d[1]), (unsigned long long)d[2], d[3] * pgm, d[5] * pgm, d[4] * pgm, d[6] * pgm, d[7] * pgm, d[8] * pgm, d[9] * pgm, d[10] * pgm, (unsigned long long)d[11]);
+        lines++; some0 = some; full0 = full; v0 = v1; t0 = mt_now();
+    }
+    return NULL;
+}
 static void mt_start_once(void) {
     int on = mt_default_on();
     atomic_store(&g_on, on);
@@ -407,6 +507,7 @@ static void mt_start_once(void) {
     if (!on && !VKA_ENV("DM_MEM_STAT", 1)) return;
     pthread_t th; if (pthread_create(&th, NULL, mt_main, NULL)) { VRED("[mem] the memory thread did not start"); atomic_store(&g_on, 0); return; }
     pthread_detach(th);
+    if (VKA_ENV("DM_VK_MEM_WATCH", 0)) { pthread_t tw; if (!pthread_create(&tw, NULL, mt_watch, NULL)) pthread_detach(tw); }   // PEANUTS(plus) plus113
     VLOG("memory: the cold-page pager is %s (DM_MEM_TRIM%s); a [mem] process line every minute and at a change of %d MiB (DM_MEM_STAT, DM_MEM_STAT_STEP_MB)",
          on ? "on: guest pages not touched lately go to swap while MemAvailable is low or the process is large" : "off", getenv("DM_MEM_TRIM") ? "" : ", the default for this title", VKA_ENV("DM_MEM_STAT_STEP_MB", 384));
 }
