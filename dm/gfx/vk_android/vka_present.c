@@ -784,6 +784,16 @@ static void all_shown(const VkPastPresentationTimingGOOGLE *pt, uint32_t n, uint
     }
 }
 static int u32cmp(const void *a, const void *b) { uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
+// PEANUTS(plus): frame generation's lead (DM_VK_FG_LEAD, live: 1 learned, the default; 0 none; above 1 fixed, in ms): each game frame and its generated frames are
+// handed over at the present call, while the game frame's GPU work still runs, so their desired times (one hold apart) are anchored that much later than the call. Learned from
+// the frames shown a refresh or more after their desired time (timing_poll): half the lateness is added, and after 240 frames on time a quarter refresh is taken back
+static uint64_t g_fg_lead; static int g_fg_timed; static uint32_t g_fg_ontime;
+static void fg_lead_note(int64_t late, int64_t r) {
+    if (!g_fg_timed || VKA_ENV("DM_VK_FG_LEAD", 1) != 1) return;
+    if (late > r / 2) { g_fg_lead += (uint64_t)late / 2; if (g_fg_lead > 150000000ull) g_fg_lead = 150000000ull; g_fg_ontime = 0; }
+    else if (++g_fg_ontime >= 240) { g_fg_ontime = 0; g_fg_lead = g_fg_lead > (uint64_t)r / 4 ? g_fg_lead - (uint64_t)r / 4 : 0; }
+}
+static uint64_t fg_lead(void) { int m = VKA_ENV("DM_VK_FG_LEAD", 1); return m == 1 ? g_fg_lead : m > 1 ? (uint64_t)m * 1000000ull : 0; }
 static void timing_poll(void) {
     if (!V.display_timing || !g_swap || !vk.vkGetPastPresentationTimingGOOGLE) return;
     VkPastPresentationTimingGOOGLE pt[16]; uint32_t n = 16;
@@ -797,6 +807,7 @@ static void timing_poll(void) {
         int b = d < -r / 2 ? 0 : d < r / 2 ? 1 : d < 3 * r / 2 ? 2 : 3;
         atomic_fetch_add_explicit(&g_vs_t[b], 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_vs_n, 1, memory_order_relaxed);
         atomic_fetch_add_explicit(&g_vs_margin, (int64_t)pt[i].presentMargin, memory_order_relaxed);
+        fg_lead_note(d, r);   // PEANUTS(plus)
     }
     // PEANUTS: raw driver feedback, correlated by present ID with the request below and SurfaceFlinger frame history. Disabled outside diagnosis.
     if (VKA_ENV("DM_VK_PRESENT_TRACE", 0)) for (uint32_t i = 0; i < n; i++)
@@ -1128,8 +1139,9 @@ static int present_one(const pq_item *it) {
         if (grid) { }   // PEANUTS: timed above
         else
         if (g_refresh_ns && (period > g_refresh_ns * 3 / 2 || g_fg_on)) {   // hold each image for its present period: the panel refreshes faster than the game presents
-            uint64_t now = now_ns(); want = g_last_desired ? g_last_desired + period : now;
-            if (want < now) want = now;
+            uint64_t now = now_ns(), lead = g_fg_on ? fg_lead() : 0; want = g_last_desired ? g_last_desired + period : now + lead;   // PEANUTS(plus): lead (fg_lead)
+            if (want < now + lead) want = now + lead;
+            g_fg_timed = g_fg_on;
             g_last_desired = want; want -= g_refresh_ns / 2;
         } else g_last_desired = 0;
         VkPresentTimeGOOGLE pt = {(uint32_t)it->ticket, want};
@@ -1148,17 +1160,14 @@ static int present_one(const pq_item *it) {
                 pt.desiredPresentTime = 0; g_qrel[it->ticket % PRING].n = it->ticket; g_qrel[it->ticket % PRING].t = now_ns(); atomic_store_explicit(&g_ql_on, 1, memory_order_relaxed);
             } else { g_ql.due = 0; atomic_store_explicit(&g_ql_on, 0, memory_order_relaxed); }
         } else if (it->ticket) atomic_store_explicit(&g_ql_on, 0, memory_order_relaxed);
-        // PEANUTS(plus): DM_VK_FG_HANDOVER (live, default 1): with frame generation each image (the generated ones, then the game's own) is handed to vkQueuePresentKHR one
-        // hold after the image before it, with no desired present time, as the present lock does for game frames. With desired times alone the AYN Thor's compositor showed
-        // each pair back to back at the next refreshes: OoT at 15 fps with 2x on a 60 Hz panel showed the generated frame for 1 refresh and the game's for 3, every pair
-        // (fg105-on: 300 / 300 frames at 1 / 3 refreshes, 29.7 shown a second): the generated frame came a refresh before the frame it leads into, a judder at 15 Hz.
-        // A hand-over that comes later than its time (the next game frame late) goes at once and starts the chain again.
-        // Each image is handed over once it is drawn (its copy's fence): the present call comes while the game frame's GPU work still runs, so a pair handed over a hold
-        // apart but drawn at the same moment was still shown on two neighbouring refreshes (plus107 fg107-ab: 370 of 601 at 2 refreshes in the first window, then 1 / 3 again)
-        if (g_fg_on && g_refresh_ns && VKA_ENV("DM_VK_FG_HANDOVER", 1)) {
+        // PEANUTS(plus): DM_VK_FG_HANDOVER (live, default 0, a diagnostic): with frame generation each image is handed to vkQueuePresentKHR one hold after the one before,
+        // with no desired present time (as the present lock does for game frames), =2 once its copy is drawn. Neither evens the cadence on the AYN Thor: OoT at 15 fps with 2x
+        // on its 60 Hz panel, plus107 fg107-ab 370 of 601 frames at 2 refreshes in the first window, then the generated frame for 1 and the game's for 3 again; =2 blocked
+        // the present thread and the game fell to 13.2 fps (plus108 fg108-ab). The cause was the desired times' anchor: see fg_lead
+        if (g_fg_on && g_refresh_ns && VKA_ENV("DM_VK_FG_HANDOVER", 0)) {
             static uint64_t next;
             pthread_mutex_unlock(&V.qmu);
-            vk.vkWaitForFences(V.dev, 1, &g_fr[k].fence, VK_TRUE, 250000000ull);
+            if (VKA_ENV("DM_VK_FG_HANDOVER", 0) == 2) vk.vkWaitForFences(V.dev, 1, &g_fr[k].fence, VK_TRUE, 250000000ull);
             uint64_t now = now_ns();
             if (next > now && next - now <= period + g_refresh_ns) {
                 struct timespec ts = {(time_t)(next / 1000000000ull), (long)(next % 1000000000ull)}; while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {}
@@ -1345,9 +1354,9 @@ void vka_panel_line(unsigned long long frame, const double *iv_ms, unsigned n, u
         memcpy(l, g_lat_us, ln * sizeof l[0]); qsort(l, ln, sizeof l[0], u32cmp);
         if (m > 1) { double mean = (double)su / m / 1e3, var = (double)sq / m / 1e6 - mean * mean;
             VLOG("shown up to frame %llu (every frame, generated ones too): %u frames, %.1f a second; on-screen for 1 / 2 / 3 / 4+ refreshes: %u / %u / %u / %u (under one: %u); "
-                 "interval mean %.1f ms, stdev %.1f ms; the refresh count changed between %u of %u pairs (%.0f %%); game frame fill to shown p50/p90 %.1f/%.1f ms (%u)",
+                 "interval mean %.1f ms, stdev %.1f ms; the refresh count changed between %u of %u pairs (%.0f %%); game frame fill to shown p50/p90 %.1f/%.1f ms (%u); frame generation lead %.1f ms",
                  frame, m, mean > 0 ? 1000.0 / mean : 0, h[1], h[2], h[3], h[4], h[0], mean, var > 0 ? sqrt(var) : 0, chg, pairs, pairs ? 100.0 * chg / pairs : 0,
-                 ln ? l[ln / 2] / 1e3 : 0.0, ln ? l[ln * 9 / 10] / 1e3 : 0.0, ln); }
+                 ln ? l[ln / 2] / 1e3 : 0.0, ln ? l[ln * 9 / 10] / 1e3 : 0.0, ln, fg_lead() / 1e6); }
     }
 }
 // PEANUTS end
