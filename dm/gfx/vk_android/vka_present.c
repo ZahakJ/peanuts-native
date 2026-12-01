@@ -1148,6 +1148,20 @@ static int present_one(const pq_item *it) {
                 pt.desiredPresentTime = 0; g_qrel[it->ticket % PRING].n = it->ticket; g_qrel[it->ticket % PRING].t = now_ns(); atomic_store_explicit(&g_ql_on, 1, memory_order_relaxed);
             } else { g_ql.due = 0; atomic_store_explicit(&g_ql_on, 0, memory_order_relaxed); }
         } else if (it->ticket) atomic_store_explicit(&g_ql_on, 0, memory_order_relaxed);
+        // PEANUTS(plus): DM_VK_FG_HANDOVER (live, default 1): with frame generation each image (the generated ones, then the game's own) is handed to vkQueuePresentKHR one
+        // hold after the image before it, with no desired present time, as the present lock does for game frames. With desired times alone the AYN Thor's compositor showed
+        // each pair back to back at the next refreshes: OoT at 15 fps with 2x on a 60 Hz panel showed the generated frame for 1 refresh and the game's for 3, every pair
+        // (fg105-on: 300 / 300 frames at 1 / 3 refreshes, 29.7 shown a second): the generated frame came a refresh before the frame it leads into, a judder at 15 Hz.
+        // A hand-over that comes later than its time (the next game frame late) goes at once and starts the chain again
+        if (g_fg_on && g_refresh_ns && VKA_ENV("DM_VK_FG_HANDOVER", 1)) {
+            static uint64_t next; uint64_t now = now_ns();
+            if (next > now && next - now <= period + g_refresh_ns) {
+                pthread_mutex_unlock(&V.qmu);
+                struct timespec ts = {(time_t)(next / 1000000000ull), (long)(next % 1000000000ull)}; while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {}
+                pthread_mutex_lock(&V.qmu); now = now_ns();
+            }
+            next = now + period; pt.desiredPresentTime = 0; g_last_desired = 0;
+        }
         // PEANUTS: trace the original target as well as the API timestamp; a midpoint request and a missed GPU deadline are different failures.
         int trace = VKA_ENV("DM_VK_PRESENT_TRACE", 0);
         if (trace) VLOG("present trace queue id=%u at=%llu want=%llu grid=%llu panel=%llu period=%llu submit=%llu lead=%llu",
