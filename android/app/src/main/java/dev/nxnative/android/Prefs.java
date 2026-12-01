@@ -322,6 +322,7 @@ final class Prefs {
         if (p.vegetationDetail) out.add(state(Recommend.VEGETATION, Recommend.onOff(fullVegetation(c, titleId)), own(c, "full_vegetation", titleId), r));
         if (skipLayersGame(titleId)) out.add(state(Recommend.SKIP_LAYERS, Recommend.onOff(skipLayers(c, titleId)), own(c, "vk_skip_layers", titleId), r));
         if (!SceneRes.presets(p).isEmpty() && r.containsKey(Recommend.SCENE)) out.add(state(Recommend.SCENE, sceneRes(c, titleId), own(c, "scene_res", titleId), r));   // PEANUTS(plus)
+        if (BuildConfig.NX_LSFG && r.containsKey(Recommend.FRAMEGEN)) out.add(state(Recommend.FRAMEGEN, Lsfg.modeWord(c, titleId), Lsfg.ownMode(c, titleId), r));   // PEANUTS(plus)
         for (Profile.Option o : p.options) {
             String k = Recommend.OPTION + o.env;
             out.add(new Recommend.State(k, o.label, Recommend.onOff(gameOption(c, titleId, o.env)), own(c, "opt_" + o.env, titleId), r.get(k)));

@@ -218,9 +218,9 @@ final class GameSettings {
         }
         if (Prefs.drsGame(id) && !simple)   // the host's dynamic resolution slider: testers only for a game with Resolution presets (Quality is the game's own dynamic resolution)
             speed.add(track(recRows, Recommend.DRS, new Ui.Setting(a, "📏", "Dynamic resolution", v -> drs(a, g, again)).value(drsValue(Prefs.drs(a, id))).chevron(a)));
-        if (BuildConfig.NX_LSFG)   // PEANUTS(plus): this game's own Frame generation (Lsfg.gameMode), off by default through Settings
-            speed.add(new Ui.Setting(a, "✨", "Frame generation", v -> frameGen(a, g, again)).value(Lsfg.gameLabel(a, id))
-                    .note("Shows made-up frames between the game's own: smoother motion, but the game is not faster and input lags one frame more. Needs your own Lossless.dll").chevron(a));
+        if (BuildConfig.NX_LSFG)   // PEANUTS(plus): this game's own Frame generation (Lsfg.gameMode): its recommendation (recommend framegen) when it has one, else Settings' (off by default)
+            speed.add(track(recRows, Recommend.FRAMEGEN, new Ui.Setting(a, "✨", "Frame generation", v -> frameGen(a, g, again)).value(Lsfg.gameLabel(a, id))
+                    .note("Shows made-up frames between the game's own: smoother motion, but the game is not faster and input lags one frame more. Needs your own Lossless.dll").chevron(a)));
         speed.add(track(recRows, Recommend.DRIVER, new Ui.Setting(a, "🎮", "GPU driver", v -> dev.peanuts.ui.DriverActivity.openForGame(a, g.titleId, g.name)).value(driverShort(a, id)).chevron(a)));   // PEANUTS: the full GPU driver page, scoped to this game
 
         // ---- Game options: the profile's own switches ----

@@ -22,8 +22,8 @@ final class Recommend {
 
     /** The settings a row can set, in the order the log and the summary list them; "option.&lt;ENV&gt;" (a profile option row) comes after them */
     static final String RES_PRESET = "res_preset", DRIVER = "driver", UPSCALER = "upscaler", HOLD60 = "hold60", FPS_CAP = "fps_cap", DRS = "drs",
-            VEGETATION = "vegetation", SKIP_LAYERS = "skip_layers", SCENE = "scene", OPTION = "option.";   // PEANUTS(plus): SCENE, the 3D scene (scene_arg / scene_scale names)
-    static final List<String> SETTINGS = Collections.unmodifiableList(Arrays.asList(RES_PRESET, DRIVER, UPSCALER, HOLD60, FPS_CAP, DRS, VEGETATION, SKIP_LAYERS, SCENE));
+            VEGETATION = "vegetation", SKIP_LAYERS = "skip_layers", SCENE = "scene", FRAMEGEN = "framegen", OPTION = "option.";   // PEANUTS(plus): SCENE, the 3D scene (scene_arg / scene_scale names); FRAMEGEN, Frame generation (Lsfg.gameMode)
+    static final List<String> SETTINGS = Collections.unmodifiableList(Arrays.asList(RES_PRESET, DRIVER, UPSCALER, HOLD60, FPS_CAP, DRS, VEGETATION, SKIP_LAYERS, SCENE, FRAMEGEN));
 
     /** The values, each list in the order of the launcher's own (GameUpscaler.MODES, DlssTune.MODE_NAMES, Prefs.DRS_NAMES, Prefs.FPS_CAPS, Prefs.PACE_CAPS): the index is the stored value */
     static final String[] UPSCALERS = {"nearest", "bilinear", "fsr1", "native", "sgsr1"};
@@ -31,6 +31,7 @@ final class Recommend {
     static final String[] DRS_VALUES = {"off", "80", "70", "60", "50", "40", "30"};
     static final String[] CAPS = {"own", "60", "30", "20", "15"};   // Prefs.FPS_CAPS {0, 60, 30, 20, 15}
     static final String[] PACE = {"60", "45", "40", "30", "20"};   // Prefs.PACE_CAPS {0, 45, 40, 30, 20}: 60 is stored as 0
+    static final String[] FRAMEGEN_VALUES = {"off", "2x", "3x", "4x"};   // PEANUTS(plus): Lsfg.gameMode 0, 2, 3, 4
 
     /** The phone's own driver as a driver choice (GpuDriver.SYSTEM) */
     static final String SYSTEM = ":system";
@@ -223,6 +224,7 @@ final class Recommend {
             case DRS: return Collections.singletonList("drs2");
             case VEGETATION: return Collections.singletonList("full_vegetation");
             case SKIP_LAYERS: return Collections.singletonList("vk_skip_layers");
+            case FRAMEGEN: return Collections.singletonList("lsfg_mode");   // PEANUTS(plus)
             case SCENE: return Collections.singletonList("scene_res");   // PEANUTS(plus)
             default: return setting.startsWith(OPTION) ? Collections.singletonList("opt_" + setting.substring(OPTION.length())) : Collections.emptyList();
         }
@@ -239,6 +241,7 @@ final class Recommend {
             case DRS: return "Dynamic resolution";
             case VEGETATION: return "Full vegetation";
             case SKIP_LAYERS: return "Speedhack";
+            case FRAMEGEN: return "Frame generation";   // PEANUTS(plus)
             case SCENE: return "3D scene";   // PEANUTS(plus)
             default: return setting;
         }

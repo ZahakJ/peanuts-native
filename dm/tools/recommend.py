@@ -22,6 +22,7 @@ DLSS_MODES = ['gsr2', 'fsr1', 'bilinear', 'fsr3']   # DlssTune.MODE_NAMES' order
 DRS = ['off', '80', '70', '60', '50', '40', '30']   # Prefs.DRS_NAMES' order
 CAPS = ['own', '60', '30', '20', '15']   # Prefs.FPS_CAPS {0, 60, 30, 20, 15}
 PACE = ['60', '45', '40', '30', '20']   # Prefs.PACE_CAPS {0, 45, 40, 30, 20}
+FRAMEGEN = ['off', '2x', '3x', '4x']   # PEANUTS(plus): Recommend.FRAMEGEN_VALUES (Lsfg.gameMode 0, 2, 3, 4)
 ON_OFF = ['on', 'off']
 
 
@@ -78,8 +79,9 @@ def check_row(g, words, o=None):
         elif k == 'vegetation': take(ON_OFF, o['vegetation'])
         elif k == 'skip_layers': take(ON_OFF, o['skip_layers'])
         elif k == 'scene': take(o['scenes'], bool(o['scenes']))   # PEANUTS(plus)
+        elif k == 'framegen': take(FRAMEGEN)   # PEANUTS(plus)
         elif k.startswith('option.'): take(ON_OFF, k[7:] in o['options'])
-        else: raise Error(f'{where}: unknown setting {k} (res_preset, driver, upscaler, hold60, fps_cap, drs, vegetation, skip_layers, scene, option.<ENV>)')
+        else: raise Error(f'{where}: unknown setting {k} (res_preset, driver, upscaler, hold60, fps_cap, drs, vegetation, skip_layers, scene, framegen, option.<ENV>)')
     return match + '|' + ' '.join(sets)
 
 

@@ -37,7 +37,21 @@ final class Lsfg {
     // frame. The game's process sets game at its start, so on() and multiplier() there (the env, the in-game panel) are that game's; the launcher's own screen has none
     static final int GAME_SETTINGS = -1;
     static String game;
-    static int gameMode(Context c, String titleId) { return titleId == null ? GAME_SETTINGS : prefs(c).getInt(Prefs.gameKey("lsfg_mode", titleId), GAME_SETTINGS); }
+    // Without a choice of the game's own, its recommendation (game.tsv recommend framegen=off|2x|3x|4x, Recommend.FRAMEGEN), else Settings'
+    static int gameMode(Context c, String titleId) { return titleId == null ? GAME_SETTINGS : prefs(c).getInt(Prefs.gameKey("lsfg_mode", titleId), recMode(c, titleId)); }
+    static boolean ownMode(Context c, String titleId) { return titleId != null && prefs(c).contains(Prefs.gameKey("lsfg_mode", titleId)); }
+    static int recMode(Context c, String titleId) {
+        int i = Recommend.index(Recommend.FRAMEGEN_VALUES, Prefs.rec(c, titleId, Recommend.FRAMEGEN));
+        return i < 0 ? GAME_SETTINGS : i == 0 ? 0 : i + 1;
+    }
+    /** The mode in a recommend row's words (Recommend.FRAMEGEN_VALUES): Settings' own when the game follows Settings */
+    static String modeWord(Context c, String titleId) {
+        int m = gameMode(c, titleId);
+        if (m == GAME_SETTINGS) m = globalOn(c) ? globalMultiplier(c) : 0;
+        return m <= 0 ? "off" : m + "x";
+    }
+    /** Frame generation is on by a choice the player made (the game's own, or Settings' switch the game follows), not by the recommendation alone */
+    static boolean chosen(Context c, String titleId) { return ownMode(c, titleId) || gameMode(c, titleId) == GAME_SETTINGS && globalOn(c); }
     static void gameMode(Context c, String titleId, int mode) { prefs(c).edit().putInt(Prefs.gameKey("lsfg_mode", titleId), mode).commit(); }
     static boolean globalOn(Context c) { return prefs(c).getBoolean("lsfg", false); }
     static int globalMultiplier(Context c) { return prefs(c).getInt("lsfg_mult", 2); }
@@ -49,7 +63,7 @@ final class Lsfg {
     /** Game settings' value line for a game's choice */
     static String gameLabel(Context c, String titleId) {
         int m = gameMode(c, titleId);
-        return m == GAME_SETTINGS ? "As in Settings (" + (globalOn(c) ? globalMultiplier(c) + "x" : "Off") + ")" : m == 0 ? "Off" : m + "x (generated frames)";
+        return m == GAME_SETTINGS ? "As in Settings (" + (globalOn(c) ? globalMultiplier(c) + "x" : "Off") + ")" : m == 0 ? "Off" : m + "x (generated frames)" + (present(c) ? "" : ": needs your Lossless.dll");
     }
     static int target(Context c) { return prefs(c).getInt("lsfg_target", 0); }
     /** Motion estimation resolution, % of the picture: 50 by default (at 1280x720 on an Adreno 740, 3x at the game's own 33 fps where 100 % was not worth one
@@ -73,6 +87,14 @@ final class Lsfg {
             while ((n = in.read(b)) > 0) out.write(b, 0, n);
         }
         if (!tmp.renameTo(to)) throw new IOException("cannot replace " + to);
+    }
+
+    /** PEANUTS(plus): whether a DLL is in a known place or was picked before (no copy made: for the labels) */
+    static boolean present(Context c) {
+        if (looksLikeDll(privateCopy(c))) return true;
+        for (String p : KNOWN) if (looksLikeDll(new File(p))) return true;
+        File ext = c.getExternalFilesDir(null);
+        return ext != null && looksLikeDll(new File(ext, "Lossless.dll"));
     }
 
     /** The DLL to use: the first known place that has one (copied into private files when the copy differs from it), else an earlier copy. Null = none. */
@@ -115,7 +137,8 @@ final class Lsfg {
     static void env(Context c, List<String> env) {
         File dll = find(c);
         if (dll != null) env.add("DM_LSFG_DLL=" + dll.getPath());
-        env.add("DM_LSFG=" + (on(c) ? 1 : 0));
+        // PEANUTS(plus): a recommendation alone turns it on only with a Lossless.dll found: without one the player never asked for it, and the host would say it is missing
+        env.add("DM_LSFG=" + (on(c) && (dll != null || chosen(c, game)) ? 1 : 0));
         env.add("DM_LSFG_MULT=" + multiplier(c));
         env.add("DM_LSFG_TARGET=" + target(c));
         env.add("DM_LSFG_FLOW=" + flow(c));
