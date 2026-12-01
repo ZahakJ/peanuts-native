@@ -33,8 +33,24 @@ final class Lsfg {
     static File privateCopy(Context c) { return new File(c.getFilesDir(), "lsfg/Lossless.dll"); }
 
     private static SharedPreferences prefs(Context c) { return Prefs.of(c); }
-    static boolean on(Context c) { return prefs(c).getBoolean("lsfg", false); }
-    static int multiplier(Context c) { return prefs(c).getInt("lsfg_mult", 2); }
+    // PEANUTS(plus): a game's own choice (Game settings > Frame generation): GAME_SETTINGS (the default) follows Settings, 0 off, 2..4 on at that many frames per game
+    // frame. The game's process sets game at its start, so on() and multiplier() there (the env, the in-game panel) are that game's; the launcher's own screen has none
+    static final int GAME_SETTINGS = -1;
+    static String game;
+    static int gameMode(Context c, String titleId) { return titleId == null ? GAME_SETTINGS : prefs(c).getInt(Prefs.gameKey("lsfg_mode", titleId), GAME_SETTINGS); }
+    static void gameMode(Context c, String titleId, int mode) { prefs(c).edit().putInt(Prefs.gameKey("lsfg_mode", titleId), mode).commit(); }
+    static boolean globalOn(Context c) { return prefs(c).getBoolean("lsfg", false); }
+    static int globalMultiplier(Context c) { return prefs(c).getInt("lsfg_mult", 2); }
+    static boolean on(Context c) { int m = gameMode(c, game); return m == GAME_SETTINGS ? globalOn(c) : m > 0; }
+    static int multiplier(Context c) { int m = gameMode(c, game); return m >= 2 ? m : globalMultiplier(c); }
+    /** The in-game panel's switch and multiplier: into the game's own choice when it has one, else into Settings */
+    private static void setOn(Context c, boolean v) { if (gameMode(c, game) != GAME_SETTINGS) gameMode(c, game, v ? Math.max(2, globalMultiplier(c)) : 0); else prefs(c).edit().putBoolean("lsfg", v).commit(); }
+    private static void setMultiplier(Context c, int v) { if (gameMode(c, game) >= 2) gameMode(c, game, v); else prefs(c).edit().putInt("lsfg_mult", v).commit(); }
+    /** Game settings' value line for a game's choice */
+    static String gameLabel(Context c, String titleId) {
+        int m = gameMode(c, titleId);
+        return m == GAME_SETTINGS ? "As in Settings (" + (globalOn(c) ? globalMultiplier(c) + "x" : "Off") + ")" : m == 0 ? "Off" : m + "x (generated frames)";
+    }
     static int target(Context c) { return prefs(c).getInt("lsfg_target", 0); }
     /** Motion estimation resolution, % of the picture: 50 by default (at 1280x720 on an Adreno 740, 3x at the game's own 33 fps where 100 % was not worth one
      *  generated frame). The old Auto (0) was the full size: read as 100 */
@@ -134,7 +150,7 @@ final class Lsfg {
         CheckBox on = new CheckBox(c);
         on.setText("Frame generation (LSFG)");
         on.setChecked(on(c));
-        on.setOnCheckedChangeListener((b, v) -> { prefs(c).edit().putBoolean("lsfg", v).commit(); vis.run(); apply.run(); });
+        on.setOnCheckedChangeListener((b, v) -> { setOn(c, v); vis.run(); apply.run(); });
         box.addView(on);
         TextView st = new TextView(c);
         st.setText(status);
@@ -143,7 +159,7 @@ final class Lsfg {
         TextView l2 = new TextView(c); l2.setText("Target frame rate"); opts.addView(l2);
         opts.addView(choice(c, TARGETS, target(c), new String[]{"Fixed", "60", "90", "120"}, v -> { prefs(c).edit().putInt("lsfg_target", v).commit(); vis.run(); apply.run(); }));
         TextView l1 = new TextView(c); l1.setText("Frames per game frame"); fixed.addView(l1);
-        fixed.addView(choice(c, MULTS, multiplier(c), new String[]{"2x", "3x", "4x"}, v -> { prefs(c).edit().putInt("lsfg_mult", v).commit(); apply.run(); }));
+        fixed.addView(choice(c, MULTS, multiplier(c), new String[]{"2x", "3x", "4x"}, v -> { setMultiplier(c, v); apply.run(); }));
         opts.addView(fixed);
         TextView l3 = new TextView(c); l3.setText("Motion estimation resolution (lower is faster)"); opts.addView(l3);
         opts.addView(choice(c, FLOWS, flow(c), new String[]{"25%", "50%", "75%", "100%"}, v -> { prefs(c).edit().putInt("lsfg_flow", v).commit(); apply.run(); }));

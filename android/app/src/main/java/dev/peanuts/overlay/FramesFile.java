@@ -75,6 +75,7 @@ public final class FramesFile {
             PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
             if (pm != null) thermal = pm.getCurrentThermalStatus();
             figures = figures(frames, n, shown, sn, pace, pn, GameStats.throttle(thermal, headroom, Float.NaN));
+            figures += generated(dev.nxnative.android.FrameGenBridge.generatedFps());   // PEANUTS(plus): frame generation's frames, never part of game_fps
             if (ticks % (30 * FIGURES_EVERY) == 1) Bridge.frameLog("{\"schema\":1,\"written\":" + System.currentTimeMillis() + figures + "}");   // the game's log too, every 30 s (checked against the pace lines)
         }
         // No new frame: once a second is enough to say the writer is still there (now_ns moves on, seq doesn't)
@@ -87,6 +88,13 @@ public final class FramesFile {
             try (FileOutputStream o = new FileOutputStream(tmp)) { o.write(json.getBytes(StandardCharsets.UTF_8)); }
             if (!tmp.renameTo(f)) tmp.delete();
         } catch (IOException e) { tmp.delete(); }
+    }
+
+    /** PEANUTS(plus): ",\"generated_fps\":x" while frame generation is on (0.0 while it waits), else nothing: generated frames are shown, not made by the game. game_fps stays the
+     *  game's own frames; a monitor that shows the screen's rate should label this part as generated */
+    static String generated(float fps) {
+        if (Float.isNaN(fps) || fps < 0f || Float.isInfinite(fps)) return "";
+        return ",\"generated_fps\":" + String.format(java.util.Locale.ROOT, "%.1f", fps);
     }
 
     /** Schema 1's figures from the rings (GameStats.figures has the format, GameStats.framesJson its JVM test) */

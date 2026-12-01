@@ -218,6 +218,9 @@ final class GameSettings {
         }
         if (Prefs.drsGame(id) && !simple)   // the host's dynamic resolution slider: testers only for a game with Resolution presets (Quality is the game's own dynamic resolution)
             speed.add(track(recRows, Recommend.DRS, new Ui.Setting(a, "📏", "Dynamic resolution", v -> drs(a, g, again)).value(drsValue(Prefs.drs(a, id))).chevron(a)));
+        if (BuildConfig.NX_LSFG)   // PEANUTS(plus): this game's own Frame generation (Lsfg.gameMode), off by default through Settings
+            speed.add(new Ui.Setting(a, "✨", "Frame generation", v -> frameGen(a, g, again)).value(Lsfg.gameLabel(a, id))
+                    .note("Shows made-up frames between the game's own: smoother motion, but the game is not faster and input lags one frame more. Needs your own Lossless.dll").chevron(a));
         speed.add(track(recRows, Recommend.DRIVER, new Ui.Setting(a, "🎮", "GPU driver", v -> dev.peanuts.ui.DriverActivity.openForGame(a, g.titleId, g.name)).value(driverShort(a, id)).chevron(a)));   // PEANUTS: the full GPU driver page, scoped to this game
 
         // ---- Game options: the profile's own switches ----
@@ -275,6 +278,14 @@ final class GameSettings {
                 options.add(track(recRows, Recommend.OPTION + opt.env, setting));
             }
             updateRows.run();
+        }
+
+        // PEANUTS(plus): the game's own choice rows of the Advanced table (friendly, type choice, its games column naming only games, this one among them): here too, the same stored value
+        for (AdvancedTable.Row r : AdvancedSettings.table(a)) {
+            if (!r.tier.equals("friendly") || !r.type.equals("choice") || r.games.isEmpty() || !r.forGame(id)) continue;
+            Ui.Setting s = new Ui.Setting(a, "🔭", r.title(), v -> advChoice(a, g, r, again)).value(advLabel(a, r, id)).note(r.warn.isEmpty() ? null : r.warn).chevron(a);
+            if (r.experimental()) s.badge("Experimental");
+            options.add(s);
         }
 
         // PEANUTS: was "if (Prefs.cheatsGame(id)) CheatsUi.rows(a, g, options::add, again);": every game's cheats are on Mods & Cheats (the row below, dev.peanuts.mods.CheatsPage)
@@ -907,6 +918,40 @@ final class GameSettings {
         Profile p = Profile.of(id);
         if (ScreenShape.CHOICE.equals(l) && aspects(p).contains(l)) return "Screen shape";
         return l == null || !aspects(p).contains(l) ? "16:9 (as shipped)" : l + (p.aspectVariant(l) != null ? " (native)" : " (3D view)");
+    }
+
+    // PEANUTS(plus): a game's own Advanced choice row (Draw distance, Fog at the cut) and its Frame generation, as single choices
+    static String advLabel(android.content.Context a, AdvancedTable.Row r, String id) {
+        String own = AdvancedSettings.own(a, r.name, id);
+        return own == null ? "Auto: " + r.deflt : r.optionLabel(own);
+    }
+
+    private static void advChoice(MainActivity a, Game g, AdvancedTable.Row r, Runnable done) {
+        List<String[]> opts = r.options();
+        String[] labels = new String[opts.size() + 1];
+        labels[0] = "Auto: " + r.deflt;
+        for (int k = 0; k < opts.size(); k++) labels[k + 1] = opts.get(k)[0];
+        String own = AdvancedSettings.own(a, r.name, g.titleId);
+        int checked = 0;
+        for (int k = 0; k < opts.size(); k++) if (opts.get(k)[1].equals(own)) checked = k + 1;
+        new PadFocus.Builder(a).setTitle(r.title() + " · " + g.name).setSingleChoiceItems(labels, checked, (x, w) -> {
+            AdvancedSettings.set(a, r.name, g.titleId, w == 0 ? null : opts.get(w - 1)[1]);
+            x.dismiss();
+            done.run();
+        }).setNegativeButton("Cancel", null).show();
+    }
+
+    private static void frameGen(MainActivity a, Game g, Runnable done) {
+        int[] modes = {Lsfg.GAME_SETTINGS, 0, 2, 3};
+        String[] labels = {"As in Settings (" + (Lsfg.globalOn(a) ? Lsfg.globalMultiplier(a) + "x" : "Off") + ")", "Off",
+                "2x: twice the frames shown, the game's own fps unchanged", "3x: three times the frames shown, the game's own fps unchanged"};
+        int cur = Lsfg.gameMode(a, g.titleId), checked = 0;
+        for (int k = 0; k < modes.length; k++) if (modes[k] == cur) checked = k;
+        new PadFocus.Builder(a).setTitle("Frame generation · " + g.name).setSingleChoiceItems(labels, checked, (x, w) -> {
+            Lsfg.gameMode(a, g.titleId, modes[w]);
+            x.dismiss();
+            done.run();
+        }).setNegativeButton("Cancel", null).show();
     }
 
     /** Aspect ratio: as shipped, or a native aspect mod (the pack holds both, so it takes effect at the next start without Prepare); 4:3 shows the picture at 4:3, filling a
