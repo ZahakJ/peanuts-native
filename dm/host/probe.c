@@ -791,6 +791,12 @@ static void cnt_install(void) {
     }
     pthread_t th; if (g_ncnt && !pthread_create(&th, NULL, cnt_run, NULL)) pthread_detach(th);
 }
+// PEANUTS(plus): a probe a game file places (dm/host/android/oot_dist.c): main+off must hold the instruction word want (the build's own code, not PC-relative, x16 dead
+// there); 0 = not placed
+__attribute__((visibility("hidden"))) int probe_main_at(uint64_t off, uint32_t want, void (*fn)(ucontext_t *uc)) {
+    module_t *m = main_mod(); if (!m || off + 4 > m->size || *(uint32_t *)(m->base + off) != want) return 0;
+    probe_add(m, off, -1, fn); return 1;
+}
 #endif
 void probe_install(void) {
 #if PLAT_ANDROID
@@ -798,6 +804,7 @@ void probe_install(void) {
     drs_gpu_install();
     oq_read_install();
     cnt_install();
+    { void oot_dist_install(void) __attribute__((weak)); if (&oot_dist_install) oot_dist_install(); }   // PEANUTS(plus): Ocarina of Time's shadow range and fog at the cut (android/oot_dist.c)
 #endif
 #if !PLAT_IOS
     crash_set_trap_hook(probe_hit);

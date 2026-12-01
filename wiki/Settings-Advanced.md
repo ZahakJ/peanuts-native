@@ -33,6 +33,16 @@ Rows you set are written into the log of the next run (`[adv]` lines), so a shar
 - **When to toggle:** when the picture shows spikes or flicker on models.
 - **Default:** Auto: on with Qualcomm's driver when its mesh shaders are on (`DM_VK_MESH=1`), off otherwise. Qualcomm's driver draws mesh shaders through compute by default, where this workaround is not needed.
 
+### Draw distance
+- **What it does:** Ocarina of Time only: how far the 3D camera draws (Far 300, Medium 150, Near 80, about metres). The game skips what lies beyond.
+- **When to toggle:** when the game is slow outdoors. Far scenery is cut off and appears as you walk closer.
+- **Default:** Auto, the game's own distance. Also in Game settings › Game options.
+
+### Fog at the cut
+- **What it does:** Ocarina of Time only, with a Draw distance set: pulls the game's own haze in so the scenery fades out instead of stopping at a hard edge (Light, Medium, Strong).
+- **When to toggle:** when a short Draw distance leaves a visible edge.
+- **Default:** Auto, the game's own fog. Also in Game settings › Game options.
+
 ## Rows for memory and speed
 
 These are in the Advanced group, collapsed. None is measured on every game.

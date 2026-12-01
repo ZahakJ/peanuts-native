@@ -113,6 +113,10 @@ The camera, HUD, movie and save picture sites (the UI, movie and matrix sites ar
 NX2navi patch list `patches-v111.txt` by Ivan0xFF (MIT) and to [`nx2/oot_wide.py`](https://github.com/NotRexed/Hookshot) of Hookshot by NotRexed (GPL-3.0). The Android file re-expresses
 them as host callbacks on rewriter gates and adds the vertical field-of-view correction for pictures narrower than 16:9. It lives under `dm/host/android/` so the Mac and iPhone builds do not include it.
 
+**The Ocarina of Time draw distance, fog at the cut and shadow range (`dm/host/android/oot_dist.c`) are MIT.** They are adapted from [Polar](https://github.com/hidayat077/Polar)
+(`dm/host/android/oot_shadow.c`, `oot_fog.c` and `oot_wide.c` `far_fix`; MIT, Copyright (c) 2026 seedds, Swap2-Native contributors), which found the game's split, plane and fog fields and
+their sites in the same build. Here the shadow and fog sites are runtime probes instead of rewriter gates, and the draw distance is called from `oot_wide.c`'s camera gates.
+
 **The optional Donkey Kong Bananza camera and 2D layer aspect (`dm/host/android/dkb_wide.c`, with its gates in `dm/games/040074A01BF12000/patches.py`) is GPL-3.0-or-later.**
 The idea of changing the scene camera's aspect and of scaling the UI projection where it is copied into the draw info (two of their four sites, `main+0x45f9dc` and `main+0x803c94`, are the layout projection setups gated here) come from the `dkbwide` patch set of Lucas-blip-png's
 [dkb-pc-recomp](https://github.com/Lucas-blip-png/dkb-pc-recomp) (`recomp/patches-dkb458752.txt`, GPL-3.0). The Android file re-expresses them as host callbacks on rewriter gates, reads the camera's

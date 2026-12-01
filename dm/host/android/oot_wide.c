@@ -49,13 +49,17 @@ static _Atomic unsigned g_fixes;
 static double aspect(void) { return ws_aspect(&g_cfg, OOT_MAIN_BUILD, "oot"); }
 static uint8_t *main_base(void) { return ws_main_base(); }
 
-// One projection, in place (the callbacks below; the unit test calls it through them)
+// One projection, in place (the callbacks below; the unit test calls it through them). PEANUTS(plus): the same 16:9 perspective projections get the draw distance
+// (oot_dist.c oot_far_fix, DM_OOT_DRAW_DISTANCE), the gates being the ones the aspect already has
+void oot_far_fix(uint64_t proj) __attribute__((weak));
 static void fix(uint64_t proj) {
     double a = aspect();
-    if (!a || !proj || (proj & 3)) return;
+    if (!proj || (proj & 3)) return;
     if (!close_to(rdf(proj + P_ASPECT), K169, 0.01)) return;
     float tn = rdf(proj + P_TAN);
     if (!(tn > 0.01f && tn < 20.0f)) return;   // not a perspective lens the game made
+    if (&oot_far_fix) oot_far_fix(proj);   // PEANUTS(plus): the draw distance, with or without an aspect
+    if (!a) return;
     if (a < K169) {
         if (!ws_seen_has(g_seen, proj, tn)) {
             double half = ws_vertplus_half(tn, a);   // under 172 degrees: a tangent past that is no lens
