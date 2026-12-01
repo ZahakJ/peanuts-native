@@ -1150,7 +1150,9 @@ static int present_one(const pq_item *it) {
         } else g_last_desired = 0;
         VkPresentTimeGOOGLE pt = {it->rep ? 0x80000000u | it->rep : (uint32_t)it->ticket, want};
         VkPresentTimesInfoGOOGLE ptv = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, .swapchainCount = 1, .pTimes = &pt};
-        VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .pNext = V.display_timing ? &ptv : NULL, .waitSemaphoreCount = 1, .pWaitSemaphores = &g_sdone[idx], .swapchainCount = 1, .pSwapchains = &g_swap, .pImageIndices = &idx};
+        // PEANUTS(plus): no timing record for a repeat (fg_repeat): Android keeps about ten records a swapchain until their times are known, and four presents a game frame
+        // pushed most of them out (plus110 fg110-rep: 24 records in 20 s), so the distinct images' times were lost
+        VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .pNext = V.display_timing && !it->rep ? &ptv : NULL, .waitSemaphoreCount = 1, .pWaitSemaphores = &g_sdone[idx], .swapchainCount = 1, .pSwapchains = &g_swap, .pImageIndices = &idx};
         // DM_VK_PRESENT_LOCK (live, default 1): a game frame whose period is a whole number of the panel's measured refreshes is handed to vkQueuePresentKHR at its release time
         // on the grid (vka_panel.h vkql_release): the present thread sleeps until then without the queue lock, and the frame goes with no desired present time (the system
         // showed 90 % of the frames about 57 ms before the desired time on an AYN Thor, so the time of the hand-over is what places a frame). Not with frame generation
