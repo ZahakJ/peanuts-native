@@ -71,7 +71,38 @@ static struct {
     VkCommandPool pool; struct { VkCommandBuffer cb; VkFence fence; vka_img *held; } fr[NFG]; unsigned fi;
     lsfg_pacer pacer; uint64_t count; uint32_t warm_streak; size_t prev_ng;   // PEANUTS(upstream-candidate): prev_ng
     double out_period, longer_since;   // the output period the window's frame rate is set for, and since when a longer one is wanted
+    // PEANUTS(plus): DM_LSFG_TIME (default 1): the GPU time of each game frame's frame generation submission (two timestamps a slot, read when the slot is used again),
+    // a log line every 75 game frames: what frame generation costs the game's one queue
+    VkQueryPool qp; int qp_ok; int timed[NFG]; size_t timed_ng[NFG]; float gpu_ms[75]; unsigned ngpu; size_t last_ng;
 } F;
+static PFN_vkCmdWriteTimestamp fg_write; static PFN_vkCmdResetQueryPool fg_reset; static PFN_vkGetQueryPoolResults fg_get;
+static int fgt_init(void) {
+    if (F.qp_ok) return F.qp_ok > 0;
+    F.qp_ok = -1;
+    if (!VKA_ENV("DM_LSFG_TIME", 1)) return 0;
+    fg_write = (PFN_vkCmdWriteTimestamp)vk.vkGetDeviceProcAddr(V.dev, "vkCmdWriteTimestamp"); fg_reset = (PFN_vkCmdResetQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCmdResetQueryPool");
+    fg_get = (PFN_vkGetQueryPoolResults)vk.vkGetDeviceProcAddr(V.dev, "vkGetQueryPoolResults");
+    PFN_vkCreateQueryPool create = (PFN_vkCreateQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCreateQueryPool");
+    VkQueryPoolCreateInfo ci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2 * NFG};
+    if (!fg_write || !fg_reset || !fg_get || !create || create(V.dev, &ci, NULL, &F.qp) || V.props.limits.timestampPeriod <= 0) return 0;
+    F.qp_ok = 1;
+    return 1;
+}
+static int fcmp(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return x < y ? -1 : x > y; }
+// Slot k's last submission is done (its fence waited): its time into the window, the line when the window is full
+static void fgt_read(unsigned k) {
+    if (F.qp_ok <= 0 || !F.timed[k]) return;
+    F.timed[k] = 0;
+    if (!F.timed_ng[k]) return;   // frames that generate only
+    uint64_t t[2];
+    if (fg_get(V.dev, F.qp, 2 * k, 2, sizeof t, t, sizeof t[0], VK_QUERY_RESULT_64_BIT) || t[1] < t[0]) return;
+    F.gpu_ms[F.ngpu++] = (float)((double)(t[1] - t[0]) * V.props.limits.timestampPeriod / 1e6); F.last_ng = F.timed_ng[k];
+    if (F.ngpu < sizeof F.gpu_ms / sizeof F.gpu_ms[0]) return;
+    float s[75]; memcpy(s, F.gpu_ms, sizeof s); qsort(s, F.ngpu, sizeof s[0], fcmp);
+    VLOG("frame generation: GPU p50/p90/max %.2f/%.2f/%.2f ms a game frame over %u game frames (%ux%u, flow %d %%, %zu generated each)",
+         s[F.ngpu / 2], s[F.ngpu * 9 / 10], s[F.ngpu - 1], F.ngpu, F.ext.width, F.ext.height, F.flow, F.last_ng);
+    F.ngpu = 0;
+}
 
 static double mono_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 static void unavailable(const char *why, const char *a) { F.state = -1; reason(why, a); atomic_store(&g_state, -1); VRED("frame generation unavailable: %s", g_reason); }
@@ -312,12 +343,15 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
         vk.vkAllocateCommandBuffers(V.dev, &ai, &F.fr[k].cb); vk.vkCreateFence(V.dev, &fi, NULL, &F.fr[k].fence);
     }
     vk.vkWaitForFences(V.dev, 1, &F.fr[k].fence, VK_TRUE, UINT64_MAX);
+    fgt_read(k);   // PEANUTS(plus): DM_LSFG_TIME
     if (F.fr[k].held) { vka_tex_drop(F.fr[k].held); F.fr[k].held = NULL; }
     vk.vkResetFences(V.dev, 1, &F.fr[k].fence);
     VkCommandBuffer cb = F.fr[k].cb; vk.vkResetCommandBuffer(cb, 0);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vk.vkBeginCommandBuffer(cb, &bi);
     vka_barrier(cb);   // the replay's writes to the window texture, and the presents still reading the outputs (earlier submissions)
+    int timed = fgt_init();   // PEANUTS(plus): DM_LSFG_TIME
+    if (timed) { fg_reset(cb, F.qp, 2 * k, 2); fg_write(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, F.qp, 2 * k); }
     if (wv) {   // the same rectangle as the blit (1:1, no flip), without the read in the image's format
         VkImageCopy c = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {cx, cy, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)cw, (uint32_t)ch, 1}};
         vk.vkCmdCopyImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, lsfg_chain_input(F.chain, count), VK_IMAGE_LAYOUT_GENERAL, 1, &c);
@@ -328,6 +362,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     if (warm) lsfg_chain_shared(F.chain, cb, count);
     for (size_t g = 0; g < ng; g++) lsfg_chain_generate(F.chain, cb, count, ng, g);
     vka_barrier(cb);   // the outputs for the presents after this
+    if (timed) { fg_write(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, F.qp, 2 * k + 1); F.timed[k] = 1; F.timed_ng[k] = ng; }   // PEANUTS(plus)
     vk.vkEndCommandBuffer(cb);
     VkPipelineStageFlags st = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     VkTimelineSemaphoreSubmitInfo ti = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, .waitSemaphoreValueCount = 1, .pWaitSemaphoreValues = &fence};

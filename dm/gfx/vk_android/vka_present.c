@@ -759,11 +759,37 @@ static vkqlock g_ql; static struct { uint64_t n, t; } g_qrel[PRING];   // DM_VK_
 static _Atomic uint32_t g_ql_on;   // the present lock released the last present (the panel line)
 static _Atomic uint32_t g_vs_t[4], g_vs_n; static _Atomic int64_t g_vs_margin; static int g_grid_aim = 50;
 static void pres_note(uint64_t n, double t) { if (!n) return; g_pres[n % PRING].n = n; g_pres[n % PRING].t = t; }
+// PEANUTS(plus): every frame shown, generated ones (frame generation) included: how many refreshes each stayed on screen and how often that count changes (an even 2x
+// cadence at 15 fps on a 60 Hz panel is 2, 2, 2, ...), and each game frame's latency from its fill (the replay handed its last submission to the queue) to shown.
+// timing_poll (present thread) adds, vka_panel_line (the game's thread) prints and clears: a count may be off by one
+static _Atomic uint32_t g_all_h[5], g_all_chg, g_all_pairs; static _Atomic uint64_t g_all_sum_us, g_all_sq_us;
+static struct { uint64_t n, t; } g_fill[PRING];
+enum { NLAT = 256 }; static uint32_t g_lat_us[NLAT]; static _Atomic uint32_t g_lat_n;
+static uint64_t mono_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+static void all_shown(const VkPastPresentationTimingGOOGLE *pt, uint32_t n, uint64_t per) {
+    static uint64_t last; static int prevk = -1;
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t a = pt[i].actualPresentTime, id = pt[i].presentID;
+        if (!a) continue;
+        if (id && g_fill[id % PRING].n == id && a > g_fill[id % PRING].t) { uint32_t k = atomic_fetch_add_explicit(&g_lat_n, 1, memory_order_relaxed); g_lat_us[k % NLAT] = (uint32_t)((a - g_fill[id % PRING].t) / 1000); }
+        if (a <= last) continue;
+        if (last && per) {
+            uint64_t d = a - last; int k = (int)floor((double)d / (double)per + 0.5), b = k < 1 ? 0 : k > 4 ? 4 : k;
+            atomic_fetch_add_explicit(&g_all_h[b], 1, memory_order_relaxed);
+            atomic_fetch_add_explicit(&g_all_sum_us, d / 1000, memory_order_relaxed); atomic_fetch_add_explicit(&g_all_sq_us, (d / 1000) * (d / 1000), memory_order_relaxed);
+            if (prevk >= 0) { atomic_fetch_add_explicit(&g_all_pairs, 1, memory_order_relaxed); if (k != prevk) atomic_fetch_add_explicit(&g_all_chg, 1, memory_order_relaxed); }
+            prevk = k;
+        }
+        last = a;
+    }
+}
+static int u32cmp(const void *a, const void *b) { uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
 static void timing_poll(void) {
     if (!V.display_timing || !g_swap || !vk.vkGetPastPresentationTimingGOOGLE) return;
     VkPastPresentationTimingGOOGLE pt[16]; uint32_t n = 16;
     if (vk.vkGetPastPresentationTimingGOOGLE(V.dev, g_swap, &n, pt) < 0) return;
     for (uint32_t i = 0; i < n; i++) pres_note(pt[i].presentID, pt[i].actualPresentTime / 1e9);
+    all_shown(pt, n, g_panel.period ? g_panel.period : g_refresh_ns);   // PEANUTS(plus)
     { static uint64_t last; for (uint32_t i = 0; i < n; i++) { uint64_t a = pt[i].actualPresentTime; if (!a) continue; if (pn_st_push_ms && last && a > last) pn_st_push_ms((a - last) / 1e6); if (a > last) last = a; } }   // PEANUTS(plus): the stats page's judder (peanuts_frametime.c)
     for (uint32_t i = 0; i < n; i++) { uint64_t id = pt[i].presentID; if (id && g_qrel[id % PRING].n == id) vkql_seen(&g_ql, g_qrel[id % PRING].t, pt[i].actualPresentTime, g_panel.period, VKA_ENV("DM_VK_PRESENT_LOCK_WIN", 16), VKA_ENV("DM_VK_PRESENT_LOCK_MOVE", 1)); }
     if (g_panel.period) for (uint32_t i = 0; i < n; i++) if (pt[i].desiredPresentTime && pt[i].actualPresentTime) {
@@ -1206,6 +1232,7 @@ void vka_present_fill(uint64_t tk, const tex_t *t, double period_s, const int cr
     // be queued after this copy, which then waits for it forever (a wait-before-signal on one queue). On the Adreno 840 phone that froze the queue while the first level loaded
     // (fence N+2 never reached at N, android-perf c1ff15fa, three runs), and the compositor waiting on the frame restarted the system server
     it->ticket = tk; it->fence = vka_fence_queued(); it->src = NULL; it->hold = 0;
+    g_fill[tk % PRING].t = mono_now(); g_fill[tk % PRING].n = tk;   // PEANUTS(plus): (all_shown)
     uint64_t res = vka_fence_last();
     if (res > it->fence && !vka_worker_on()) { static _Atomic uint64_t n; uint64_t k = atomic_fetch_add(&n, 1) + 1;
         if (k <= 3 || !(k & (k - 1))) VLOG("present ticket %llu came while fence %llu was still being recorded (%llu queued): the present waits for %llu (%llu such presents)",
@@ -1290,6 +1317,18 @@ void vka_panel_line(unsigned long long frame, const double *iv_ms, unsigned n, u
             int k = (int)floor(iv_ms[i] / ref + 0.5); if (prevk >= 0) { pairs++; if (k != prevk) chg++; } prevk = k; }
         if (m > 1) { double mean = sum / m, var = sq / m - mean * mean;
             VLOG("judder up to frame %llu: on-screen interval mean %.1f ms, stdev %.1f ms over %u frames; the refresh count changed between %u of %u frame pairs (%.0f %%)", frame, mean, var > 0 ? sqrt(var) : 0, m, chg, pairs, pairs ? 100.0 * chg / pairs : 0); }
+    }
+    {   // PEANUTS(plus): every frame shown, generated ones included (all_shown), and the game frames' fill to shown latency
+        uint32_t h[5], m = 0; for (int i = 0; i < 5; i++) { h[i] = atomic_exchange_explicit(&g_all_h[i], 0, memory_order_relaxed); m += h[i]; }
+        uint32_t chg = atomic_exchange_explicit(&g_all_chg, 0, memory_order_relaxed), pairs = atomic_exchange_explicit(&g_all_pairs, 0, memory_order_relaxed);
+        uint64_t su = atomic_exchange_explicit(&g_all_sum_us, 0, memory_order_relaxed), sq = atomic_exchange_explicit(&g_all_sq_us, 0, memory_order_relaxed);
+        uint32_t ln = atomic_exchange_explicit(&g_lat_n, 0, memory_order_relaxed), l[NLAT]; if (ln > NLAT) ln = NLAT;
+        memcpy(l, g_lat_us, ln * sizeof l[0]); qsort(l, ln, sizeof l[0], u32cmp);
+        if (m > 1) { double mean = (double)su / m / 1e3, var = (double)sq / m / 1e6 - mean * mean;
+            VLOG("shown up to frame %llu (every frame, generated ones too): %u frames, %.1f a second; on-screen for 1 / 2 / 3 / 4+ refreshes: %u / %u / %u / %u (under one: %u); "
+                 "interval mean %.1f ms, stdev %.1f ms; the refresh count changed between %u of %u pairs (%.0f %%); game frame fill to shown p50/p90 %.1f/%.1f ms (%u)",
+                 frame, m, mean > 0 ? 1000.0 / mean : 0, h[1], h[2], h[3], h[4], h[0], mean, var > 0 ? sqrt(var) : 0, chg, pairs, pairs ? 100.0 * chg / pairs : 0,
+                 ln ? l[ln / 2] / 1e3 : 0.0, ln ? l[ln * 9 / 10] / 1e3 : 0.0, ln); }
     }
 }
 // PEANUTS end
