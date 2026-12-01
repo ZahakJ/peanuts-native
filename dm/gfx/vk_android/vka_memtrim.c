@@ -386,10 +386,17 @@ static void *mt_main(void *arg) {
           if (g_nres && full_d >= 100000) res_give("the system stalled"); }
         { int pend; pthread_mutex_lock(&g_rmu); pend = g_room_need && g_room_done_seq < g_room_seq; pthread_mutex_unlock(&g_rmu);
           if (pager && gb) res_take(&s, !burst && level == VKMT_NONE && !pend, now); }
+        // plus115: back off while the system stalls (DM_VK_MEM_PSI_BACKOFF, 0 = off; ms of PSI "some" in a pass, Ocarina of Time's profile 40): the vendor lmkd, once a
+        // critical event fired, kills one process each 100 ms poll for ~2 s while the system is in reclaim or compaction or pages refault (plus113 watch + lmkd log: 25 kills
+        // at MemFree 440-830 MiB, the game last). Our pageouts are reclaim and their pages refault: for 3 s after such a pass no floor pass, no regular pageout and no extras
+        static uint64_t bo_until, bo_some; int backoff = 0;
+        { int ms = VKA_ENV("DM_VK_MEM_PSI_BACKOFF", 0); uint64_t sd = s.psi_some_us && bo_some ? s.psi_some_us - bo_some : 0; bo_some = s.psi_some_us;
+          if (ms > 0 && sd >= (uint64_t)ms * 1000) { if (now >= bo_until) { static int nb; if (nb++ < 24) LOG("[mem] backoff: %.0f ms of memory stall in the last pass: no pageouts for 3 s (MemFree %.0f MiB)", sd / 1e3, s.mem_free / (double)VKMT_MIB); } bo_until = now + 3000000000ull; }
+          backoff = now < bo_until; }
         // plus68: a MemFree floor while the process grows (a burst) or the pager works: under DM_MEM_ROOM_FLOOR_MB (768) the same room pass runs for what is missing and
         // 256 MiB, at most every 2 s, with no waiter. The kills came with MemFree at 226-577 MiB in the frames after the large allocations, while the load went on
         { static uint64_t last_floor; uint64_t fl = mt_floor();
-          if (pager && gb && g_ch && s.mem_free && s.mem_free < fl && (burst || level != VKMT_NONE) && now - last_floor >= 2000000000ull && vkmt_swap_ok(&s, &c)) {
+          if (pager && gb && g_ch && !backoff && s.mem_free && s.mem_free < fl && (burst || level != VKMT_NONE) && now - last_floor >= 2000000000ull && vkmt_swap_ok(&s, &c)) {
               uint64_t w = fl + (256ull << 20) - s.mem_free;
               if (g_nres) { res_give_n((int)((w + RES_CHUNK - 1) / RES_CHUNK), "MemFree under the floor"); last_floor = now - 1500000000ull; }   // plus113: the reserve before any paging (looked at again in 0.5 s)
               else {
@@ -433,14 +440,14 @@ static void *mt_main(void *arg) {
         if (pager && gb && level != VKMT_NONE) {
             uint64_t t0 = now, g_lo = (uint64_t)(uintptr_t)gb, g_hi = g_lo + gs;
             if (!g_ch) { g_nch = (size_t)(gs / VKMT_CHUNK) + 1; g_ch = calloc(g_nch, sizeof *g_ch); g_cur = g_lo; g_hint_lo = g_lo; g_hint_hi = g_hi; if (!g_ch) { VRED("[mem] pager: no memory for its table: off"); atomic_store(&g_on, 0); pager = 0; continue; } }
-            if (level == VKMT_URGENT && now - last_extras >= 10000000000ull && VKA_ENV("DM_MEM_TRIM_EXTRAS", 1)) { mt_urgent_extras(g_lo, g_hi, &s); last_extras = now; }
+            if (level == VKMT_URGENT && !backoff && now - last_extras >= 10000000000ull && VKA_ENV("DM_MEM_TRIM_EXTRAS", 1)) { mt_urgent_extras(g_lo, g_hi, &s); last_extras = now; }
             if (g_stale || ++maps_age >= 8) {
                 uint8_t *st; size_t ss, heap; uint64_t alias; svc_guest_regions(&st, &ss, &heap, &alias);
                 if (!mt_runs(g_lo, g_hi, (uint64_t)(uintptr_t)st, (uint64_t)(uintptr_t)st + ss) && !reds++) VRED("[mem] pager: /proc/self/maps not read whole");
                 g_stale = 0; maps_age = 0;
             }
             uint64_t budget = (uint64_t)(level == VKMT_URGENT ? c.urgent_mb : c.gentle_mb) * VKMT_MIB / pg;
-            if (now < pause_until) budget = 0;
+            if (now < pause_until || backoff) budget = 0;   // (plus115: and while backing off)
             if (!vkmt_swap_ok(&s, &c)) { g_st.noswap++; budget = 0; }   // (no room in swap: nothing; lmkd counts low swap as a reason to kill)
             if (budget && VKA_ENV("DM_MEM_TRIM_HINTS", 1)) g_st.hint_out += mt_hints(&budget, pg);
             mt_walk(g_lo, &budget, pass, pg, level == VKMT_URGENT ? 8192 : 2048, level == VKMT_URGENT, now_ds, quiet, 0);

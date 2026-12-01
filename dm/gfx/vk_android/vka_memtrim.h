@@ -97,6 +97,7 @@ typedef struct {
     uint64_t mem_total, mem_free, mem_avail, swap_total, swap_free;   // /proc/meminfo, bytes (0 = not known)
     double psi_some10, psi_full10;                                     // /proc/pressure/memory avg10, percent (< 0 = not known)
     uint64_t psi_full_us;                                              // PEANUTS(plus): its "full" total, microseconds stalled since boot (0 = not known)
+    uint64_t psi_some_us;                                              // PEANUTS(plus) plus115: its "some" total, the same way
     uint64_t rss, rss_anon, rss_file, rss_shmem, vm_swap;              // /proc/self/status, bytes
 } vkmt_sys;
 static inline uint64_t vkmt_field(const char *t, size_t n, const char *key) {   // "Key:   123 kB" anywhere at a line start of t → bytes; 0 = absent
@@ -132,7 +133,7 @@ static inline uint64_t vkmt_psi_total(const char *t, size_t n, const char *which
     }
     return 0;
 }
-static inline void vkmt_psi(const char *t, size_t n, vkmt_sys *s) { s->psi_some10 = vkmt_avg10(t, n, "some"); s->psi_full10 = vkmt_avg10(t, n, "full"); s->psi_full_us = vkmt_psi_total(t, n, "full"); }
+static inline void vkmt_psi(const char *t, size_t n, vkmt_sys *s) { s->psi_some10 = vkmt_avg10(t, n, "some"); s->psi_full10 = vkmt_avg10(t, n, "full"); s->psi_full_us = vkmt_psi_total(t, n, "full"); s->psi_some_us = vkmt_psi_total(t, n, "some"); }
 
 // ---------- The pager's level ----------
 // The resident set is the measure: lmkd ends the heaviest process when free memory falls under the watermarks, and in the phone runs that came with PSI at 0 and
