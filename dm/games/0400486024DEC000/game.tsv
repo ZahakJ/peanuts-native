@@ -93,8 +93,10 @@ vk_opt	mesh_rc mesh_rt mesh_rtx mesh_pack pass_split_busy mesh_sg_lds
 # 0.90 -> 0.73 ms, mesh eb021183 1.97 -> 1.90, 65a079a2 0.59 -> 0.53, GPU 38.7 -> 38.4 ms (-0.8 %), the picture the same
 # PEANUTS(plus) plus113: DM_VK_MEM_RESERVE_MB=1536, 1.5 GiB of GPU memory taken at the title (the kernel reclaims cold cache for it then) and given back when the first
 # area load's images need room (vka_memtrim.c "a reserve of GPU memory"): the owner's session died 2 s after that load, its ~1.8 GB of new images arriving with MemFree at
-# 400-700 MiB. DM_VK_MEM_WATCH=1: the "[mem] watch" lines while MemFree is under 1 GiB
-vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_GDELTA=1 DM_VK_PSB_TUNE=1 DM_VK_FSTEP_MEMO=1 DM_VK_FSTEP_PQ=1 DM_VK_FSTEP_GPU_SLOW_MAX=2 DM_VK_PRESENT_LOCK_MOVE=2 DM_VK_KREAD_CACHE=1 DM_VK_FSTEP_MAX=4 DM_VK_MEM_TRIM_SIZE_AVAIL_PCT=0 DM_VK_RC_GPU=1 DM_VK_MESH_SG_LDS=2 DM_VK_MEM_RESERVE_MB=1536 DM_VK_MEM_WATCH=1
+# 400-700 MiB. DM_VK_MEM_WATCH=1: the "[mem] watch" lines while MemFree is under 1 GiB. plus114: the room passes mark the data file maps cold instead of
+# dropping them (DM_VK_MEM_ROOM_FILE_COLD=1) and page only quiet guest chunks (DM_VK_MEM_ROOM_ANY=0): plus113's watch lines showed 50-220 MiB of file and up to 99
+# MiB of anon refaults a half second right after the load, while the vendor lmkd kept killing on "critical pressure" at MemFree 440-830 MiB
+vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_GDELTA=1 DM_VK_PSB_TUNE=1 DM_VK_FSTEP_MEMO=1 DM_VK_FSTEP_PQ=1 DM_VK_FSTEP_GPU_SLOW_MAX=2 DM_VK_PRESENT_LOCK_MOVE=2 DM_VK_KREAD_CACHE=1 DM_VK_FSTEP_MAX=4 DM_VK_MEM_TRIM_SIZE_AVAIL_PCT=0 DM_VK_RC_GPU=1 DM_VK_MESH_SG_LDS=2 DM_VK_MEM_RESERVE_MB=1536 DM_VK_MEM_WATCH=1 DM_VK_MEM_ROOM_FILE_COLD=1 DM_VK_MEM_ROOM_ANY=0
 
 # ---- Shader split (shader_split.py) ----
 shader_groups	/Shader/=shader /Effect/=effect /Lib/=lib /UI/=layout

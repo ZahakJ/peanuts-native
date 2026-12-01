@@ -247,8 +247,10 @@ static uint64_t g_room_need, g_room_seq, g_room_done_seq, g_room_moved, g_room_f
 // (400-700 MiB, the kernel's normal slack) was gone at once, the kernel reclaimed inside the allocations and our room passes paged 0.7-0.9 GB of guest memory in 2 s
 // (dm-memtrim the busiest thread, frames of 1-2 s), and lmkd's critical-pressure rule killed 25 processes in 2 s and then the game (adj 50). The reserve moves that
 // reclaim to the title screen: 64 MiB VkDeviceMemory blocks taken while the process is calm and MemAvailable is ample (the kernel reclaims cold page cache for them
-// at its own pace), never used, and given back at once when a large image asks for room, when MemFree falls under DM_VK_MEM_RESERVE_LOW_MB (400) while the process
-// grows, or when the system stalls; the image burst then finds free pages. Taken again (DM_VK_MEM_RESERVE_REARM, 1) after 60 s without growth, a block every 2 s
+// at its own pace), never used, and given back at once when a large image asks for room, before an allocation that finds MemFree under DM_VK_MEM_RESERVE_LOW_MB (300; plus114)
+// or when the system stalls; the image burst then finds free pages (a freed block goes to KGSL's page pool: MemAvailable, not MemFree, rises). Taken again (DM_VK_MEM_RESERVE_REARM, 1) after 60 s without growth, a block every 2 s
+// plus114: the MemFree floor of the room passes (DM_VK_MEM_ROOM_FLOOR_MB, else DM_MEM_ROOM_FLOOR_MB, 768; a profile sets the first)
+static uint64_t mt_floor(void) { int v = VKA_ENV("DM_VK_MEM_ROOM_FLOOR_MB", 0); return (uint64_t)(v > 0 ? v : VKA_ENV("DM_MEM_ROOM_FLOOR_MB", 768)) << 20; }
 #define RES_CHUNK (64ull << 20)
 #define RES_MAX 64
 static pthread_mutex_t g_resmu = PTHREAD_MUTEX_INITIALIZER;
@@ -291,7 +293,7 @@ static void res_take(const vkmt_sys *s, int calm, uint64_t now) {   // one block
 // images come faster: in the owner's death MemFree stayed under the kernel's watermarks for 2 s while lmkd killed 25 processes, the images taking what each kill freed)
 void vka_memtrim_commit(uint64_t bytes) {
     if (!g_nres) return;
-    vkmt_sys s; mt_sys(&s); uint64_t need = bytes + ((uint64_t)VKA_ENV("DM_MEM_ROOM_FLOOR_MB", 768) << 20);
+    vkmt_sys s; mt_sys(&s); uint64_t need = bytes + ((uint64_t)VKA_ENV("DM_VK_MEM_RESERVE_LOW_MB", 300) << 20);   // (plus114: an emergency only; plus113 used the floor and gave it all back at the load's first images)
     if (s.mem_free && s.mem_free < need) res_give_n((int)((need - s.mem_free + RES_CHUNK - 1) / RES_CHUNK), "an image allocation with MemFree under the floor");
 }
 void vka_memtrim_room(uint64_t bytes, const char *what) {
@@ -301,7 +303,7 @@ void vka_memtrim_room(uint64_t bytes, const char *what) {
     static _Atomic int nl;
     // plus68: the image and the floor (DM_MEM_ROOM_FLOOR_MB, 768) beside it: plus66's "size + 256 MiB" found 650 MiB enough for the 299 MiB shadow target, the load went on
     // allocating, and lmkd ended the game 15 frames later (the GPU agent's gsum run; 2 of 3 survived)
-    uint64_t floor_b = (uint64_t)VKA_ENV("DM_MEM_ROOM_FLOOR_MB", 768) << 20;
+    uint64_t floor_b = mt_floor();
     if (s.mem_free >= bytes + floor_b) { if (atomic_fetch_add(&nl, 1) < 16) LOG("[mem] room for %s (%.0f MiB): MemFree %.0f MiB is enough, nothing paged", what, bytes / (double)VKMT_MIB, s.mem_free / (double)VKMT_MIB); return; }
     pthread_mutex_lock(&g_rmu);
     uint64_t want = bytes + floor_b - s.mem_free;   // (what MemFree lacks)
@@ -386,7 +388,7 @@ static void *mt_main(void *arg) {
           if (pager && gb) res_take(&s, !burst && level == VKMT_NONE && !pend, now); }
         // plus68: a MemFree floor while the process grows (a burst) or the pager works: under DM_MEM_ROOM_FLOOR_MB (768) the same room pass runs for what is missing and
         // 256 MiB, at most every 2 s, with no waiter. The kills came with MemFree at 226-577 MiB in the frames after the large allocations, while the load went on
-        { static uint64_t last_floor; uint64_t fl = (uint64_t)VKA_ENV("DM_MEM_ROOM_FLOOR_MB", 768) << 20;
+        { static uint64_t last_floor; uint64_t fl = mt_floor();
           if (pager && gb && g_ch && s.mem_free && s.mem_free < fl && (burst || level != VKMT_NONE) && now - last_floor >= 2000000000ull && vkmt_swap_ok(&s, &c)) {
               uint64_t w = fl + (256ull << 20) - s.mem_free;
               if (g_nres) { res_give_n((int)((w + RES_CHUNK - 1) / RES_CHUNK), "MemFree under the floor"); last_floor = now - 1500000000ull; }   // plus113: the reserve before any paging (looked at again in 0.5 s)
@@ -404,10 +406,13 @@ static void *mt_main(void *arg) {
               // plus66: plus65's room pass took only chunks quiet for 8 s and found 29 MiB of the 450 it was asked (OoT died at the 299 MiB allocation all the same): now first
               // the clean pages of the process's own data file maps (the RomFS, a NUP's temporary file: MADV_PAGEOUT drops them, the file has them), then guest chunks quiet
               // for 2 s, then any guest chunk not hot, until MemFree has the room or the walk has seen every chunk
-              mt_cctx fx = {g_lo, g_lo + gs, 0, 0, MADV_PAGEOUT}; mt_lines("/proc/self/maps", mt_cold_line, &fx);
+              // plus114: DM_VK_MEM_ROOM_FILE_COLD=1 only marks them cold (the kernel drops them when it reclaims): dropped at once, the game read them back (file refaults of
+              // 50-220 MiB a half second after the load in plus113's watch lines, which keep the vendor lmkd's critical-pressure kills going)
+              mt_cctx fx = {g_lo, g_lo + gs, 0, 0, VKA_ENV("DM_VK_MEM_ROOM_FILE_COLD", 0) ? MADV_COLD : MADV_PAGEOUT}; mt_lines("/proc/self/maps", mt_cold_line, &fx);
               vkmt_sys s2; mt_sys(&s2); uint64_t want_free = need * 2 / 3 + (256ull << 20);
               if (budget && s2.mem_free < want_free) mt_walk(g_lo, &budget, pass, pg, 16384, 1, now_ds, quiet < 20 ? quiet : 20, 0);
-              mt_sys(&s2); if (budget && s2.mem_free < want_free) mt_walk(g_lo, &budget, pass, pg, 16384, 1, now_ds, 0, 0);
+              // plus114: DM_VK_MEM_ROOM_ANY=0: no second walk over chunks that are not quiet (the pages came back at once: anon refaults and the pager's 1-2 s passes)
+              mt_sys(&s2); if (budget && s2.mem_free < want_free && VKA_ENV("DM_VK_MEM_ROOM_ANY", 1)) mt_walk(g_lo, &budget, pass, pg, 16384, 1, now_ds, 0, 0);
               g_room_file = fx.bytes;
               mallopt(M_PURGE, 0);
               pass++; g_st.pass_ns += mt_now() - t0r; (void)b0;
