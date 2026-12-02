@@ -1443,12 +1443,27 @@ static void dirty(int **list, int *n, int *cap, uint8_t **flag, int nslots, int 
 static int *g_tdirty, g_ntd, g_tdcap; static uint8_t *g_tdflag;
 typedef struct { tex_t t; view_t v; uint8_t has_v, img; uint64_t pgen; } treg_ent;   // pgen: the texture's pool's Initialize serial at registration (nvn_pool_live)
 #include "vka_treg.h"   // PEANUTS(upstream-candidate)
+#include "vka_tsidx.h"   // PEANUTS(plus): serial -> registered IDs (redirty_ids)
+static tsx g_tsx;   // (under g_tmu)
 static int g_gpu_end;   // highest representable Vulkan pool slot registered, plus one
 // The image made again from texture level base (caller holds g_tmu): the old image, its memory and views go when the GPU is done with them, and the texture IDs that name it
 // are written again at this submission (vka_tex_prepare); then everything is uploaded
 static uint64_t g_rebase;
 static unsigned redirty_ids(vka_img *im) {   // the texture IDs registered with im's texture, written again at this submission (caller holds g_tmu)
     unsigned nid = 0;
+    // PEANUTS(plus): the IDs of the serials that name im (vka_tsidx.h), instead of every registered ID's serial looked up in the map. The serials: im's own when its one
+    // map entry is it (the usual case), else the map's entries that hold im (at most smap_n of them). DM_VK_REDIRTY_SCAN=1 (live): the walk of every ID, as before
+    if (!g_tsx.oom && !VKA_ENV("DM_VK_REDIRTY_SCAN", 0)) {
+        uint64_t one = 0; smap_ent *me = map_get(im->serial);
+        if (im->smap_n == 1 && me && me->im == im) one = im->serial;
+        for (size_t i = 0, found = 0; one ? i < 1 : (i < g_smap.cap && found < im->smap_n); i++) {
+            uint64_t s = one;
+            if (!one) { const smap_ent *e = &g_smap.e[i]; if (!e->serial || e->serial == VKSM_TOMB || e->im != im) continue; s = e->serial; found++; }
+            const tsx_ent *x = tsx_get(&g_tsx, s);
+            for (uint32_t k = 0; x && k < x->n; k++) if (x->ids[k] < TREG_GPU) { dirty(&g_tdirty, &g_ntd, &g_tdcap, &g_tdflag, TREG_GPU, x->ids[k]); nid++; }
+        }
+        return nid;
+    }
     for (int i = 0; i < g_ntreg; i++) {   // PEANUTS(upstream-candidate)
         const treg_ent *t = treg_at(i); int id = treg_id(i);
         if (!t->t.serial || id >= TREG_GPU) continue;
@@ -3310,6 +3325,7 @@ static void treg(int id, const tex_t *t, const view_t *v, int img) {
     pthread_mutex_lock(&g_tmu);
     treg_ent *e = treg_add(id);
     if (!e) { pthread_mutex_unlock(&g_tmu); VRED_ONCE("cannot allocate texture registration %d", id); return; }
+    uint64_t old_serial = e->t.serial;   // PEANUTS(plus): (the serial index, below)
     // PEANUTS(upstream-candidate): NULL registration clears the ID; general fix (MK8D), not Peanuts-specific.
     // A NULL texture clears the ID (as nvn_mtl.m's mtl_reg_tex does): its slot reads the null view, every lookup sees it unregistered (serial 0). Mario Kart 8 Deluxe
     // PEANUTS(upstream-candidate): registers NULL into its texture pool at the title screen
@@ -3317,6 +3333,7 @@ static void treg(int id, const tex_t *t, const view_t *v, int img) {
         static _Atomic int n; if (!atomic_exchange(&n, 1)) VLOG("texture ID %d registered with no texture (a %s registration of NULL): the ID is cleared, its slot the null view", id, img ? "RegisterImage" : "RegisterTexture");
         memset(e, 0, sizeof *e);
     } else { e->t = *t; e->has_v = v != NULL; if (v) e->v = *v; e->img = (uint8_t)img; e->pgen = nvn_pool_live(t->pool, NULL, NULL); }
+    if (old_serial != e->t.serial) { tsx_del(&g_tsx, old_serial, id); tsx_add(&g_tsx, e->t.serial, id); }   // PEANUTS(plus): (redirty_ids)
     if (id >= TREG_GPU) { pthread_mutex_unlock(&g_tmu); return; }   // PEANUTS(upstream-candidate): directly bound; not addressable in Vulkan set 1
     if (g_gpu_end <= id) g_gpu_end = id + 1;
     dirty(&g_tdirty, &g_ntd, &g_tdcap, &g_tdflag, 1 << 20, id);
