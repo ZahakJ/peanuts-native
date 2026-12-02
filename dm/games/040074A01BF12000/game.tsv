@@ -78,3 +78,11 @@ devtools	main=e25c90c1c136638885659fd55bf8a03b actor=0x238d1a8 pose=0x2409050 po
 # games to 6-12 GB resident and lmkd ended them; only the programs whose draws missed are learned and prepared, at most 1,000 a start (DM_VK_PSO_PREP_MEM_MB=1: the whole lists)
 pso_prep_mem_mb	1048576
 pso_prep_max	1000
+
+# PEANUTS(plus): SGSR 1 (the stand-in for agl's NDSR network) works on the square root of the game's linear B10G11R11 colour and squares at the end: on linear
+# colour its edge test and 23/255 step limit gave the dark cave rock hard dark outlines and bright sparkles at a few edges. Same GPU time (AYN Thor, plus119:
+# 20.1 ms a frame either way at 873x491, 5,400 draws); crops in the playbook (fidelity/dkb)
+vk_tune	DM_VK_SGSR_PERC=1
+# PEANUTS(plus): the lowest render size the game's own range allows (NdsrUpscaleMaxRate 2.0: 960x540 at 1080p) instead of the launcher's 40 %, which let it sit at
+# 873x491 (rate 2.2); +0.8 ms GPU in the heavy tunnel view (5,400 draws: 19.8 -> 20.6 ms, 42.7 -> 41.3 fps). Game settings › Dynamic resolution still offers the rest
+recommend	driver.id=18	drs=50
