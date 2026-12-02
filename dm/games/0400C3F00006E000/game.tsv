@@ -87,3 +87,13 @@ aspect	1:1
 # games to 6-12 GB resident and lmkd ended them; only the programs whose draws missed are learned and prepared, at most 1,000 a start (DM_VK_PSO_PREP_MEM_MB=1: the whole lists)
 pso_prep_mem_mb	1048576
 pso_prep_max	1000
+# PEANUTS(plus): the image cache at 4608 MiB and the pager's image ceiling off (as Splatoon Raiders measured, there kept out for 12 GB phones; this game needs a 16 GB
+# phone anyway). At the default limit (1,024 MiB while the pager is urgent) the cache held ~1,790 MiB of images in use while racing and evicted about one image every
+# frame, ~400-900 at a lap (frames of 0.4-0.9 s); each eviction rewrote the texture IDs naming it (redirty_ids, 31 % of the replay thread before plus121's serial index).
+# AYN Thor, Turnip T30, Grand Prix race driven at the 30 cap (plus120, same lap, same LOAD): 21.8-30.1 fps and recording 16-30 ms a frame -> 26.8-30.3 (mostly 29.7)
+# and 12.6-20.9 ms, no prune, frames over 100 ms 50 -> 15; resident memory the same (3.4-3.5 GB), MemAvailable ~5.0 GB against 5.65
+vk_tune	DM_VK_IMG_LIMIT_MB=4608 DM_MEM_TRIM_IMG_MB=0
+# PEANUTS(plus): the game's own 30 fps (two 1/60 s steps a frame, full speed: fps_steps above) and frame generation 2x (with the player's own Lossless.dll; 1.95 ms
+# a game frame at 1080p): races and free roam at 1080p need 24-34 ms of GPU a frame on the AYN Thor, so the game's own controller switched 1 <-> 2 every few frames
+# (33-41 fps that judder) or held 2 at 20-27 fps with the old image cache. Both stay switchable in Game settings (Frame rate cap, Frame generation)
+recommend	any	fps_cap=30	framegen=2x
