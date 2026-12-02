@@ -3621,7 +3621,7 @@ static int ndsr_iface(const vka_shader *s) {
 // sharpening in one compute pass, made for Adreno. The same contract as FSR's passes (ndsr_fsr): the layouts, sampler and pass of nf_ready / nf_pass, the stores of
 // fsr/ndsr_out.h (B10G11R11 as floats where it has storage use, else packed words through an R32_UINT view), sq squares at the end. 0 = not done: the caller runs FSR 1
 #include "vka_ndsr_sgsr.h"
-static struct { VkPipeline p[3][2][2]; signed char bad[3][2][2]; } g_sg;   // [store: floats, packed, RGBA8][sq][sRGB]
+static struct { VkPipeline p[3][2][2][2]; signed char bad[3][2][2][2]; } g_sg;   // [store: floats, packed, RGBA8][sq][sRGB][perc]
 static int ndsr_sgsr(int tin, int tout, vka_img *a, vka_img *b, VkFormat fb, int sq) {   // fb: the output texture's format (vka_tex_id_vkfmt)
     int rgba8 = fb == VK_FORMAT_R8G8B8A8_UNORM || fb == VK_FORMAT_R8G8B8A8_SRGB;   // PEANUTS(plus): Star Fox's RGBA8 output (DM_VK_NDSR_RGBA8)
     if (!nf_ready() || (fb != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !rgba8) || !(a->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) return 0;
@@ -3632,17 +3632,20 @@ static int ndsr_sgsr(int tin, int tout, vka_img *a, vka_img *b, VkFormat fb, int
     // 0.42 -> 0.59, on the Thor, plus63 / plus69 test). DM_VK_NDSR_RGBA8_ENC=1 (live) sRGB-encodes for an sRGB output texture, the old form
     int enc = VKA_ENV("DM_VK_NDSR_RGBA8_ENC", 0);
     int packed = !rgba8 && !st_ok, store = rgba8 ? 2 : packed, srgb = rgba8 && enc && vka_tex_id_srgb(tout);
-    VkPipeline *pp = &g_sg.p[store][sq][srgb];
-    if (!*pp && !g_sg.bad[store][sq][srgb]) {   // made at first use, by store, input encoding (specialization constant 0) and sRGB output (1)
+    // PEANUTS(plus): DM_VK_SGSR_PERC=1 (live; Donkey Kong Bananza's profile): a linear input is worked on as its square root (ndsr_sgsr.comp PERC) and squared at the end.
+    // DM_VK_SGSR_SHARP=<x100> (live, default 200: Qualcomm's EdgeSharpness 2.0): the edge pass's sharpening
+    int perc = !sq && VKA_ENV("DM_VK_SGSR_PERC", 0) > 0;
+    VkPipeline *pp = &g_sg.p[store][sq][srgb][perc];
+    if (!*pp && !g_sg.bad[store][sq][srgb][perc]) {   // made at first use, by store, input encoding (specialization constant 0), sRGB output (1) and perceptual working space (2)
         VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = store == 2 ? sizeof vka_ndsr_sgsr_rgba8 : packed ? sizeof vka_ndsr_sgsr_packed : sizeof vka_ndsr_sgsr,
                                        .pCode = store == 2 ? vka_ndsr_sgsr_rgba8 : packed ? vka_ndsr_sgsr_packed : vka_ndsr_sgsr};
         VkShaderModule m = VK_NULL_HANDLE; VkResult r = vk.vkCreateShaderModule(V.dev, &mi, NULL, &m);
-        uint32_t sv[2] = {(uint32_t)sq, (uint32_t)srgb}; VkSpecializationMapEntry se[2] = {{0, 0, 4}, {1, 4, 4}}; VkSpecializationInfo spi = {store == 2 ? 2u : 1u, se, store == 2 ? sizeof sv : 4, sv};
+        uint32_t sv[3] = {(uint32_t)(sq || perc), (uint32_t)srgb, (uint32_t)perc}; VkSpecializationMapEntry se[3] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}}; VkSpecializationInfo spi = {3u, se, sizeof sv, sv};   // (an entry for an absent ID is allowed)
         VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
                                           .module = m, .pName = "main", .pSpecializationInfo = &spi}, .layout = g_nf.lay};
         if (!r) r = vk.vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &ci, NULL, pp);
         if (m) vk.vkDestroyShaderModule(V.dev, m, NULL);
-        if (r) { *pp = VK_NULL_HANDLE; g_sg.bad[store][sq][srgb] = 1; VRED("NDSR SGSR: pipeline (%s, input %s): %d: FSR 1 instead", store == 2 ? "RGBA8" : packed ? "packed" : "floats", sq ? "sqrt" : "linear", r); }
+        if (r) { *pp = VK_NULL_HANDLE; g_sg.bad[store][sq][srgb][perc] = 1; VRED("NDSR SGSR: pipeline (%s, input %s): %d: FSR 1 instead", store == 2 ? "RGBA8" : packed ? "packed" : "floats", sq ? "sqrt" : "linear", r); }
     }
     if (!*pp) return 0;
     VkImageLayout la = VK_IMAGE_LAYOUT_GENERAL, lb = VK_IMAGE_LAYOUT_GENERAL;
@@ -3651,14 +3654,15 @@ static int ndsr_sgsr(int tin, int tout, vka_img *a, vka_img *b, VkFormat fb, int
     if (!va || !vb) { VRED_ONCE("NDSR SGSR: no %s view (texture IDs %d -> %d)", va ? "output" : "input", tin, tout); return 0; }
     float vp[4] = {1.0f / a->w, 1.0f / a->h, (float)a->w, (float)a->h};   // SGSR's ViewportInfo
     uint32_t pc[18] = {0}; for (int i = 0; i < 4; i++) pc[i] = nf_bits(vp[i]); pc[4] = b->w; pc[5] = b->h;
+    { int sh = VKA_ENV("DM_VK_SGSR_SHARP", 200); pc[6] = nf_bits(sh > 0 ? (float)sh / 100.0f : 2.0f); }
     vka_barrier(g_cb);
     vka_gp_tag("upscaler NDSR SGSR 1");   // PEANUTS: DM_VK_GPUPROF
     nf_pass(*pp, va, la, vb, lb, pc, b->w, b->h);
     vka_barrier(g_cb);
-    static uint32_t lw, lh, lo, lk; if (a->w != lw || a->h != lh || b->w != lo || (uint32_t)(srgb << 4 | store << 2 | sq) != lk) {   // logged again at every size or mode change
-        lw = a->w; lh = a->h; lo = b->w; lk = (uint32_t)(srgb << 4 | store << 2 | sq);
+    static uint32_t lw, lh, lo, lk; if (a->w != lw || a->h != lh || b->w != lo || (uint32_t)(perc << 5 | srgb << 4 | store << 2 | sq) != lk) {   // logged again at every size or mode change
+        lw = a->w; lh = a->h; lo = b->w; lk = (uint32_t)(perc << 5 | srgb << 4 | store << 2 | sq);
         VLOG("NDSR upscaler replaced by SGSR 1: %ux%u -> %ux%u, input %s, output %s (DM_VK_NDSR: 0 the game's network, 1 the stretch, 2 FSR 1, 3 nearest, 4 SGSR 1)",
-             a->w, a->h, b->w, b->h, sq ? "sqrt(colour), squared at the end" : "linear", store == 2 ? (srgb ? "RGBA8, sRGB-encoded" : "RGBA8") : packed ? "packed words (R32_UINT view)" : "floats"); }
+             a->w, a->h, b->w, b->h, sq ? "sqrt(colour), squared at the end" : perc ? "linear, worked on as its square root (DM_VK_SGSR_PERC)" : "linear", store == 2 ? (srgb ? "RGBA8, sRGB-encoded" : "RGBA8") : packed ? "packed words (R32_UINT view)" : "floats"); }
     return 1;
 }
 // ---------- Dispatch order ----------

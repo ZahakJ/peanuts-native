@@ -47,7 +47,11 @@
 // coordinate is the output pixel's centre; ViewportInfo comes in push constants; no highp on the constructors (desktop GLSL); the result is clamped below at 0 but not above at 1 (the input is a float colour
 // or its square root and may exceed 1: Qualcomm's clamp suits a UNORM target and would clip highlights at edges only)
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(push_constant) uniform P { vec4 ViewportInfo; uvec2 size; } pc;   // ViewportInfo: 1 / input width, 1 / input height, input width, input height
+layout(push_constant) uniform P { vec4 ViewportInfo; uvec2 size; float sharp; } pc;   // ViewportInfo: 1 / input width, 1 / input height, input width, input height; sharp: EdgeSharpness (0: Qualcomm's 2.0)
+// PEANUTS(plus): PERC (specialization constant 2): the input holds linear colour and the pass works on its square root (close to gamma 2, the space SGSR's thresholds and
+// its 23/255 step limit are made for), squaring at the end (the store's SQ, set with it). On linear colour the edge test and the step limit act as if the darks were flat
+// and the lights all edges: Donkey Kong Bananza's dark cave rock got hard stair-steps and sparkles at its few bright edges
+layout(constant_id = 2) const bool PERC = false;
 #include "../fsr/ndsr_out.h"
 
 precision mediump float;
@@ -58,7 +62,7 @@ layout(set = 0, binding = 0) uniform mediump sampler2D ps0;
 #define OperationMode 1
 #define UseEdgeDirection
 #define EdgeThreshold 8.0/255.0
-#define EdgeSharpness 2.0
+#define EdgeSharpness (pc.sharp > 0.0 ? pc.sharp : 2.0)
 
 float fastLanczos2(float x)
 {
@@ -115,6 +119,7 @@ void main()
 		color.xyz = textureLod(ps0,in_TEXCOORD0.xy,0.0).xyz;
 	else
 		color.xyzw = textureLod(ps0,in_TEXCOORD0.xy,0.0).xyzw;
+	if (PERC) color.xyz = sqrt(max(color.xyz, vec3(0.0)));
 
 	if ( OperationMode!=4)
 	{
@@ -123,6 +128,7 @@ void main()
 		highp vec2 coord = (imgCoordPixel*ViewportInfo[0].xy);
 		vec2 pl = (imgCoord+(-imgCoordPixel));
 		vec4  left = textureGather(ps0,coord, OperationMode);
+		if (PERC) left = sqrt(max(left, vec4(0.0)));
 
 		float edgeVote = abs(left.z - left.y) + abs(color[OperationMode] - left.y)  + abs(color[OperationMode] - left.z) ;
 		if(edgeVote > EdgeThreshold)
@@ -130,9 +136,11 @@ void main()
 			coord.x += ViewportInfo[0].x;
 
 			vec4 right = textureGather(ps0,coord + vec2(ViewportInfo[0].x, 0.0), OperationMode);
+			if (PERC) right = sqrt(max(right, vec4(0.0)));
 			vec4 upDown;
 			upDown.xy = textureGather(ps0,coord + vec2(0.0, -ViewportInfo[0].y),OperationMode).wz;
 			upDown.zw  = textureGather(ps0,coord+ vec2(0.0, ViewportInfo[0].y), OperationMode).yx;
+			if (PERC) upDown = sqrt(max(upDown, vec4(0.0)));
 
 			float mean = (left.y+left.z+right.x+right.w)*0.25;
 			left = left - vec4(mean);
