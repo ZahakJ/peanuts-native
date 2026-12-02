@@ -54,7 +54,7 @@ typedef struct {
     uint32_t magic, id; pthread_mutex_t mu; vpx_codec_ctx_t vpx; int vpx_ok; void *event; uint64_t submits, pictures;
     int codec; uint16_t w, h; mavc *avc; uint8_t *csd; size_t csd_n;   // H.264: VideoToolbox and the parameter sets Initialize gave
     mav1 *av1;   // AV1: VideoToolbox, or dav1d where the chip has no AV1 decoder (hle_movie_av1.c)
-    struct { cv_pool *pool; uint32_t pidx; int reg, filled; uint32_t gen, filled_gen; uint16_t w, h; int64_t ts; uint8_t eos; } buf[CV_BUFS];
+    struct { cv_pool *pool; uint32_t pidx; int reg, filled; uint32_t gen, filled_gen; uint16_t w, h; int64_t ts; uint8_t eos, fence0; } buf[CV_BUFS];   // fence0: a fence asked on the registration's handle gave the buffer to the decoder (h_spt_request)
     uint32_t fifo[8], fhead, fcount;          // acquirable indices
     uint32_t pend[CV_BUFS], phead, pcount;    // released, waiting for a picture
     vpx_image_t *held[CV_HOLDMAX]; int64_t held_ts[CV_HOLDMAX]; uint8_t held_eos[CV_HOLDMAX]; int nheld;
@@ -445,7 +445,7 @@ static Result cv_dec_fin(void *t) {
 static Result cv_dec_reg(void *t, uint32_t i, void *pool, uint32_t pidx) {
     cv_dec *d = cv_of(t); if (!d || i >= CV_BUFS) { LOG("[RED] nn::codec::Register…DecoderBuffer index %u", i); return CV_R(2004); }
     pthread_mutex_lock(&d->mu);
-    d->buf[i].pool = pool_of(pool); d->buf[i].pidx = pidx; d->buf[i].reg = 1; d->buf[i].filled = 0; d->buf[i].gen = 0; d->buf[i].filled_gen = 0;
+    d->buf[i].pool = pool_of(pool); d->buf[i].pidx = pidx; d->buf[i].reg = 1; d->buf[i].filled = 0; d->buf[i].gen = 0; d->buf[i].filled_gen = 0; d->buf[i].fence0 = 0;
     if (d->fcount < 8) { d->fifo[(d->fhead + d->fcount) % 8] = i; d->fcount++; } else LOG("[RED] nn::codec: acquirable queue full at register %u", i);
     pthread_mutex_unlock(&d->mu);
     return 0;
@@ -459,7 +459,7 @@ static void cv_drop_index(uint32_t *q, uint32_t *head, uint32_t *count, uint32_t
 static Result cv_dec_unreg(void *t, uint32_t i) {   // the buffer leaves the decoder: no longer acquirable, filled or waited for
     cv_dec *d = cv_of(t); if (!d || i >= CV_BUFS) return CV_R(2004);
     pthread_mutex_lock(&d->mu);
-    d->buf[i].reg = 0; d->buf[i].filled = 0; d->buf[i].pool = NULL; d->buf[i].gen++;
+    d->buf[i].reg = 0; d->buf[i].filled = 0; d->buf[i].pool = NULL; d->buf[i].gen++; d->buf[i].fence0 = 0;
     cv_drop_index(d->fifo, &d->fhead, &d->fcount, 8, i); cv_drop_index(d->pend, &d->phead, &d->pcount, CV_BUFS, i);
     pthread_mutex_unlock(&d->mu);
     return 0;
@@ -665,7 +665,8 @@ static Result cv_dec_acq(uint32_t *idx, cv_sync *sync, void *t) {
 static void cv_dec_rel(void *t, uint32_t i, cv_sync sync) {
     (void)sync; cv_dec *d = cv_of(t); if (!d || i >= CV_BUFS || !d->buf[i].reg) { LOG("[RED] nn::codec::Release…DecoderOutputBuffer index %u", i); return; }
     pthread_mutex_lock(&d->mu);
-    d->buf[i].gen++; d->buf[i].filled = 0;
+    d->buf[i].gen++; d->buf[i].filled = 0; d->buf[i].fence0 = 0;
+    cv_drop_index(d->pend, &d->phead, &d->pcount, CV_BUFS, i);   // given to the decoder already by a fence on its registration's handle (h_spt_request): queued once
     if (d->pcount < CV_BUFS) { d->pend[(d->phead + d->pcount) % CV_BUFS] = i; d->pcount++; }
     if (d->fcount < 8) { d->fifo[(d->fhead + d->fcount) % 8] = i; d->fcount++; } else LOG("[RED] nn::codec: acquirable queue full at release %u", i);
     drain(d, 0);
@@ -809,10 +810,11 @@ HLE_FORCE("_ZN2nn5codec3sdk34MakeDecodeImagePreferenceForCompatEttNS0_24VideoDec
 static bool sync_reached(const cv_sync *s) {
     if (s->magic == DM_SYNC_NEVER) return false;   // GameChat's camera pictures: no camera (hle_misc.c)
     if (s->magic != CV_SYNC) { static int once; if (!once++ && (s->magic || s->dec)) LOG("[RED] nn::codec: a sync handle the host did not make (%#x): signalled", s->magic); return true; }
-    if (!s->gen) return true;
     pthread_mutex_lock(&g_cv_mu);   // held until the decoder's lock is: FinalizeVp9Decoder cannot free it in between
     cv_dec *d = s->dec && s->dec <= 16 ? g_cv[s->dec - 1] : NULL;
     bool r = true;
+    if (!s->gen) { if (d && s->idx < CV_BUFS) { pthread_mutex_lock(&d->mu); if (d->buf[s->idx].fence0 && !d->buf[s->idx].gen) r = d->buf[s->idx].filled != 0; pthread_mutex_unlock(&d->mu); }   // a registration's handle: signalled, unless a fence on it gave the buffer to the decoder (h_spt_request)
+                   pthread_mutex_unlock(&g_cv_mu); return r; }
     if (d && s->idx < CV_BUFS) { pthread_mutex_lock(&d->mu); r = d->buf[s->idx].filled && d->buf[s->idx].filled_gen >= s->gen; if (!r && cv_stat_on()) d->st.none++; pthread_mutex_unlock(&d->mu); }
     pthread_mutex_unlock(&g_cv_mu);
     return r;
@@ -828,9 +830,32 @@ HLE_FORCE("_ZN2nn6syncpt3sdk25InitializeMultiWaitHolderEPNS_2os19MultiWaitHolder
     static void (*init)(void *, void *); if (!init && !(init = guest_sym("_ZN2nn2os25InitializeMultiWaitHolderEPNS0_19MultiWaitHolderTypeEPNS0_15SystemEventTypeE"))) die("nn::os::InitializeMultiWaitHolder(SystemEventType) missing");
     init(holder, e);
 }
+// A fence asked on a registration's handle (generation 0) gives that buffer to the decoder, and the fence fires once a picture is in it. The SDK's movie library (Mario Kart World
+// 1.8.0's subsdk0, Fire Emblem's and Wonder's of the same family) fences each registered frame at once (RegisterVideoFrame, subsdk0+0x3ae0) and, when the fence fires after
+// VideoDecoder::Start, reads the frame's properties and drops the frame for good if there is no picture (OnFence, subsdk0+0x4540); fired before Start, it releases the frame to the
+// decoder instead. With the registration's handle signalled at once, which of the two happened was a race between the library's event thread and the game thread's Start: Mario
+// Kart World's Grand Prix intro (VP9 2560x1440) lost both frames in 2 of 5 starts and stayed black, the game waiting on the movie. On the console registration hands the buffer to
+// the service, which signals the handle when it has written a picture. Players that only poll TryWaitNativeSync on that handle (no fence) keep the old answer: signalled
+static void spt_fence0(const cv_sync *s) {
+    pthread_mutex_lock(&g_cv_mu);
+    cv_dec *d = s->dec && s->dec <= 16 ? g_cv[s->dec - 1] : NULL;
+    if (d && s->idx < CV_BUFS) {
+        pthread_mutex_lock(&d->mu);
+        if (d->buf[s->idx].reg && !d->buf[s->idx].gen && !d->buf[s->idx].fence0 && !d->buf[s->idx].filled) {
+            d->buf[s->idx].fence0 = 1;
+            cv_drop_index(d->pend, &d->phead, &d->pcount, CV_BUFS, s->idx);
+            if (d->pcount < CV_BUFS) { d->pend[(d->phead + d->pcount) % CV_BUFS] = s->idx; d->pcount++; }
+            static int n; if (n++ < 4) LOG("[codec] %s decoder %u: a fence on buffer %u's registration handle: the buffer goes to the decoder, the fence fires with its first picture", k_cv_name[d->codec], d->id, s->idx);
+            drain(d, 0);
+        }
+        pthread_mutex_unlock(&d->mu);
+    }
+    pthread_mutex_unlock(&g_cv_mu);
+}
 HLE_FORCE("_ZN2nn6syncpt3sdk21RequestSyncPointEventEPNS1_18SyncPointEventTypeERKNS1_15SyncPointHandleE", "signalled when the decoder fills the awaited buffer",
           Result, h_spt_request, void *e, const cv_sync *s) {
     spt_unarm(e); hle_clear_system_event(e);
+    if (s->magic == CV_SYNC && !s->gen) spt_fence0(s);
     SPT(e)->want = *s; SPT(e)->armed = 1;
     pthread_mutex_lock(&g_spt_mu); int k = 0; while (k < 64 && g_spt[k]) k++; if (k < 64) g_spt[k] = e; pthread_mutex_unlock(&g_spt_mu);
     if (k == 64) { LOG("[RED] nn::syncpt: more than 64 armed events: signalled at once"); hle_signal_system_event(e); return 0; }
