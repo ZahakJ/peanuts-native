@@ -120,6 +120,9 @@ enum { OBS_UE_MALLOC = 21,                                       // Unreal's FMa
        // their profiles and host files (Switch 1 only; peanuts/upstream-dropped.txt). The numbers stay taken: a rewritten module may still name them
        // PEANUTS(plus): Ocarina of Time's gate comes back with its profile (Peanuts Native+ keeps it, peanuts/upstream-dropped.txt)
        OBS_OOT_WIDE = 31,                                               // Ocarina of Time (main v131072): 3D camera projections about to be read (register in the parameter bits 0-4) and the 2D layer sites (kind in bits 5 up: HUD, movie, save picture) (android/oot_wide.c)
+       // PEANUTS(plus): Donkey Kong Bananza's and Mario Kart World's gates come back with their profiles (Peanuts Native+ keeps them, peanuts/upstream-dropped.txt)
+       OBS_DKB_WIDE = 32,                                               // Donkey Kong Bananza (main v458752): the scene camera's updater about to be read (register in the parameter bits 0-4) and, by the kind in bits 5 up, the UI projection copies, a pane just sized and a layout just built (android/dkb_wide.c)
+       OBS_MKW_WIDE = 33,                                               // Mario Kart World (main 1.8.0): camera aspect stores (register in the parameter bits 0-4) and the 2D layer's projection reads (kind in bits 5 up) (android/mkw_wide.c)
        OBS_MAX = 35 };   // PEANUTS: 28-34 have no callback here (the Switch 2 games' gates, above)
 // A gate number's bits from 8 up are a parameter for its callback (OBS_REGION_GOT: the register that holds the address). Callbacks read the registers; a write to x0–x29 takes
 // effect when the gate returns (entry.S restores them from the frame), which OBS_STDALLOC_INIT and OBS_UE_REGION do

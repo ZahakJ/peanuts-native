@@ -13,8 +13,8 @@ VERSION=0.1.9-plus116 CODE=119
 # The release's games, in its order (its BuildConfig.NX_PROFILES)
 REL=$(sed -n 's/^nxGames=//p' "$REPO/android/app/gradle.properties")
 # Profiles in dm/games that the release leaves out: Smash Ultimate, Mario Galaxy 1 and 2, Hades II, Celeste, Stardew Valley, Octopath Traveler II, NieR:Automata,
-# Splatoon Raiders, Star Fox and Ocarina of Time (Switch 2, experimental: upstream Peanuts Native dropped its Switch 2 profiles in 0.1.9, peanuts/upstream-dropped.txt keeps this one)
-PLUS=01006A800016E000,010099C022B96000,0100FD8022DAA000,0100A00019DE0000,01002B30028F6000,0100E65002BB8000,0100A3501946E000,010056B015FE8000,0400380020056000,0400E88025B1A000,0400486024DEC000
+# Splatoon Raiders, Star Fox, Ocarina of Time, Donkey Kong Bananza, Mario Kart World and Fire Emblem Fortune's Weave (Switch 2, experimental: upstream Peanuts Native dropped its Switch 2 profiles in 0.1.9, peanuts/upstream-dropped.txt no longer lists these)
+PLUS=01006A800016E000,010099C022B96000,0100FD8022DAA000,0100A00019DE0000,01002B30028F6000,0100E65002BB8000,0100A3501946E000,010056B015FE8000,0400380020056000,0400E88025B1A000,0400486024DEC000,040074A01BF12000,0400C3F00006E000,04007EF01F8AE000
 case ",$REL," in *,0400380020056000,*) echo "[RED] the release list has Splatoon Raiders already: drop it from PLUS"; exit 1 ;; esac
 if [ -n "${PLUS_STAGE:-}" ] || [ ! -f "$W/stage/lib/libdmsh_xlate.so" ]; then zsh "$REPO/peanuts/scripts/ondevice-stage.sh" "$W" "${PLUS_STAGE:-all}"; fi
 [ -f "$K/peanutsplus.jks" ] && [ -f "$K/password.txt" ] || { echo "[RED] no $K/peanutsplus.jks or password.txt"; exit 1; }
