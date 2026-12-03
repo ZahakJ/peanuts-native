@@ -83,6 +83,61 @@ static int mt_lines(const char *path, mt_line_fn fn, void *ctx) {
     return k == 0;
 }
 
+
+// PEANUTS(plus): DM_MEM_CENSUS=<s> (live; 0 = off): every that many seconds, with the periodic memory line, the live heap blocks by size (bionic's malloc_iterate over the
+// scudo regions, malloc_disable around it, nothing allocated meanwhile): the sizes holding the most bytes and the sizes that grew most since the census before. A leak of
+// one kind of block shows as one size growing (an idle game's host heap grew 4-43 MB a minute until scudo ran out of room; heapprofd lost the client after one dump)
+#include <dlfcn.h>
+typedef int (*mt_iter_fn)(uintptr_t, size_t, void (*)(uintptr_t, size_t, void *), void *);
+enum { MTC_SLOTS = 8192, MTC_RANGES = 16384 };
+static struct { uint32_t size; uint32_t n; uint64_t bytes; } g_mtc[MTC_SLOTS], g_mtc_prev[MTC_SLOTS];
+static int g_mtc_over;
+static void mtc_cb(uintptr_t base, size_t size, void *arg) {
+    (void)base; (void)arg; uint32_t sz = size > 0xffffffffu ? 0xffffffffu : (uint32_t)size, h = (sz * 2654435761u) & (MTC_SLOTS - 1);
+    for (int k = 0; k < 64; k++, h = (h + 1) & (MTC_SLOTS - 1)) {
+        if (!g_mtc[h].n) { g_mtc[h].size = sz; g_mtc[h].n = 1; g_mtc[h].bytes = size; return; }
+        if (g_mtc[h].size == sz) { g_mtc[h].n++; g_mtc[h].bytes += size; return; }
+    }
+    g_mtc_over++;
+}
+static uint64_t mtc_prev_bytes(uint32_t sz, uint32_t *n) {
+    uint32_t h = (sz * 2654435761u) & (MTC_SLOTS - 1);
+    for (int k = 0; k < 64; k++, h = (h + 1) & (MTC_SLOTS - 1)) { if (!g_mtc_prev[h].n) break; if (g_mtc_prev[h].size == sz) { *n = g_mtc_prev[h].n; return g_mtc_prev[h].bytes; } }
+    *n = 0; return 0;
+}
+static void mt_census(void) {
+    static mt_iter_fn it; static void (*dis)(void), (*en)(void); static int tried;
+    if (!tried) { tried = 1; it = (mt_iter_fn)dlsym(RTLD_DEFAULT, "malloc_iterate"); dis = (void (*)(void))dlsym(RTLD_DEFAULT, "malloc_disable"); en = (void (*)(void))dlsym(RTLD_DEFAULT, "malloc_enable");
+                  if (!it || !dis || !en) LOG("[RED] [mem] census: malloc_iterate / malloc_disable / malloc_enable not found: no census"); }
+    if (!it || !dis || !en) return;
+    static char buf[4 << 20]; static uintptr_t rlo[MTC_RANGES], rhi[MTC_RANGES]; int nr = 0;
+    int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC); if (fd < 0) return;
+    size_t got = 0; ssize_t r; while (got < sizeof buf - 1 && (r = read(fd, buf + got, sizeof buf - 1 - got)) > 0) got += (size_t)r; close(fd); buf[got] = 0;
+    for (char *l = buf; l && *l && nr < MTC_RANGES; ) { char *e = strchr(l, '\n'); if (e) *e = 0;
+        if (strstr(l, "[anon:scudo:") || strstr(l, "[anon:libc_malloc]")) { unsigned long long a, b; if (sscanf(l, "%llx-%llx", &a, &b) == 2) { rlo[nr] = (uintptr_t)a; rhi[nr] = (uintptr_t)b; nr++; } }
+        l = e ? e + 1 : NULL; }
+    memcpy(g_mtc_prev, g_mtc, sizeof g_mtc);
+    static int runs; int have_prev = runs++ > 0;
+    memset(g_mtc, 0, sizeof g_mtc); g_mtc_over = 0;
+    uint64_t t0 = mt_now();
+    dis(); for (int i = 0; i < nr; i++) it(rlo[i], rhi[i] - rlo[i], mtc_cb, NULL); en();
+    double ms = (mt_now() - t0) / 1e6;
+    uint64_t tot = 0, cnt = 0; for (int i = 0; i < MTC_SLOTS; i++) { tot += g_mtc[i].bytes; cnt += g_mtc[i].n; }
+    // the top sizes by bytes, then by growth since the last census (selection over the table: 12 rows each, no allocation)
+    char top[1400], grow[1400]; size_t to = 0, go = 0; top[0] = grow[0] = 0;
+    static uint8_t used[MTC_SLOTS];
+    memset(used, 0, sizeof used);
+    for (int row = 0; row < 12; row++) { int best = -1; for (int i = 0; i < MTC_SLOTS; i++) if (g_mtc[i].n && !used[i] && (best < 0 || g_mtc[i].bytes > g_mtc[best].bytes)) best = i;
+        if (best < 0) break; used[best] = 1; to += (size_t)snprintf(top + to, to < sizeof top ? sizeof top - to : 0, " %u B x%u %.1f MiB;", g_mtc[best].size, g_mtc[best].n, g_mtc[best].bytes / 1048576.0); if (to >= sizeof top) to = sizeof top - 1; }
+    if (have_prev) { memset(used, 0, sizeof used);
+        for (int row = 0; row < 12; row++) { int best = -1; int64_t bd = 0;
+            for (int i = 0; i < MTC_SLOTS; i++) if (g_mtc[i].n && !used[i]) { uint32_t pn; int64_t d = (int64_t)g_mtc[i].bytes - (int64_t)mtc_prev_bytes(g_mtc[i].size, &pn); if (d > bd) { bd = d; best = i; } }
+            if (best < 0) break; used[best] = 1; uint32_t pn; mtc_prev_bytes(g_mtc[best].size, &pn);
+            go += (size_t)snprintf(grow + go, go < sizeof grow ? sizeof grow - go : 0, " %u B %+d (%+.2f MiB);", g_mtc[best].size, (int)g_mtc[best].n - (int)pn, bd / 1048576.0); if (go >= sizeof grow) go = sizeof grow - 1; } }
+    LOG("[mem] census: %llu live heap blocks, %.1f MiB in %d scudo ranges (%.0f ms with the heap held%s); most bytes:%s", (unsigned long long)cnt, tot / 1048576.0, nr, ms,
+        g_mtc_over ? ", some sizes not counted: table full" : "", top);
+    if (have_prev) LOG("[mem] census: grew most since the census before:%s", grow);
+}
 // ---------- The memory line ----------
 typedef struct { vkmt_acc a; uint64_t lo, hi; } mt_sctx;
 static void mt_smaps_line(void *c, const char *s, const char *e) { mt_sctx *x = c; vkmt_acc_line(&x->a, s, e, x->lo, x->hi); }
@@ -105,7 +160,8 @@ static void mt_line(const vkmt_sys *s, int level, const char *why) {
     int ni = 0; uint32_t nsb = 0; uint64_t img = vka_tex_mem_nolock(&ni), pl = vka_mem_placed_nolock(), scr = vka_scratch_bytes(&nsb), sp = vks_bytes_nolock(), fb = vka_fileback_bytes();
     static int kg = -1; uint64_t ku = kg ? mt_kgsl_file("gpumem_unmapped") : UINT64_MAX, km = kg ? mt_kgsl_file("gpumem_mapped") : UINT64_MAX;
     if (kg < 0) kg = ku != UINT64_MAX;
-    char kgl[96] = ""; if (ku != UINT64_MAX) snprintf(kgl, sizeof kgl, "; kgsl GPU memory %.0f mapped, %.0f not mapped (in no resident set)", km / (double)VKMT_MIB, ku / (double)VKMT_MIB);
+    struct mallinfo mi = mallinfo();   // PEANUTS(plus): the heap's own count of the bytes in live blocks, against the scudo regions' resident pages ("malloc" above)
+    char kgl[160] = ""; size_t kgo = (size_t)snprintf(kgl, sizeof kgl, "; malloc in use %.0f MiB (mallinfo)", (double)mi.uordblks / VKMT_MIB); if (ku != UINT64_MAX) snprintf(kgl + kgo, sizeof kgl - kgo, "; kgsl GPU memory %.0f mapped, %.0f not mapped (in no resident set)", km / (double)VKMT_MIB, ku / (double)VKMT_MIB);
     static const char *lv[] = {"idle", "gentle", "urgent"};
     LOG("[mem] process (%s): %.0f MiB resident (anon %.0f, file %.0f, shmem %.0f), %.0f swapped; by kind (MiB resident): %s; swapped: guest %.0f, other %.0f (%ld maps, %.0f ms%s)%s; "
         "guest heap %.2f GiB open, alias %.2f GiB mapped; vk images %.0f MiB (%d), placed pools %.0f, scratch %.0f, sparse %.0f, file-backed pools %.0f; "
@@ -377,6 +433,8 @@ static void *mt_main(void *arg) {
             else if (step && d >= step && now - last_line >= 5000000000ull) why = s.rss > last_rss ? "it grew" : "it shrank";
             else if (level == VKMT_URGENT && last_level != VKMT_URGENT && now - last_urgent_line >= 10000000000ull) { why = "the pager turned urgent"; last_urgent_line = now; }
             if (why) { mt_line(&s, level, why); last_line = now; last_rss = s.rss; }
+            { static uint64_t last_census; int cs = VKA_ENV("DM_MEM_CENSUS", 0);   // PEANUTS(plus): the heap census (above)
+              if (cs > 0 && (!last_census || now - last_census >= (uint64_t)cs * 1000000000ull)) { last_census = now; mt_census(); } }
         }
         // plus60: the chunks are looked at every 2 s while the pager is idle too (DM_MEM_TRIM_OBSERVE), so each one's calm time is known when it is needed
         uint32_t now_ds = (uint32_t)((now - t_start) / 100000000ull), quiet = (uint32_t)VKA_ENV("DM_MEM_TRIM_QUIET_S", 8) * 10;
