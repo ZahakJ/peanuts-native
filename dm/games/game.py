@@ -224,7 +224,7 @@ def header(g):
         vko |= VK_OPT_BITS[w]
     vkt = ' '.join(g.get('vk_tune', '').split())   # PEANUTS(plus): Android: defaults of the replay's DM_VK_* switches (vka_ctl.c tune_find; the environment, env.txt and live control win)
     for kv in vkt.split():
-        if not re.fullmatch(r'DM_(VK|MEM)_[A-Z0-9_]+=[0-9A-Za-z_.,:+-]+', kv): sys.exit(f'{g.id}: vk_tune takes DM_VK_<NAME> or DM_MEM_<NAME>=<value> pairs (VKA_ENV switches of the replay and its pager) (letters, digits, . , : + - _): {kv}')   # PEANUTS(plus)
+        if not re.fullmatch(r'DM_(VK|MEM|LSFG)_[A-Z0-9_]+=[0-9A-Za-z_.,:+-]+', kv): sys.exit(f'{g.id}: vk_tune takes DM_VK_<NAME>, DM_MEM_<NAME> or DM_LSFG_<NAME>=<value> pairs (VKA_ENV switches of the replay, its pager and frame generation) (letters, digits, . , : + - _): {kv}')   # PEANUTS(plus)
     if len(vkt) > 511: sys.exit(f'{g.id}: vk_tune is {len(vkt)} characters, at most 511')   # PEANUTS(plus)
     vcr = g.get('vconv_range', 'off')   # vertex attributes converted on the CPU only over the vertices each draw reads (nvn_mtl.m vc_draw_range): on / off
     if vcr not in ('on', 'off'): sys.exit(f'{g.id}: vconv_range must be on or off: {vcr}')
