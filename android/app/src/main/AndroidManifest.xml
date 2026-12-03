@@ -32,6 +32,7 @@
         android:largeHeap="true"
         android:appCategory="game"
         android:hasFragileUserData="true">
+        <profileable android:shell="true" />   <!-- PEANUTS(plus): heapprofd / simpleperf from adb shell on user builds (the host's native heap over long sessions) -->
         <service android:name="dev.peanuts.GameHold" android:exported="false" android:process=":game" android:foregroundServiceType="mediaPlayback" />   <!-- PEANUTS: keeps the game's process in the foreground group while the Thor's lid is closed -->
         <activity android:name="dev.peanuts.CompanionScreen" android:exported="false" android:process=":game" android:taskAffinity="dev.peanuts.companion" android:launchMode="singleInstance" android:excludeFromRecents="true" android:noHistory="true" android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density" />   <!-- PEANUTS: the companion on the built-in display while Swap screens moved the game (dev.peanuts.Screens, #131) -->
         <activity android:name="dev.peanuts.mii.MiiActivity" android:label="Peanuts Miis" android:exported="false" android:theme="@style/Theme.Banana" />   <!-- PEANUTS: the player's own Miis (Settings › Miis) -->
