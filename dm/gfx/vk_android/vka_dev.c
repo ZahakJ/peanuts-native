@@ -99,6 +99,25 @@ static void compile_trace(const char *kind, uint64_t begin, uint64_t end, VkResu
          (unsigned long long)begin, (unsigned long long)end, (unsigned long long)(end - begin), (long)gettid(), (int)result, count, bytes);
 }
 static PFN_vkCreateShaderModule g_csm; static PFN_vkCreateGraphicsPipelines g_cgp; static PFN_vkCreateComputePipelines g_ccp;
+// PEANUTS(plus): the device's host allocations through our callbacks (DM_VK_DEV_ALLOC, default 1; read at device creation). Turnip T30 (PurpleVK 26.3.0-devel
+// git-62ac221a33) allocates u_trace_submission_data ? 32 : 0 bytes in kgsl_queue_submit (vulkan.purple.so+0xae9ef4) and never frees the zero-size block: with the
+// driver's default allocator that is malloc(0), a real 16-32 B chunk on every queue submission (the replay submits a frame in 29-70 parts). An idle Donkey Kong Bananza
+// kept ~100,000 of them more a minute (DM_MEM_ZTRACE), +3.4 MiB a minute, and after 6.5 h the heap (5.9 GiB) ran out of memory maps and the game died. Here a
+// zero-size request gets one shared static address that is never written (nothing can be written into 0 bytes) and whose free does nothing; every other request is the
+// default allocator's (malloc, or posix_memalign above 16-byte alignment; realloc ignores alignment as Mesa's vk_default_realloc does)
+static _Alignas(64) unsigned char g_dev_zero[64];
+static void *VKAPI_CALL da_alloc(void *ud, size_t size, size_t align, VkSystemAllocationScope sc) {
+    (void)ud; (void)sc; if (!size) return g_dev_zero;
+    if (align <= 16) return malloc(size);
+    void *p = NULL; return posix_memalign(&p, align < sizeof(void *) ? sizeof(void *) : align, size) ? NULL : p;
+}
+static void *VKAPI_CALL da_realloc(void *ud, void *o, size_t size, size_t align, VkSystemAllocationScope sc) {
+    (void)ud; (void)align; (void)sc; if (o == (void *)g_dev_zero) o = NULL;
+    if (!size) { free(o); return NULL; }
+    return realloc(o, size);
+}
+static void VKAPI_CALL da_free(void *ud, void *m) { (void)ud; if (m && m != (void *)g_dev_zero) free(m); }
+static const VkAllocationCallbacks g_dev_alloc = {NULL, da_alloc, da_realloc, da_free, NULL, NULL};
 static VkResult VKAPI_CALL fp_csm(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *m) {
     uint64_t f = vka_fp_host(NULL), begin = g_compile_trace ? now_ns() : 0;
     VkResult r = g_csm(d, ci, a, m); uint64_t end = g_compile_trace ? now_ns() : 0;
@@ -321,7 +340,9 @@ static int init_once(void) {
     VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = V.qf, .queueCount = 1, .pQueuePriorities = &prio};
     VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f2, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci, .enabledExtensionCount = ndext, .ppEnabledExtensionNames = dext};
     void vka_kgsl_before(int has_ext), vka_kgsl_after(int has_hint); vka_kgsl_before(x_ph);   // the kernel contexts the device's queue gets (the KGSL floor below)
-    if ((r = vk.vkCreateDevice(V.pd, &dci, NULL, &V.dev))) { VRED("vkCreateDevice %d", r); return 0; }
+    const VkAllocationCallbacks *dac = VKA_ENV("DM_VK_DEV_ALLOC", 1) ? &g_dev_alloc : NULL;   // PEANUTS(plus): zero-size allocations (above)
+    if ((r = vk.vkCreateDevice(V.pd, &dci, dac, &V.dev))) { VRED("vkCreateDevice %d", r); return 0; }
+    if (dac) VLOG("device allocator: the host's (a zero-size allocation gets one shared address and is never kept: DM_VK_DEV_ALLOC=0 the driver's own)");
 #define D(f) vk.f = (PFN_##f)vk.vkGetDeviceProcAddr(V.dev, #f);
     VKA_DEVICE_FNS(D)
 #undef D
