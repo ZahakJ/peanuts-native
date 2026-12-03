@@ -90,22 +90,24 @@ JNIEXPORT jint JNICALL Java_dev_peanuts_Bridge_shownTimes(JNIEnv *env, jclass cl
     return (jint)m;
 }
 // out: [0] game frames a second, [1] frames shown a second (generated ones too), [2] GPU ms a frame (p50 over the last pace window), [3] the replay's CPU ms a frame,
-// [4] the pager's level (0 idle, 1 gentle, 2 urgent), [5] pipeline compile ms a frame, [6] the panel's refresh in ms, [7] the frame step's hold in vsyncs (0 none).
-// -1 for a figure not known. Returns 8 (fewer if out is shorter)
+// [4] the pager's level (0 idle, 1 gentle, 2 urgent), [5] pipeline compile ms a frame, [6] the panel's refresh in ms, [7] the frame step's hold in vsyncs (0 none),
+// [8] the game's real target frame rate (nvn_game_fps: 60 at interval 1, 30 at interval 2 or a cap of 30, the cap otherwise). -1 for a figure not known. Returns 9 (fewer if out is shorter)
 int nxhost_fps(float *out, int n) __attribute__((weak));
 void vka_pace_pub(float *out, int n) __attribute__((weak));
 uint64_t vka_panel_vsync(void) __attribute__((weak));
 int nvn_fstep_hold(void) __attribute__((weak));
+int nvn_game_fps(void) __attribute__((weak));
 JNIEXPORT jint JNICALL Java_dev_peanuts_Bridge_paceStats(JNIEnv *env, jclass cls, jfloatArray out) {
     (void)cls;
     if (!out) return 0;
-    float v[8] = {-1, -1, -1, -1, -1, -1, -1, -1}, f[6], p[4] = {-1, -1, -1, -1};
+    float v[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1}, f[6], p[4] = {-1, -1, -1, -1};
     if (nxhost_fps && nxhost_fps(f, 6)) { v[0] = f[0]; v[1] = f[1]; }
     if (vka_pace_pub) vka_pace_pub(p, 4);
     v[2] = p[0]; v[3] = p[1]; v[4] = p[2]; v[5] = p[3];
     if (vka_panel_vsync) { uint64_t r = vka_panel_vsync(); v[6] = r ? (float)(r / 1e6) : -1; }
     if (nvn_fstep_hold) v[7] = (float)nvn_fstep_hold();
-    jsize n = (*env)->GetArrayLength(env, out); if (n > 8) n = 8;
+    if (nvn_game_fps) { int c = nvn_game_fps(); v[8] = c > 0 ? (float)c : -1; }   // PEANUTS(plus): frames.json cap_fps (Tandem's Monitor)
+    jsize n = (*env)->GetArrayLength(env, out); if (n > 9) n = 9;
     (*env)->SetFloatArrayRegion(env, out, 0, n, v);
     return (jint)n;
 }

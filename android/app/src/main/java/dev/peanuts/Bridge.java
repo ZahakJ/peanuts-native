@@ -32,7 +32,7 @@ public final class Bridge {
     public static native int frameTimes(float[] out);
     /** PEANUTS(plus): how long each frame stayed on screen (the panel's present times; generated frames too), oldest first, ms; how many written */
     public static native int shownTimes(float[] out);
-    /** PEANUTS(plus): game fps, shown fps, GPU ms, replay CPU ms, pager level, compile ms a frame, refresh ms, frame-step hold (-1 unknown); how many written */
+    /** PEANUTS(plus): game fps, shown fps, GPU ms, replay CPU ms, pager level, compile ms a frame, refresh ms, frame-step hold, the game's target fps (nvn_game_fps) (-1 unknown); how many written */
     public static native int paceStats(float[] out);
     /** PEANUTS(plus): a line into the game's log (overlay/FramesFile: frames.json every 30 s) */
     public static native void frameLog(String line);

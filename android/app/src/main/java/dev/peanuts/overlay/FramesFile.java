@@ -30,7 +30,7 @@ public final class FramesFile {
     private static int ticks, lastN;
     private static long seq, lastNs, lastWriteNs;
     private static String figures = "";
-    private static final float[] frames = new float[WINDOW], last = new float[WINDOW], shown = new float[WINDOW], pace = new float[8], jud = new float[3];
+    private static final float[] frames = new float[WINDOW], last = new float[WINDOW], shown = new float[WINDOW], pace = new float[9], jud = new float[3];
 
     private FramesFile() {}
 
@@ -75,6 +75,7 @@ public final class FramesFile {
             PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
             if (pm != null) thermal = pm.getCurrentThermalStatus();
             figures = figures(frames, n, shown, sn, pace, pn, GameStats.throttle(thermal, headroom, Float.NaN));
+            figures += capFps(pn > 8 ? pace[8] : -1f);   // PEANUTS(plus): the game's real target (nvn_game_fps), for Tandem's Monitor
             figures += generated(dev.nxnative.android.FrameGenBridge.generatedFps());   // PEANUTS(plus): frame generation's frames, never part of game_fps
             if (ticks % (30 * FIGURES_EVERY) == 1) Bridge.frameLog("{\"schema\":1,\"written\":" + System.currentTimeMillis() + figures + "}");   // the game's log too, every 30 s (checked against the pace lines)
         }
@@ -95,6 +96,13 @@ public final class FramesFile {
     static String generated(float fps) {
         if (Float.isNaN(fps) || fps < 0f || Float.isInfinite(fps)) return "";
         return ",\"generated_fps\":" + String.format(java.util.Locale.ROOT, "%.1f", fps);
+    }
+
+    /** PEANUTS(plus): ",\"cap_fps\":n", the frame rate the game really aims at (Bridge.paceStats [8], nvn_game_fps: 60 at interval 1, 30 at interval 2 or a cap of 30,
+     *  the cap otherwise), else nothing. target_fps stays as it was (the hold or the frame times' guess) */
+    static String capFps(float cap) {
+        if (Float.isNaN(cap) || cap <= 0f || cap > 1000f) return "";
+        return ",\"cap_fps\":" + Math.round(cap);
     }
 
     /** Schema 1's figures from the rings (GameStats.figures has the format, GameStats.framesJson its JVM test) */
