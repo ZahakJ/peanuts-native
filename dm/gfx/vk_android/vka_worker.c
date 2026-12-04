@@ -64,12 +64,15 @@ static void aff_set(pid_t tid, unsigned mask) {
     if (sched_setaffinity(tid, sizeof cs, &cs)) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VRED("sched_setaffinity(%d, %#x): errno %d", (int)tid, mask, errno); }
 }
 static void aff_check(void) {
-    static unsigned r_was, a_was;
+    static unsigned r_was, a_was, a_was_r;
     unsigned r = (unsigned)VKA_ENV("DM_VK_AFF_REPLAY", 0), a = (unsigned)VKA_ENV("DM_VK_AFF_ALL", 0);
     if (a != a_was) { a_was = a; if (a) { DIR *d = opendir("/proc/self/task"); struct dirent *e; int n = 0;
             while (d && (e = readdir(d))) if (e->d_name[0] != '.') { aff_set((pid_t)atoi(e->d_name), a); n++; }
             if (d) closedir(d); VLOG("DM_VK_AFF_ALL=%#x: %d threads", a, n); } }
-    if (r != r_was) { r_was = r; if (r) { aff_set(0, r); VLOG("DM_VK_AFF_REPLAY=%#x", r); } }
+    // PEANUTS(plus): the replay's mask is set again after DM_VK_AFF_ALL (which covers this thread too) and every 256 jobs: on Mario Kart World a mask set once did not
+    // hold (the thread was seen on cpus 5-6), a cpuset move resets it
+    static unsigned jobs; int again = r && (a != a_was_r || !(++jobs & 255)); a_was_r = a;
+    if (r != r_was || again) { int log = r != r_was; r_was = r; if (r) { aff_set(0, r); if (log) VLOG("DM_VK_AFF_REPLAY=%#x", r); } }
 }
 // ---------- Queue dependencies (vka_qsched.h), on the worker thread ----------
 uint64_t vka_rp_sub_commit_sig(uint64_t reserved, uint64_t signal);   // vka_exec.c
