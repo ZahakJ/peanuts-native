@@ -1133,7 +1133,7 @@ static int present_one(const pq_item *it) {
         // as in vka_fg_frame: a game on the host's 120 Hz tick held to 60 fps declares 8.3 ms, went out untimed and landed 1 and 3 refreshes apart. The lines below
         // remain for frame generation, for periods that are no whole number of refreshes, and until the grid is measured
         uint64_t grid = 0;
-        if (!g_fg_on && it->ticket && g_panel.period && VKA_ENV("DM_VK_PRESENT_GRID", 1)) {
+        if (!g_fg_on && !g_fg_rep && it->ticket && g_panel.period && VKA_ENV("DM_VK_PRESENT_GRID", 1)) {
             int nxhost_fps_limit_get(void) __attribute__((weak));
             int lim = &nxhost_fps_limit_get ? nxhost_fps_limit_get() : 0, late = 0; uint64_t per = period;
             if (lim > 0 && per < 1000000000ull / (uint64_t)lim) per = 1000000000ull / (uint64_t)lim;
@@ -1166,7 +1166,7 @@ static int present_one(const pq_item *it) {
         // DM_VK_PRESENT_LOCK (live, default 1): a game frame whose period is a whole number of the panel's measured refreshes is handed to vkQueuePresentKHR at its release time
         // on the grid (vka_panel.h vkql_release): the present thread sleeps until then without the queue lock, and the frame goes with no desired present time (the system
         // showed 90 % of the frames about 57 ms before the desired time on an AYN Thor, so the time of the hand-over is what places a frame). Not with frame generation
-        if (it->ticket && !g_fg_on && g_panel.period && g_panel.last && VKA_ENV("DM_VK_PRESENT_LOCK", 1)) {
+        if (it->ticket && !g_fg_on && !g_fg_rep && g_panel.period && g_panel.last && VKA_ENV("DM_VK_PRESENT_LOCK", 1)) {
             uint32_t hold = vkpanel_hold(period, g_panel.period);
             if (hold) {
                 uint64_t t = vkql_release(&g_ql, g_panel.last, g_panel.period, hold, now_ns());
@@ -1241,6 +1241,11 @@ static void *present_main(void *arg) {
         // desired times did not place them: frames whose GPU work still ran at their time were shown late (the generated one a refresh before its game frame, 1 / 3
         // refreshes, fg105-on), and anchoring the times later (fg_lead) made the compositor drop frames (14.9 shown a second, fg109-lead)
         g_fg_rep = ng && g_refresh_ns && VKA_ENV("DM_VK_FG_REPEAT", 1);
+        // PEANUTS(plus): DM_VK_PRESENT_REPEAT (live, default 0; a profile's vk_tune may set it): without frame generation too, a game frame that stays on screen for two or more
+        // refreshes is presented once a refresh, as fg_repeat does, with no desired time and no present lock: FIFO's queue then drains at the panel's rate instead of the game's.
+        // At the grid and lock's 30 fps (2 refreshes a frame) on the AYN Thor a game frame took 97-114 ms from its fill to the screen (the swapchain's 4 images queued
+        // at 30 a second), with frame generation (60 presents a second) 37-41 ms (Mario Kart World free roam)
+        if (!ng && g_refresh_ns && it.period * 1e9 >= 1.5 * (double)g_refresh_ns && VKA_ENV("DM_VK_PRESENT_REPEAT", 0)) g_fg_rep = 1;
         double each = hold > game_period / (ng + 1) ? hold : game_period / (ng + 1);   // the pacer's hold (the measured interval), else the declared period
         int reps = g_fg_rep ? (int)(each * 1e9 / (double)g_refresh_ns + 0.5) : 1; if (reps < 1) reps = 1; if (reps > 4) reps = 4;
         static uint32_t repn;
