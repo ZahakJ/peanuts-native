@@ -57,15 +57,36 @@ int vka_worker_on(void) {
 }
 // Core placement experiments (live, CPU masks as decimal numbers, 0 = leave as is: 192 = cpus 6-7): DM_VK_AFF_REPLAY for this thread, DM_VK_AFF_ALL for every thread of the process (read at each job)
 #include <sched.h>
+#include <unistd.h>
+#include <stdio.h>
 #include <dirent.h>
 #include <errno.h>
 static void aff_set(pid_t tid, unsigned mask) {
     cpu_set_t cs; CPU_ZERO(&cs); for (int c = 0; c < 32; c++) if (mask >> c & 1) CPU_SET(c, &cs);
     if (sched_setaffinity(tid, sizeof cs, &cs)) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VRED("sched_setaffinity(%d, %#x): errno %d", (int)tid, mask, errno); }
 }
+// PEANUTS(plus): the CPUs of the highest capacity (cpu_capacity; the prime core: the AYN Thor's cpu7, X3 at 3.19 GHz, against 2.8 GHz A715s), 0 when unknown or all equal
+static unsigned prime_mask(void) {
+    static int done; static unsigned m;
+    if (done) return m;
+    done = 1; unsigned cap[32] = {0}, top = 0, low = ~0u; int n = 0;
+    for (int c = 0; c < 32; c++) {
+        char p[96]; snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cpu_capacity", c);
+        FILE *f = fopen(p, "r"); if (!f) break;
+        if (fscanf(f, "%u", &cap[c]) != 1) cap[c] = 0;
+        fclose(f); n = c + 1; if (cap[c] > top) top = cap[c]; if (cap[c] < low) low = cap[c];
+    }
+    for (int c = 0; c < n; c++) if (top && cap[c] == top && top != low) m |= 1u << c;
+    VLOG("cpu: prime cores %#x of %d (capacities top %u, lowest %u)", m, n, top, low == ~0u ? 0 : low);
+    return m;
+}
+static unsigned all_mask(void) { long n = sysconf(_SC_NPROCESSORS_CONF); return n >= 32 ? ~0u : (1u << n) - 1; }
 static void aff_check(void) {
     static unsigned r_was, a_was, a_was_r;
     unsigned r = (unsigned)VKA_ENV("DM_VK_AFF_REPLAY", 0), a = (unsigned)VKA_ENV("DM_VK_AFF_ALL", 0);
+    // PEANUTS(plus): -1 names the prime cores (replay: on them; all: every thread off them, so the replay has them alone); nothing when the device has none
+    if (r == ~0u) r = prime_mask();
+    if (a == ~0u) { unsigned pm = prime_mask(); a = pm ? all_mask() & ~pm : 0; }
     if (a != a_was) { a_was = a; if (a) { DIR *d = opendir("/proc/self/task"); struct dirent *e; int n = 0;
             while (d && (e = readdir(d))) if (e->d_name[0] != '.') { aff_set((pid_t)atoi(e->d_name), a); n++; }
             if (d) closedir(d); VLOG("DM_VK_AFF_ALL=%#x: %d threads", a, n); } }
