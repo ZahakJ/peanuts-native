@@ -1278,6 +1278,10 @@ uint64_t vka_present_reserve(void) {
     pthread_mutex_lock(&g_pmu);
     if (!g_thread_up) { uint64_t tk = ++g_pq_in; g_pq_read = g_pq_done = g_pq_fill = tk; pres_note(tk, -1); pthread_mutex_unlock(&g_pmu); return tk; }
     while (g_pq_in - g_pq_read >= PQ) pthread_cond_wait(&g_pcv, &g_pmu);
+    // PEANUTS(plus): DM_VK_PRESENT_AHEAD=<frames> (live, default 0 = off): the game's present waits until at most that many of its frames are reserved and not yet handed to
+    // the display, so it cannot run its window textures' worth of frames ahead of the screen. At the 30 cap with the present lock, Mario Kart World on the AYN Thor ran
+    // ~3 frames ahead: 105-110 ms from a frame's fill to the screen
+    { int ah = VKA_ENV("DM_VK_PRESENT_AHEAD", 0); if (ah > 0) while (g_pq_in - g_pq_done >= (uint64_t)ah && g_thread_up) pthread_cond_wait(&g_pcv, &g_pmu); }
     uint64_t tk = ++g_pq_in;
     pthread_mutex_unlock(&g_pmu);
     return tk;
