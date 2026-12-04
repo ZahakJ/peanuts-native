@@ -708,6 +708,13 @@ uint64_t mtl_upload_bytes(void) { return atomic_load(&g_up_bytes); }
 // New images (vka_tex_get: the search for one to share, the cache's prune, the image, its memory and its first content, the uploads above included), cumulative: the
 // [longframe] line's "new images" (vka_perf.c mtl_frame_extra), which tells a frame of many first texture uses from one of slow uploads
 static _Atomic uint64_t g_new_ns, g_new_n;
+// PEANUTS(plus): DM_VK_NEWIMG_PROF=1 (live): where a new image's time goes (the cache's prunes, the image and its memory, its first content), one line every 256 new images
+static uint64_t g_np[5], g_npn;   // prune (linger + cache), create, first use, other; under g_tmu
+static void newimg_prof(uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3, uint64_t t4) {   // start, prunes done, image made, bookkeeping done, first content done
+    g_np[0] += t1 - t0; g_np[1] += t2 - t1; g_np[2] += t4 - t3; g_np[3] += t3 - t2; g_npn++;
+    if (g_npn >= 256) { VLOG("new images: %llu, ms each: prunes %.3f, image and memory %.3f, first content %.3f, the rest %.3f (DM_VK_NEWIMG_PROF)", (unsigned long long)g_npn,
+                              g_np[0] / 1e6 / g_npn, g_np[1] / 1e6 / g_npn, g_np[2] / 1e6 / g_npn, g_np[3] / 1e6 / g_npn); memset(g_np, 0, sizeof g_np); g_npn = 0; }
+}
 void vka_tex_new_stats(uint64_t *n, uint64_t *ns) { *n = atomic_load_explicit(&g_new_n, memory_order_relaxed); *ns = atomic_load_explicit(&g_new_ns, memory_order_relaxed); }
 // mem_any over guest storage: pages the guest has not mapped are skipped (inaccessible; they read as zeros: unmapped_content)
 static int mem_any_mapped(const uint8_t *c, const tex_t *t) {
@@ -2215,16 +2222,19 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
                      (unsigned long long)t->serial, f.vk, f.bpb, f.kind, t->d.target, t->d.width, t->d.height, t->d.depth, t->d.levels, t->d.samples);
             }
         }
+        uint64_t tp1 = 0, tp2 = 0, tp3 = 0;   // (DM_VK_NEWIMG_PROF)
         if (!im) {
             t_new = now_ns();
             linger_prune_locked();   // PEANUTS: lingering images past their frames go (linger_keep)
             vka_tex_prune_locked();
+            tp1 = now_ns();
             mode = first_mode(t, &f, cpuw_take(t->serial, 0));
             soft = !base && soft_want(t, &f, mode);
             g_zwant = mode == ST_ZERO && !(t->d.flags & NVN_TEXTURE_FLAGS_IMAGE);   // (size: vkz_candidate)
             im = img_create(t, &f, soft ? soft_levels(d_levels_of(t)) : base);
             g_zwant = 0;
             if (im && soft) soft_note(im, t);   // (a soft texture: from level 1, "Soft textures" above)
+            tp2 = now_ns();
         }
         if (im && !im->inited) {
             im->vmin = vmin;
@@ -2237,11 +2247,13 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
             big_note(im, t);
             // Its first content through the upload batch when cb is the replay's (vka_dev.c "Upload batches"): staging that retires on the batch's own completion
             VkCommandBuffer ucb = !ds_here(im, cb) && cb && cb == vka_rp_cb() && vka_up_on() ? vka_up_begin() : VK_NULL_HANDLE;
+            if (tp2) tp3 = now_ns();
             img_first_use(im, t, ucb ? ucb : cb, mode);
             if (ucb) { vka_up_point(vka_up_cur(ucb)); vka_up_end(); }   // (an upload of many pieces, upload_mt, checks the batch budget only here)
             throttle = ucb != VK_NULL_HANDLE;
         }
-        if (t_new) { atomic_fetch_add_explicit(&g_new_ns, now_ns() - t_new, memory_order_relaxed); atomic_fetch_add_explicit(&g_new_n, 1, memory_order_relaxed); }
+        if (t_new) { uint64_t te = now_ns(); atomic_fetch_add_explicit(&g_new_ns, te - t_new, memory_order_relaxed); atomic_fetch_add_explicit(&g_new_n, 1, memory_order_relaxed);
+            if (tp3 && VKA_ENV("DM_VK_NEWIMG_PROF", 0)) { uint64_t tp4 = te; newimg_prof(t_new, tp1, tp2, tp3, tp4); } }
     }
     if (im) { im->last_frame = vka_frame(); im->last_fence = vka_fence_last(); }
     map_put(t->serial, im);
