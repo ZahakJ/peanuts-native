@@ -92,10 +92,14 @@ pso_prep_max	1000
 # frame, ~400-900 at a lap (frames of 0.4-0.9 s); each eviction rewrote the texture IDs naming it (redirty_ids, 31 % of the replay thread before plus121's serial index).
 # AYN Thor, Turnip T30, Grand Prix race driven at the 30 cap (plus120, same lap, same LOAD): 21.8-30.1 fps and recording 16-30 ms a frame -> 26.8-30.3 (mostly 29.7)
 # and 12.6-20.9 ms, no prune, frames over 100 ms 50 -> 15; resident memory the same (3.4-3.5 GB), MemAvailable ~5.0 GB against 5.65
-vk_tune	DM_VK_IMG_LIMIT_MB=4608 DM_MEM_TRIM_IMG_MB=0 DM_VK_TEX_SOFT=0
+vk_tune	DM_VK_IMG_LIMIT_MB=4608 DM_MEM_TRIM_IMG_MB=0 DM_VK_TEX_SOFT=0 DM_MEM_TRIM_HINTS=0 DM_VK_MEM_TRIM_COMFORT_PCT=20
 # PEANUTS(plus): DM_VK_TEX_SOFT=0 (above): tex_soft (the iPhone's memory saver) kept 1,485 large textures without their finest level after 3 min of free roam
 # (527 MiB left out), which smeared the ground near the camera; the 16 GB AYN Thor does not need it. Grand Prix grid, same view: the asphalt's detail back
 # (gradient energy +16 %), resident memory the same (3.4-3.9 GB), GPU the same (playbook fidelity/mkw)
+# PEANUTS(plus): DM_MEM_TRIM_HINTS=0 DM_VK_MEM_TRIM_COMFORT_PCT=20 (above): the cold-page pager's upload hints sent texture storage to swap right after its upload,
+# and the gentle level paged at 4-5 GB MemAvailable to hold 3.4 GB resident; a texture made again over that storage (free roam streams them while driving) read it
+# back as major faults: frames of 100-230 ms with 1,500-3,000 major faults. Without the hints and with no paging while MemAvailable is at least 20 % of MemTotal
+# (urgent paging below that stays): 60 s driving phases, two rounds, major faults 37,337 -> 2,874 and frames over 50 ms 25 -> 16 (AYN Thor, plus134)
 # PEANUTS(plus): the game's own 30 fps (two 1/60 s steps a frame, full speed: fps_steps above), with no frame generation: races and free roam at 1080p need
 # 24-34 ms of GPU a frame on the AYN Thor, so the game's own controller switched 1 <-> 2 every few frames (33-41 fps that judder). Frame generation 2x over that
 # 30 (plus122-129) drew doubled and torn edges on anything moving fast past the camera (a car door's pillar and windscreen edge twice over; playbook
