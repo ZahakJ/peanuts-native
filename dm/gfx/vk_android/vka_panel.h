@@ -139,17 +139,20 @@ typedef struct {
     int strikes;                // PEANUTS(plus): frozen windows in a row with over half their frames a refresh or more after the window's shortest (move 2)
     uint64_t shifts, resyncs, hist[4];   // statistics: moves, chain restarts, release-to-display times against the window's shortest: same refresh, 1, 2, 3+ later
 } vkqlock;
-static inline uint64_t vkql_release(vkqlock *q, uint64_t anchor, uint64_t r, uint32_t hold, uint64_t now) {
+// PEANUTS(plus): ahead (ns, 0 = two holds, as before): a release further than that past now starts the chain again from the next grid point. With two holds a chain
+// whose frames came early stayed up to two holds ahead of them: at 30 fps on the AYN Thor a game frame took ~105 ms from its fill to the screen, ~40 ms with the lock off
+static inline uint64_t vkql_release_ahead(vkqlock *q, uint64_t anchor, uint64_t r, uint32_t hold, uint64_t now, uint64_t ahead) {
     if (!r || !hold || !anchor) { q->due = 0; return now; }
     if (!q->off) q->off = r / 2;
     uint64_t step = (uint64_t)hold * r, t;
     if (q->due && q->hold == hold) {
         t = vkpanel_near(anchor, r, q->due - q->off + step) + q->off;
-        if (now > t + r / 2 || t > now + 2 * step) { t = vkpanel_up(anchor, r, now) + q->off; if (t > now + r) t -= r; q->resyncs++; }
+        if (now > t + r / 2 || t > now + (ahead ? ahead : 2 * step)) { t = vkpanel_up(anchor, r, now) + q->off; if (t > now + r) t -= r; q->resyncs++; }
     } else { t = vkpanel_up(anchor, r, now) + q->off; if (t > now + r) t -= r; }
     q->due = t; q->hold = hold;
     return t > now ? t : now;
 }
+static inline uint64_t vkql_release(vkqlock *q, uint64_t anchor, uint64_t r, uint32_t hold, uint64_t now) { return vkql_release_ahead(q, anchor, r, hold, now, 0); }
 // A frame released at `released` was shown at `actual`. win: frames a window (1..VKQL_WMAX; 0 = VKQL_WIN); move 0: the offset never moves
 // PEANUTS(plus): move 2 (DM_VK_PRESENT_LOCK_MOVE=2): a freeze ends after two windows in a row with over half their frames shown a refresh or more after the window's
 // shortest. Ocarina of Time at hold 3 (plus85) froze on the offset at the deadline after a trial window with a hitch, and showed frames for 2 and 4 refreshes in turn

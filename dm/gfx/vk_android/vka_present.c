@@ -1169,7 +1169,7 @@ static int present_one(const pq_item *it) {
         if (it->ticket && !g_fg_on && !g_fg_rep && g_panel.period && g_panel.last && VKA_ENV("DM_VK_PRESENT_LOCK", 1)) {
             uint32_t hold = vkpanel_hold(period, g_panel.period);
             if (hold) {
-                uint64_t t = vkql_release(&g_ql, g_panel.last, g_panel.period, hold, now_ns());
+                uint64_t t = vkql_release_ahead(&g_ql, g_panel.last, g_panel.period, hold, now_ns(), (uint64_t)(VKA_ENVF("DM_VK_PRESENT_LOCK_AHEAD", 0) * (double)g_panel.period));   // PEANUTS(plus): DM_VK_PRESENT_LOCK_AHEAD=<refreshes> (live; 0: two holds)
                 if (t > now_ns()) { pthread_mutex_unlock(&V.qmu);
                                     struct timespec ts = {(time_t)(t / 1000000000ull), (long)(t % 1000000000ull)}; while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {}
                                     pthread_mutex_lock(&V.qmu); }
