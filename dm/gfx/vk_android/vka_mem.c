@@ -856,6 +856,8 @@ static void lazy_release_note(uintptr_t lo, uintptr_t hi);
 static int pool_over(uintptr_t lo, uintptr_t hi, uintptr_t *mem, uint64_t *size);   // PEANUTS: a live pool over [lo, hi) (Pools, below)
 int vka_mem_release(uintptr_t lo, uintptr_t hi) {
     if (!vka_ok() || hi <= lo) return 0;
+    // PEANUTS(plus): a give-back still pending over the range (DM_VK_GIVEBACK_ASYNC's thread) ends first: the host maps fresh pages over the range after this returns
+    pthread_mutex_lock(&g_pendmu); while (pend_overlaps(lo, hi)) pthread_cond_wait(&g_pendcv, &g_pendmu); pthread_mutex_unlock(&g_pendmu);
     segvec v = {0};
     struct { uintptr_t lo, hi, slo, shi; } part[4]; int npart = 0, nholes = 0; uint64_t hbytes = 0;   // PEANUTS: the holes this call made (the first 4, for its lines)
     pthread_mutex_lock(&g_pl); pthread_rwlock_wrlock(&g_rw);
@@ -1257,6 +1259,33 @@ static void lazy_release_note(uintptr_t lo, uintptr_t hi) {
     }
     pthread_mutex_unlock(&g_pmu);
 }
+// PEANUTS(plus): DM_VK_GIVEBACK_ASYNC=1 (live, default 0): a finalized pool's placed segments are given back on a thread of their own instead of the game's. The give-back
+// waits for the GPU's last fence and copies the pool's bytes into anonymous memory (unplace): 25-180 ms on the game's thread, a long frame each time Mario Kart World
+// frees pools while streaming free roam. Its ranges stay pending meanwhile (a placement over them waits, pend_wait), and a guest write during the swap waits for it
+// (swap_prep); until then the memory is the placed allocation, as readable and writable as before
+typedef struct gb_job { segvec v; uintptr_t mem; uint64_t size; struct gb_job *next; } gb_job;
+static gb_job *g_gb_head, **g_gb_tail = &g_gb_head; static pthread_mutex_t g_gbmu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_gbcv = PTHREAD_COND_INITIALIZER; static int g_gb_up;
+static void *gb_main(void *arg) {
+    (void)arg; pthread_setname_np(pthread_self(), "vk-giveback");
+    for (;;) {
+        pthread_mutex_lock(&g_gbmu); while (!g_gb_head) pthread_cond_wait(&g_gbcv, &g_gbmu);
+        gb_job *j = g_gb_head; g_gb_head = j->next; if (!g_gb_head) g_gb_tail = &g_gb_head; pthread_mutex_unlock(&g_gbmu);
+        uint64_t t0 = mono_ns(); unplace_all(&j->v); atomic_fetch_add(&g_give_ns, mono_ns() - t0);
+        fb_gone(j->mem, j->mem + j->size, 1);
+        free(j);
+    }
+    return NULL;
+}
+static int gb_async(segvec *v, uintptr_t mem, uint64_t size) {   // 1 = handed to the give-back thread (v is its now)
+    if (!VKA_ENV("DM_VK_GIVEBACK_ASYNC", 0)) return 0;
+    gb_job *j = malloc(sizeof *j); if (!j) return 0;
+    *j = (gb_job){*v, mem, size, NULL};
+    pthread_mutex_lock(&g_gbmu);
+    if (!g_gb_up) { pthread_t th; if (pthread_create(&th, NULL, gb_main, NULL)) { pthread_mutex_unlock(&g_gbmu); free(j); return 0; } pthread_detach(th); g_gb_up = 1; VLOG("pool give-backs on a thread of their own (DM_VK_GIVEBACK_ASYNC)"); }
+    *g_gb_tail = j; g_gb_tail = &j->next; pthread_cond_signal(&g_gbcv); pthread_mutex_unlock(&g_gbmu);
+    *v = (segvec){0};
+    return 1;
+}
 void mtl_pool_del(const void *mem) {
     pool_ent e = {0};
     pthread_mutex_lock(&g_pmu);
@@ -1271,6 +1300,7 @@ void mtl_pool_del(const void *mem) {
     if (!e.segs.n) { free(e.segs.lo); fb_gone((uintptr_t)mem, (uintptr_t)mem + e.size, 1); return; }
     segvec v = {0}; uint64_t t0 = mono_ns();
     pthread_mutex_lock(&g_pl); pthread_rwlock_wrlock(&g_rw); uncover(&e.segs, &v); pthread_rwlock_unlock(&g_rw); pthread_mutex_unlock(&g_pl);
+    if (gb_async(&v, (uintptr_t)mem, e.size)) return;   // PEANUTS(plus): DM_VK_GIVEBACK_ASYNC
     unplace_all(&v);
     atomic_fetch_add(&g_give_ns, mono_ns() - t0);
     fb_gone((uintptr_t)mem, (uintptr_t)mem + e.size, 1);
