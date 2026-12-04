@@ -101,9 +101,10 @@ void dm_gfx_ctl_env(const char *key, const char *val) {   // the control thread
     VLOG("ctl: env %s=%s queued for the next frame (frame %llu now)", key, val, (unsigned long long)vka_frame());
 }
 void nxhost_fps_limit_set(int fps) __attribute__((weak));   // PEANUTS(plus): hle_fpslock.c, the frame limiter
+void nxhost_graphics_mode_set(int scale, int m) __attribute__((weak));   // PEANUTS(plus): hle_oe.c, the operation mode and graphics scale as the in-game panel sets them
 static int lsfg_int(const char *k, int def) { char b[64]; return str_get(k, b, sizeof b) ? atoi(b) : def; }
 static void apply(void) {
-    int lsfg = 0, pre = 0, lim = -1; char done[1024]; size_t dn = 0; done[0] = 0;
+    int lsfg = 0, pre = 0, lim = -1, gm = 0; char done[1024]; size_t dn = 0; done[0] = 0;
     pthread_mutex_lock(&g_emu);
     static typeof(g_pend[0]) p[NOVR];   // apply runs under the submit lock: one caller at a time
     int n = g_npend; memcpy(p, g_pend, (size_t)n * sizeof p[0]); g_npend = 0;
@@ -114,6 +115,7 @@ static void apply(void) {
         if (p[i].val[0]) setenv(p[i].key, p[i].val, 1); else unsetenv(p[i].key);
         lsfg |= !strncmp(p[i].key, "DM_LSFG", 7) && strcmp(p[i].key, "DM_LSFG_DLL"); pre |= !strcmp(p[i].key, "DM_VK_PRETRANSFORM");
         if (!strcmp(p[i].key, "DM_FPS_LIMIT")) lim = atoi(p[i].val);   // PEANUTS(plus): the frame limit, live as from the in-game panel (a DM_VK_AB phase can compare caps)
+        gm |= !strcmp(p[i].key, "DM_OPMODE") || !strcmp(p[i].key, "DM_GRAPHICS_SCALE");   // PEANUTS(plus): the operation mode / graphics scale, live as from the in-game panel
         const char *kind = in(g_restart, p[i].key) ? "restart only: takes effect at the next start" : in(g_live, p[i].key) ? "live"
                          : !strncmp(p[i].key, "DM_VK_", 6) ? "not in the live table: live where its reader uses VKA_ENV" : "set in the environment (live where the host reads it at use)";
         VLOG("ctl: env %s=%s applied at frame %llu (%s)", p[i].key, p[i].val, (unsigned long long)vka_frame(), kind);
@@ -123,6 +125,12 @@ static void apply(void) {
     atomic_fetch_add(&vka_env_gen, 1);
     (void)pre;   // the present reads DM_VK_PRETRANSFORM through VKA_ENV and makes a new swapchain when it changed (vka_present.c)
     if (lim >= 0 && nxhost_fps_limit_set) nxhost_fps_limit_set(lim);
+    // PEANUTS(plus): DM_OPMODE (0 handheld, 1 console) and DM_GRAPHICS_SCALE (0-2) set while the game runs, with the notifications the console sends (30 / 31 / 300):
+    // a DM_VK_AB phase can compare a game's handheld and console renderers in one run. An empty value goes back to the profile's mode / the scale following the mode
+    if (gm && nxhost_graphics_mode_set) {
+        char b[16]; int sc = str_get("DM_GRAPHICS_SCALE", b, sizeof b) && *b ? atoi(b) : -1, m = str_get("DM_OPMODE", b, sizeof b) && *b ? atoi(b) : -1;
+        nxhost_graphics_mode_set(sc, m);
+    }
     if (lsfg) nxhost_framegen_set(lsfg_int("DM_LSFG", 0) != 0, lsfg_int("DM_LSFG_MULT", 2), lsfg_int("DM_LSFG_TARGET", 0), lsfg_int("DM_LSFG_FLOW", 75));
 }
 void vka_ctl_sub(void) {   // mtl_sub_begin: the submit lock is held, no submission is being recorded
