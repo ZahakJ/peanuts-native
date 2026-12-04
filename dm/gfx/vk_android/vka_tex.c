@@ -709,11 +709,12 @@ uint64_t mtl_upload_bytes(void) { return atomic_load(&g_up_bytes); }
 // [longframe] line's "new images" (vka_perf.c mtl_frame_extra), which tells a frame of many first texture uses from one of slow uploads
 static _Atomic uint64_t g_new_ns, g_new_n;
 // PEANUTS(plus): DM_VK_NEWIMG_PROF=1 (live): where a new image's time goes (the cache's prunes, the image and its memory, its first content), one line every 256 new images
-static uint64_t g_np[5], g_npn;   // prune (linger + cache), create, first use, other; under g_tmu
+static uint64_t g_np[5], g_npn, g_npf[4];   // prune (linger + cache), create, first use, other; first use's protect, edges+content, upload; under g_tmu
 static void newimg_prof(uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3, uint64_t t4) {   // start, prunes done, image made, bookkeeping done, first content done
     g_np[0] += t1 - t0; g_np[1] += t2 - t1; g_np[2] += t4 - t3; g_np[3] += t3 - t2; g_npn++;
-    if (g_npn >= 256) { VLOG("new images: %llu, ms each: prunes %.3f, image and memory %.3f, first content %.3f, the rest %.3f (DM_VK_NEWIMG_PROF)", (unsigned long long)g_npn,
-                              g_np[0] / 1e6 / g_npn, g_np[1] / 1e6 / g_npn, g_np[2] / 1e6 / g_npn, g_np[3] / 1e6 / g_npn); memset(g_np, 0, sizeof g_np); g_npn = 0; }
+    if (g_npn >= 256) { VLOG("new images: %llu, ms each: prunes %.3f, image and memory %.3f, first content %.3f (tracked ones: protect %.3f, edges and content %.3f, upload %.3f), the rest %.3f (DM_VK_NEWIMG_PROF)", (unsigned long long)g_npn,
+                              g_np[0] / 1e6 / g_npn, g_np[1] / 1e6 / g_npn, g_np[2] / 1e6 / g_npn, g_npf[0] / 1e6 / g_npn, g_npf[1] / 1e6 / g_npn, g_npf[2] / 1e6 / g_npn, g_np[3] / 1e6 / g_npn);
+                        memset(g_np, 0, sizeof g_np); memset(g_npf, 0, sizeof g_npf); g_npn = 0; }
 }
 void vka_tex_new_stats(uint64_t *n, uint64_t *ns) { *n = atomic_load_explicit(&g_new_n, memory_order_relaxed); *ns = atomic_load_explicit(&g_new_ns, memory_order_relaxed); }
 // mem_any over guest storage: pages the guest has not mapped are skipped (inaccessible; they read as zeros: unmapped_content)
@@ -1162,12 +1163,16 @@ static int img_edges_clean(vka_img *im) {
     return 1;
 }
 static void upload_tracked(vka_img *im, const tex_t *t, VkCommandBuffer cb) {   // stamp, protect, then read (nvn_mtl.m pkg_upload): a write during the copy is seen at the next check
+    int prof = VKA_ENV("DM_VK_NEWIMG_PROF", 0); uint64_t q0 = prof ? now_ns() : 0;
     im->stamp = nvn_dirty_now(); nvn_dirty_protect(t->mem, t->L.size);
+    uint64_t q1 = prof ? now_ns() : 0;
     img_edges_take(im);
     if (vka_nan_on()) im->hash = mem_hash(t->mem, t->L.size);
     uint8_t *c = im->vpool ? NULL : gw_content(t->mem, t->L.size, &im->gw_seen);   // (a sparse pool's storage is read through its page table: upload_)
     if (!c && !im->vpool) c = unmapped_content(t);
+    uint64_t q2 = prof ? now_ns() : 0;
     if (c) { tex_t tc = *t; tc.mem = c; upload(im, &tc, cb); free(c); g_gw_over++; } else upload(im, t, cb);
+    if (prof) { uint64_t q3 = now_ns(); g_npf[0] += q1 - q0; g_npf[1] += q2 - q1; g_npf[2] += q3 - q2; }
     if (vka_nan_on()) { im->head = mem_hash(t->mem, t->L.size < 64 ? t->L.size : 64); im->up_fence = vka_fence_last() + 1;
         if (!im->snap) im->snap = malloc(256); if (im->snap) memcpy(im->snap, t->mem, t->L.size < 256 ? t->L.size : 256); }
 }
