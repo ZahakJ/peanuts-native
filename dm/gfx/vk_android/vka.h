@@ -75,7 +75,10 @@ static inline double vka_env_c(vka_envc *c, const char *key, double def) {
 }
 #define VKA_ENVF(key, def) ({ static vka_envc c_; vka_env_c(&c_, key, def); })
 #define VKA_ENV(key, def) ((int)VKA_ENVF(key, def))
-int vka_env_str(const char *key, char *out, size_t n);   // a string switch as live control sees it (1 = set); not cached: for switches read rarely
+int vka_env_str(const char *key, char *out, size_t n);
+// PEANUTS(plus): a diagnostic string switch read on a hot path (per draw or dispatch): getenv once a switch generation, copied (NULL when unset or empty). Replay thread only
+#define VKA_ENVS(key) ({ static uint32_t g_ = 0; static char b_[512]; static const char *v_; uint32_t n_ = atomic_load_explicit(&vka_env_gen, memory_order_relaxed); \
+    if (g_ != n_) { g_ = n_; const char *e_ = getenv(key); v_ = e_ && *e_ ? (snprintf(b_, sizeof b_, "%s", e_), b_) : NULL; } v_; })   // a string switch as live control sees it (1 = set); not cached: for switches read rarely
 void vka_floor_span(uint64_t frame, uint64_t ns);   // vka_exec.c: a submission of frame ended ns after the frame began (the adaptive floor)
 void vka_floor_stats(char *b, size_t n);
 void vka_floor_commit(int counted);   // DM_VK_GPU_FLOOR_AUTO=2: a submission counted by vka_floor_tail_add handed to the queue / done
