@@ -25,6 +25,7 @@ static void *page_map(void) {
 }
 
 int main(void) {
+    setenv("DM_DIRTY_FAULT_RUN_KB", "0", 1);   // PEANUTS(plus): a write fault releases only its own page (the large pool's checks below look at single pages)
     crash_install();
 
     for (int i = 0; i < 65; i++) {
