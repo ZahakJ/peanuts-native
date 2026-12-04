@@ -2365,6 +2365,10 @@ static _Atomic int g_fs_k;   // the hold presentation follows (0 = not decided y
 int nvn_fstep_hold(void) { return fstep_on() ? atomic_load(&g_fs_k) : 0; }   // PEANUTS(plus): the stats page (peanuts_frametime.c Bridge.paceStats)
 // The display link runs at 30 Hz at a 30 cap, except while the game fixes its own step at 1 (BotW's VFR override)
 int nvn_game_fps(void) { int c = fps_present_cap(); if (c) return c == 30 && atomic_load(&g_fs_k) == 1 && fstep_on() ? 60 : c; uint64_t s = atomic_load(&g_itv2_since); return g_hz > 0 && !g_display_mode && s && now_ns() - s >= 1000000000ull ? 30 : 60; }
+// PEANUTS(plus): nvn_game_fps for another thread (the stats page, frames.json's cap_fps; peanuts_frametime.c Bridge.paceStats), never the first to ask: 0 until the present
+// thread has made the cap. fps_present_cap's first call runs hle_fpslock.c's one-time engine search (dm_fps_lock_engine -> lock_find); from the launcher's thread before the
+// game's main was loaded it found no rows, and Mario Kart World's 30 fps cap (its framework step count) was never written: 35-37 fps against the cap's 29.7 (plus123-127)
+int nvn_game_fps_peek(void) { if (g_hz < 0 || (!dm_fps_state && g_present_cap < 0)) return 0; return nvn_game_fps(); }
 static void present_cfg(const win_t *o) {
     if (g_hz >= 0) return;
     // The interval mode comes from the game profile (present_interval, default game): whether frames follow the present interval the game sets depends on whether the game's logic counts frames, which differs per game. Environment variables override it, and can override the fixed 60 Hz.
