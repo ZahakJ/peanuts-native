@@ -99,5 +99,30 @@ int main(void) {
     EXPECT("B no longer tracked after destroying B", 0, nvn_dirty_tracked(pb, tex));
     nvn_dirty_remove_range(pa);
     munmap(blk, 4 * pg);
+
+    // PEANUTS(plus): a large pool (300 pages: runs of 64 pages, the last partial) whose checks skip runs with nothing newer than the stamp; a write in one run is found by a
+    // check over it, at either end of a check, and not by checks of other runs; a later stamp sees it clean again
+    size_t np = 300; uint8_t *big = mmap(NULL, np * pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (big == MAP_FAILED) { perror("mmap"); exit(2); }
+    nvn_dirty_add_range(big, np * pg);
+    nvn_dirty_protect(big, np * pg);
+    stamp = nvn_dirty_now();
+    EXPECT("large pool, nothing written: clean", 0, nvn_dirty_since(big, np * pg, stamp));
+    big[200 * pg + 7] = 1;   // page 200 (run 3)
+    EXPECT("large pool, page 200 written: whole pool dirty", 1, nvn_dirty_since(big, np * pg, stamp));
+    EXPECT("pages 190-209 dirty", 1, nvn_dirty_since(big + 190 * pg, 20 * pg, stamp));
+    EXPECT("pages 200-299 (write at the start) dirty", 1, nvn_dirty_since(big + 200 * pg, 100 * pg, stamp));
+    EXPECT("pages 150-200 (write at the end) dirty", 1, nvn_dirty_since(big + 150 * pg, 51 * pg, stamp));
+    EXPECT("pages 0-191 (other runs) clean", 0, nvn_dirty_since(big, 192 * pg, stamp));
+    EXPECT("pages 192-199 (same run, before the write) clean", 0, nvn_dirty_since(big + 192 * pg, 8 * pg, stamp));
+    EXPECT("pages 201-299 (same run after, and the partial run) clean", 0, nvn_dirty_since(big + 201 * pg, 99 * pg, stamp));
+    nvn_dirty_protect(big, np * pg);
+    uint64_t s2 = nvn_dirty_now();
+    EXPECT("after a new protect and stamp: clean", 0, nvn_dirty_since(big, np * pg, s2));
+    big[299 * pg] = 2;   // the last page, in the partial run
+    EXPECT("last page written: dirty", 1, nvn_dirty_since(big + 299 * pg, pg, s2));
+    EXPECT("pages 0-298 clean", 0, nvn_dirty_since(big, 299 * pg, s2));
+    nvn_dirty_remove_range(big);
+    munmap(big, np * pg);
     return g_fail != 0;
 }
