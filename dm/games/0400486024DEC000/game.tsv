@@ -158,7 +158,10 @@ recommend	driver.id=8,driver.version>=0x80320000	driver=system
 # frame against Performance's 47.9, still 4 vsyncs (14.9 fps); Full vegetation -0.2 % (no cost there); frame generation 2x 1.1 ms (720p). Not changed: the Upscaler (the game's own
 # network +36 %, 12.9 fps, so SGSR stays), Max resolution and Texture pool x2, Unlocked frame rate. framegen=2x turns frame generation on only with the player's own Lossless.dll
 # found (Lsfg.env); Game settings › Frame generation changes it. Before plus110: res_preset=performance vegetation=off (the fastest picture, 2026-11-12)
-recommend	any	res_preset=medium	vegetation=on	framegen=2x
+# PEANUTS(plus): no frame generation from plus143. In motion its generated frames ghosted characters and foliage (Saria's face, Navi's wings, doubled leaf edges;
+# playbook fidelity/oot-fg), and its own GPU work (+11 % a draw walking) cost real frames: the same walk ran 19.8 fps at an even hold 3 without it against 15 with it,
+# and standing at the save both run 14.9 (hold 4, 2,430 draws, GPU 53 ms). Still switchable in Game settings (Frame generation)
+recommend	any	res_preset=medium	vegetation=on
 # Advanced › 3D scene (testers): fixed scales, labelled by scale (the launcher adds the size at the Advanced window where it has an output row). Names kept from before the
 # presets: a stored choice keeps working (ResPresets.current maps it to a preset where one matches)
 scene_scale	720p	0.6133	fixed	Fixed 0.6133
