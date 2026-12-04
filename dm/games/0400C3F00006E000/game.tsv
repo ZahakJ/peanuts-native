@@ -93,7 +93,9 @@ pso_prep_max	1000
 # AYN Thor, Turnip T30, Grand Prix race driven at the 30 cap (plus120, same lap, same LOAD): 21.8-30.1 fps and recording 16-30 ms a frame -> 26.8-30.3 (mostly 29.7)
 # and 12.6-20.9 ms, no prune, frames over 100 ms 50 -> 15; resident memory the same (3.4-3.5 GB), MemAvailable ~5.0 GB against 5.65
 vk_tune	DM_VK_IMG_LIMIT_MB=4608 DM_MEM_TRIM_IMG_MB=0
-# PEANUTS(plus): the game's own 30 fps (two 1/60 s steps a frame, full speed: fps_steps above) and frame generation 2x (with the player's own Lossless.dll; 1.95 ms
-# a game frame at 1080p): races and free roam at 1080p need 24-34 ms of GPU a frame on the AYN Thor, so the game's own controller switched 1 <-> 2 every few frames
-# (33-41 fps that judder) or held 2 at 20-27 fps with the old image cache. Both stay switchable in Game settings (Frame rate cap, Frame generation)
-recommend	any	fps_cap=30	framegen=2x
+# PEANUTS(plus): the game's own 30 fps (two 1/60 s steps a frame, full speed: fps_steps above), with no frame generation: races and free roam at 1080p need
+# 24-34 ms of GPU a frame on the AYN Thor, so the game's own controller switched 1 <-> 2 every few frames (33-41 fps that judder). Frame generation 2x over that
+# 30 (plus122-129) drew doubled and torn edges on anything moving fast past the camera (a car door's pillar and windscreen edge twice over; playbook
+# fidelity/mkw), and its cadence was uneven: 33-57 frames shown a second, the refresh count changing between 9-46 % of pairs in the owner's free roam, against
+# an even 33.3 ms with it off (stdev 0-1 ms). Still switchable in Game settings (Frame generation)
+recommend	any	fps_cap=30
