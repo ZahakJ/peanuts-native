@@ -82,7 +82,16 @@ pso_prep_max	1000
 # PEANUTS(plus): SGSR 1 (the stand-in for agl's NDSR network) works on the square root of the game's linear B10G11R11 colour and squares at the end: on linear
 # colour its edge test and 23/255 step limit gave the dark cave rock hard dark outlines and bright sparkles at a few edges. Same GPU time (AYN Thor, plus119:
 # 20.1 ms a frame either way at 873x491, 5,400 draws); crops in the playbook (fidelity/dkb)
-vk_tune	DM_VK_SGSR_PERC=1
+vk_tune	DM_VK_SGSR_PERC=1 DM_VK_AFF_ALL=-1 DM_VK_AFF_REPLAY=-1
+# PEANUTS(plus): DM_VK_AFF_ALL=-1 DM_VK_AFF_REPLAY=-1 above: the replay thread alone on the prime core (the Thor's cpu7, X3 3.19 GHz; the game's threads on the others). The
+# replay records 9,000 draws a frame in the heavy areas and was found on cpus 3-7 at random: at the Sublayer 100 pad with batched draws and Turnip main1204 its recording
+# 19-21 -> 18-19 ms, 34.1 -> 35.4 fps (3 rounds of 16 s, af2)
 # PEANUTS(plus): the lowest render size the game's own range allows (NdsrUpscaleMaxRate 2.0: 960x540 at 1080p) instead of the launcher's 40 %, which let it sit at
 # 873x491 (rate 2.2); +0.8 ms GPU in the heavy tunnel view (5,400 draws: 19.8 -> 20.6 ms, 42.7 -> 41.3 fps). Game settings › Dynamic resolution still offers the rest
 recommend	driver.id=18	drs=50
+# PEANUTS(plus): instanced runs (vka_draw.c DM_VK_INSTANCE: runs of draws that repeat one mesh and move only the object's uniform block become one instanced draw).
+# The heavy areas are bound by the GPU's cost per draw, not by pixels or vertices (AYN Thor, Turnip T30: about 3.5 us a draw, every pass in system memory): at the
+# Sublayer 100 checkpoint pad 8,600 Vulkan draws become 6,300-6,700, GPU 35.4 -> 28.5 ms, 24.7 -> 29.3 fps; walking, middle views 45-52 fps; picture the same in
+# motion (playbook fidelity/dkb). Game settings › Game options › Batched draws turns it off
+option	DM_VK_INSTANCE	Batched draws	Draws repeated objects as one batch: fewer draws for the GPU, heavy areas about 20 % faster. Turn it off if objects look wrong. Restart the game to apply.	restart
+recommend	driver.id=18	option.DM_VK_INSTANCE=on
