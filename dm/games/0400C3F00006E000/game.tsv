@@ -92,10 +92,10 @@ pso_prep_max	1000
 # frame, ~400-900 at a lap (frames of 0.4-0.9 s); each eviction rewrote the texture IDs naming it (redirty_ids, 31 % of the replay thread before plus121's serial index).
 # AYN Thor, Turnip T30, Grand Prix race driven at the 30 cap (plus120, same lap, same LOAD): 21.8-30.1 fps and recording 16-30 ms a frame -> 26.8-30.3 (mostly 29.7)
 # and 12.6-20.9 ms, no prune, frames over 100 ms 50 -> 15; resident memory the same (3.4-3.5 GB), MemAvailable ~5.0 GB against 5.65
-vk_tune	DM_VK_IMG_LIMIT_MB=4608 DM_MEM_TRIM_IMG_MB=0 DM_VK_TEX_SOFT=0 DM_MEM_TRIM_HINTS=0 DM_VK_MEM_TRIM_COMFORT_PCT=20 DM_VK_PRESENT_AHEAD=1 DM_VK_TEX_PREP=1 DM_VK_ASTC_ZERO=1
-# PEANUTS(plus): DM_VK_TEX_PREP=1 (vka_texprep.inc): new block-compressed and packaged textures made and uploaded on a thread of their own ahead of the replay.
-# Free roam driven 11 min, off/on in 60 s phases (plus150): frames over 50 ms 2.27 -> 1.52 a minute, over 65 ms 7 -> 4, the windows' p99 at most 86 -> 48 ms; the
-# uncompressed ones too (=2) made 28,600 images in 11 min, 22,000 of them never drawn, and were worse. DM_VK_ASTC_ZERO=1: textures the game streams into (ASTC 8x8
+vk_tune	DM_VK_IMG_LIMIT_MB=4608 DM_MEM_TRIM_IMG_MB=0 DM_VK_TEX_SOFT=0 DM_MEM_TRIM_HINTS=0 DM_VK_MEM_TRIM_COMFORT_PCT=20 DM_VK_PRESENT_AHEAD=1 DM_VK_ASTC_ZERO=1
+# PEANUTS(plus): DM_VK_TEX_PREP (vka_texprep.inc) is not on here: free roam off/on in 60 s phases (plus150) gave frames over 50 ms 2.27 -> 1.52 a minute, but in the
+# binocular viewer and a Grand Prix (plus152) it prepared 31,000-62,000 textures of which 22,000-42,000 were evicted undrawn, with no fewer long frames: it needs a
+# limit on that waste first (games/MKW notes). DM_VK_ASTC_ZERO=1: textures the game streams into (ASTC 8x8
 # 900x900 and 486x486) were uploaded with all-zero blocks while the CPU filled them, error blocks the Adreno decodes to NaN; they are zero texels instead
 # PEANUTS(plus): DM_VK_TEX_SOFT=0 (above): tex_soft (the iPhone's memory saver) kept 1,485 large textures without their finest level after 3 min of free roam
 # (527 MiB left out), which smeared the ground near the camera; the 16 GB AYN Thor does not need it. Grand Prix grid, same view: the asphalt's detail back
