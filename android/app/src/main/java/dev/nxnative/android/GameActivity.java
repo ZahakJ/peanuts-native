@@ -61,6 +61,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private TextView overlay;
     private TextView tag, fps;   // the build tag (top left) and the frame rate with the other items (top right, Overlay) as views over the game, shown only while the host's present does not draw them (fpsTick)
     private Overlay stats;
+    private int screenHzTicks;   // PEANUTS(plus): fpsTick runs while the game plays, for the 120 Hz screen's one line in the log
     private final dev.peanuts.display.RunningDisplayMode runningDisplayMode = new dev.peanuts.display.RunningDisplayMode();   // PEANUTS: running-cap platform mitigation
     private Overlay.Block tagBlock, fpsBlock;   // the build tag and the items as pixels for the host's present (fpsTick)
     private String fpsShown;   // the text the top-right view has (Overlay.key): set again only when it changes
@@ -495,10 +496,29 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
      * the host's present, which draws them into the game's images (Overlay.Block, redrawn only when the text changed), so the window over the SurfaceView stays still; the
      * views show them only while the present does not (not yet drawn, DM_VK_OVERLAY=0, a failure), the top-right one set again only when its text changed
      */
+    // PEANUTS(plus): the 120 Hz screen and Steady frame rate keep a vsync request open (a Choreographer callback every refresh, which does nothing) while the game runs. The game
+    // presents through Vulkan and asks for no vsync, and on the AYN Thor SurfaceFlinger then ran on the mode's nominal 8.333 ms ("Refresh Rate Map: period = 8.33ms
+    // intercept = 0", no hardware vsync sampled) while the panel refreshes every 8.491 ms (117.77 Hz): 10-25 % of the frames of a held 60 or 30 stayed one refresh
+    // shorter or longer, whatever the time of the hand-over, its fence or a desired present time. With the request open the same title screen at 60 was 97-100 % on two
+    // refreshes from the start (50-85 % without; dkb120 e10, e11). SurfaceFlinger resyncs to hardware vsync when an app asks for vsync (at most every 750 ms), which is
+    // the likely reason; its dump still prints the nominal map, so that part is open (README of Donkey Kong Bananza, Pacing). DM_VSYNC_KEEP=0 in the game's env turns it off
+    private boolean vsyncKeepOn, vsyncKeepWanted = true, vsyncKeepForced;   // (DM_VSYNC_KEEP=1: on without the setting, for a test run)
+    private final android.view.Choreographer.FrameCallback vsyncKeep = t -> { if (vsyncKeepOn) android.view.Choreographer.getInstance().postFrameCallback(this.vsyncKeep); };
+    private void vsyncKeep(boolean on) {
+        if (on == vsyncKeepOn) return;
+        vsyncKeepOn = on;
+        if (on) { android.view.Choreographer.getInstance().postFrameCallback(vsyncKeep); Native.note("pacing: vsync request kept open while the game runs (SurfaceFlinger follows the panel's own refresh)"); }
+        else android.view.Choreographer.getInstance().removeFrameCallback(vsyncKeep);
+    }
     private void fpsTick() {
+        vsyncKeep(started && !stopped && vsyncKeepWanted && (vsyncKeepForced || Prefs.screen120(this, titleId()) && Prefs.displayMaxHz(getDisplay()) >= 90 || Prefs.limited(titleId()) && Prefs.steady(this, titleId())));
         dev.peanuts.launch.PlayTime.tick(this, titleId(), started && resumedNow && !stopped && !paused && prewarmCover == null);   // PEANUTS: total play time (only while the game runs, not behind "Preparing shaders")
         // PEANUTS: Stable 30 uses a window-local 60 Hz mode; requested FG and the running cap are authoritative.
-        if (started && resumedNow && !stopped && !paused) runningDisplayMode.update(this, Native.fpsCapStatus(), Native.frameGenEnabled());
+        if (started && resumedNow && !stopped && !paused) runningDisplayMode.update(this, Native.fpsCapStatus(), Native.frameGenEnabled(), Prefs.screen120(this, titleId()));
+        if (started && resumedNow && !stopped && !paused && screenHzTicks < 20 && ++screenHzTicks == 20 && Prefs.screen120(this, titleId())) {   // PEANUTS(plus): 10 s in
+            android.view.Display d = getDisplay(); float hz = d == null ? 0 : d.getRefreshRate();
+            Native.note("120 Hz screen: the display runs at " + Math.round(hz) + " Hz" + (hz < 89 ? " (the system's peak refresh rate holds it: Android's Peak refresh rate / Smooth display, or the quick settings tile)" : ""));
+        }
         else runningDisplayMode.clear(this);
         if (stopped || paused) { ui.postDelayed(this::fpsTick, 2000); return; }   // nothing to show: no readings (thermal, battery, the host's counters) while suspended
         if (started && resumedNow) presentationDeadlineUpdate();   // PEANUTS: reuse the active 500 ms tick, after the mode request
@@ -758,6 +778,19 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             // PEANUTS: and a game that starts at its default limit (FrameRateCaps.defaultLimit), which its profile's own limit (none for opt-in present pacing) is not
             if (Prefs.chosenFpsCap(this, id) || FrameRateCaps.ownedBefore(prof)) { int pace = Prefs.paceCap(this, id); env.add("DM_FPS_LIMIT=" + limitRate(pace)); }   // PEANUTS: limitRate, at most the display's highest rate
         } else if (cap >= 0) env.add("DM_FPS_TARGET=" + cap);
+        // PEANUTS(plus): Steady frame rate (a capped game: the limiter's rungs, hle_fpslock.c) and the 120 Hz screen's window rate (vka_present.c DM_VK_WINDOW_HZ; the mode
+        // request itself: RunningDisplayMode, from fpsTick)
+        // PEANUTS(plus): with Steady frame rate the frames go with desired present times on the panel's grid instead of the present lock's timed hand-over: with the
+        // vsync request open (vsyncKeep) the system keeps those times, and Bananza walking at a steady 30 on the AYN Thor's 60 Hz panel was 98-99 % on two refreshes
+        // against 84 % with the lock (dkb120 e14; README of Donkey Kong Bananza, Pacing). Without the request the system showed frames before their time, which is why
+        // the lock exists. An env.txt line DM_VK_PRESENT_LOCK=1 comes later and wins
+        if (Prefs.limited(id) && Prefs.steady(this, id)) { env.add("DM_FPS_STEADY=1"); env.add("DM_VK_PRESENT_LOCK=0"); }
+        if (Prefs.screen120(this, id) && Prefs.displayMaxHz(getDisplay()) >= 90) {
+            env.add("DM_VK_WINDOW_HZ=" + Prefs.displayMaxHz(getDisplay()));
+            // a paced game presents on the host's tick: the panel's rate, not the 60 the display ran at when the game started (displayHz), so the acquire waits whole
+            // refreshes of 120 Hz and a limit of 40 is 3 of them (at a 60 Hz tick, the acquire rounded 25 ms frames up to 33.3)
+            if (Prefs.paced(id)) env.add("DM_PRESENT_HZ=" + Prefs.displayMaxHz(getDisplay()));
+        }
         if (prof != null && prof.thermalCap) env.add("DM_THERMAL_CAP=1");   // PEANUTS: thermal_cap: rates above 30 hold 30 while the phone is hot (opt-in; an env.txt DM_THERMAL_CAP=0 comes later and wins)
         if (Prefs.steps(id) && Prefs.hold60(this, id)) env.add("DM_FPS_HOLD60=1");   // Hold 60 fps: one step a frame at the cap of 60 (the in-game panel changes it live)
         String gpuNote = GpuDriver.env(this, id, env);   // the game's GPU driver, else the main screen's (DM_VK_DRIVER)
@@ -828,6 +861,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         String[] denv = Readiness.gameEnv(genv, PROTECTED);
         readinessEnv = denv.length;
         probedChoice = probedChoice(denv, id);
+        for (String l : genv) { if (l.trim().equals("DM_VSYNC_KEEP=0")) vsyncKeepWanted = false; if (l.trim().equals("DM_VSYNC_KEEP=1")) vsyncKeepForced = true; }   // PEANUTS(plus): vsyncKeep
         overlay.setText(getIntent().getStringExtra("name") + ": checking this phone's GPU…");
         final boolean[] answered = {false};
         Runnable decide = () -> {   // on the UI thread, once: with the facts, or without them after READINESS_WAIT_MS

@@ -196,6 +196,17 @@ final class Prefs {
     static void gameOption(Context c, String titleId, String env, boolean on) { of(c).edit().putBoolean(gameKey("opt_" + env, titleId), on).commit(); }
     static boolean hold60(Context c, String titleId) { return of(c).getBoolean(gameKey("hold60", titleId), Recommend.bool(rec(c, titleId, Recommend.HOLD60), false)); }
     static void hold60(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("hold60", titleId), on).commit(); }
+    // PEANUTS(plus) begin: the 120 Hz screen and Steady frame rate (Game settings › Speed; recommend screen120=on, steady=on)
+    /** 120 Hz screen (per game, default off): the game's window asks for the display's 120 Hz mode and the window rate 120 (DM_VK_WINDOW_HZ), so frames of 40 fps stay
+     *  3 refreshes each and 60 fps 2 (on 60 Hz, 40 fps alternates 1 and 2 refreshes). Offered on a display with a mode of 90 Hz or more. The system's peak refresh rate
+     *  still caps it (GameActivity logs when the display stays at 60) */
+    static boolean screen120(Context c, String titleId) { return of(c).getBoolean(gameKey("screen120", titleId), Recommend.bool(rec(c, titleId, Recommend.SCREEN120), false)); }
+    static void screen120(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("screen120", titleId), on).commit(); }
+    /** Steady frame rate (per game, default off; a game the host's frame limiter caps: limited): the highest of 60 / 40 / 30 / 24 / 20 fps that is a whole number of the panel's
+     *  refreshes and that the game holds, at most the cap (DM_FPS_STEADY=1, hle_fpslock.c; Native.steadySet while it runs) */
+    static boolean steady(Context c, String titleId) { return of(c).getBoolean(gameKey("steady", titleId), Recommend.bool(rec(c, titleId, Recommend.STEADY), false)); }
+    static void steady(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("steady", titleId), on).commit(); }
+    // PEANUTS(plus) end
     static final String HOLD60_TEXT = "Off: the game drops to 30 fps when it cannot keep 60, as on the console. On: the game always runs its 60 fps mode and the app does not hold frames, so it never drops to 30; the frame rate is less even and the game runs a little slower while under 60. Only with the 60 fps cap";
     // PEANUTS: Include opt-in presentation caps in the game settings.
     static boolean limited(String titleId) { return FrameRateCaps.limited(Profile.of(titleId)); }
@@ -224,7 +235,7 @@ final class Prefs {
     /** The recommended frame rate cap as the launcher stores it (Recommend.cap), null for none */
     static Integer recCap(Context c, String titleId) { return Recommend.cap(rec(c, titleId, Recommend.FPS_CAP), limited(titleId)); }
     /** Game settings › Reset to defaults: every choice of the game's own back to the main screen's default (Extra environment's lines stay) */
-    static final String[] GAME_SETTINGS = {"window", "render_pct", "gfx_quality", "fps_cap", "gpu_driver", "gpu_ts", "pause_return", "ndsr_choice2", "ndsr_sharp", "drs2", "ram_saver", "decouple", "hold60", "full_vegetation", "gsr2_clarity", "dlss_sharp", "dlss_mode", "scene_res", "res_preset", "aspect", "cheats", "console_mode", "res_scale"};   // PEANUTS: console_mode (ScreenMode), res_scale (ResScale)
+    static final String[] GAME_SETTINGS = {"window", "render_pct", "gfx_quality", "fps_cap", "gpu_driver", "gpu_ts", "pause_return", "ndsr_choice2", "ndsr_sharp", "drs2", "ram_saver", "decouple", "hold60", "screen120", "steady", "full_vegetation", "gsr2_clarity", "dlss_sharp", "dlss_mode", "scene_res", "res_preset", "aspect", "cheats", "console_mode", "res_scale"};   // PEANUTS: console_mode (ScreenMode), res_scale (ResScale)
     static void resetGame(Context c, String titleId) {
         SharedPreferences.Editor e = of(c).edit();
         for (String k : GAME_SETTINGS) e.remove(gameKey(k, titleId));
@@ -323,6 +334,8 @@ final class Prefs {
         if (skipLayersGame(titleId)) out.add(state(Recommend.SKIP_LAYERS, Recommend.onOff(skipLayers(c, titleId)), own(c, "vk_skip_layers", titleId), r));
         if (!SceneRes.presets(p).isEmpty() && r.containsKey(Recommend.SCENE)) out.add(state(Recommend.SCENE, sceneRes(c, titleId), own(c, "scene_res", titleId), r));   // PEANUTS(plus)
         if (BuildConfig.NX_LSFG && r.containsKey(Recommend.FRAMEGEN)) out.add(state(Recommend.FRAMEGEN, Lsfg.modeWord(c, titleId), Lsfg.ownMode(c, titleId), r));   // PEANUTS(plus)
+        if (displayMaxHz(c) >= 90) out.add(state(Recommend.SCREEN120, Recommend.onOff(screen120(c, titleId)), own(c, "screen120", titleId), r));   // PEANUTS(plus)
+        if (lim) out.add(state(Recommend.STEADY, Recommend.onOff(steady(c, titleId)), own(c, "steady", titleId), r));   // PEANUTS(plus)
         for (Profile.Option o : p.options) {
             String k = Recommend.OPTION + o.env;
             out.add(new Recommend.State(k, o.label, Recommend.onOff(gameOption(c, titleId, o.env)), own(c, "opt_" + o.env, titleId), r.get(k)));

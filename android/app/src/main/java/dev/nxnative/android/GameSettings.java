@@ -211,6 +211,17 @@ final class GameSettings {
             hold.says("Never drops to 30; less even under 60", "Drops to 30 when 60 does not hold");
             speed.add(track(recRows, Recommend.HOLD60, hold));
         }
+        // PEANUTS(plus): the 120 Hz screen (a display with a 90 Hz or faster mode) and Steady frame rate (a game the frame limiter caps)
+        if (Prefs.displayMaxHz(a) >= 90) {
+            Ui.Setting hz = new Ui.Setting(a, "🖥️", "120 Hz screen", null).toggle(a, Prefs.screen120(a, id), (b, on) -> { Prefs.screen120(a, id, on); refresh[0].run(); });
+            hz.says("The screen runs at 120 Hz in the game: 40 fps is as even as 60. Uses a little more battery", "The screen runs at the game's rate");
+            speed.add(track(recRows, Recommend.SCREEN120, hz));
+        }
+        if (Prefs.limited(id)) {
+            Ui.Setting st = new Ui.Setting(a, "📐", "Steady frame rate", null).toggle(a, Prefs.steady(a, id), (b, on) -> { Prefs.steady(a, id, on); refresh[0].run(); });
+            st.says("60, 40, 30, 24 or 20 fps, whichever the game holds: every frame the same time on screen (40 and 24 need the 120 Hz screen)", "Any rate up to the cap");
+            speed.add(track(recRows, Recommend.STEADY, st));
+        }
         if (Prefs.paced(id)) {   // the game's speed follows its measured frame rate (fps_decouple sead); off: as on the console. The in-game panel changes it live
             Ui.Setting full = new Ui.Setting(a, "🏃", "Full game speed", null).toggle(a, Prefs.decouple(a, id), (b, on) -> Prefs.decouple(a, id, on));
             full.says("Normal speed when the frame rate drops", "Slows down with the frame rate");

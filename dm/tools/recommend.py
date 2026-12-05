@@ -80,8 +80,10 @@ def check_row(g, words, o=None):
         elif k == 'skip_layers': take(ON_OFF, o['skip_layers'])
         elif k == 'scene': take(o['scenes'], bool(o['scenes']))   # PEANUTS(plus)
         elif k == 'framegen': take(FRAMEGEN)   # PEANUTS(plus)
+        elif k == 'screen120': take(ON_OFF)   # PEANUTS(plus): the 120 Hz screen
+        elif k == 'steady': take(ON_OFF, o['limited'])   # PEANUTS(plus): Steady frame rate
         elif k.startswith('option.'): take(ON_OFF, k[7:] in o['options'])
-        else: raise Error(f'{where}: unknown setting {k} (res_preset, driver, upscaler, hold60, fps_cap, drs, vegetation, skip_layers, scene, framegen, option.<ENV>)')
+        else: raise Error(f'{where}: unknown setting {k} (res_preset, driver, upscaler, hold60, fps_cap, drs, vegetation, skip_layers, scene, framegen, screen120, steady, option.<ENV>)')
     return match + '|' + ' '.join(sets)
 
 

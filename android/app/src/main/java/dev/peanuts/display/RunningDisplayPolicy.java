@@ -42,6 +42,17 @@ public final class RunningDisplayPolicy {
         return m >= 0.99f && Math.abs(m - Math.round(m)) < 0.01f;
     }
 
+    /**
+     * PEANUTS(plus): the 120 Hz screen: the mode of this size with the highest refresh rate when that is 90 Hz or more, else 0 (no request). It wins over the stable-30
+     * 60 Hz request (mode): a steady frame rate moves between 60, 40 and 30 fps, and a mode switch at each step would blank the panel; at 120 Hz all three are whole
+     * refreshes (2, 3, 4). The system's peak refresh rate setting still caps what the display may run
+     */
+    public static int fast(int width, int height, Mode[] modes) {
+        int id = 0; float best = 89.5f;
+        for (Mode mode : modes) if (mode.width == width && mode.height == height && mode.hz > best) { best = mode.hz; id = mode.id; }
+        return id;
+    }
+
     /** Zero releases the request. Unknown frame-generation state must never restrict its output. */
     public static int mode(int cap, int frameGenerationEnabled, int width, int height, Mode[] modes) {
         if (cap != 30 || frameGenerationEnabled != 0) return 0;

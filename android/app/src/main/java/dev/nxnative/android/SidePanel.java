@@ -480,6 +480,13 @@ final class SidePanel extends FrameLayout {
             hold.setOnCheckedChangeListener((b, on) -> { Prefs.hold60(act, game(), on); Native.hold60Set(on); });
             box.addView(hold);
         }
+        if (Prefs.limited(game())) {   // PEANUTS(plus): Steady frame rate (Game settings has the same), live in the host
+            android.widget.CheckBox st = new android.widget.CheckBox(act);
+            st.setText("Steady frame rate: 60, 40 or 30, whichever holds");
+            st.setChecked(Prefs.steady(act, game()));
+            st.setOnCheckedChangeListener((b, on) -> { Prefs.steady(act, game(), on); Native.steadySet(on); });
+            box.addView(st);
+        }
         fpsNow = note("");
         boolean simple = Prefs.simpleRes(act, game());   // a game with Resolution presets, tester rows off: no Upscaler or Dynamic resolution here (Settings › Help › Tester settings)
         if (!simple && (Prefs.dlssGame(game()) || GameUpscaler.shown(act, game()))) {   // right under the frame rate cap: the Upscaler (the game's own upscaler and the window's scaling to the screen), for games whose network it replaces; for a game on the DLSS stand-in (no network to replace), the stand-in's modes with Motion clarity / sharpness
