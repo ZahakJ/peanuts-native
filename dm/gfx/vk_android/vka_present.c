@@ -846,6 +846,13 @@ static void suboptimal(void) {
 // until the panel came back up, a hitch at every switch. With the panel held at 60 Hz a 30 fps stretch is shown by display timing, each image for two refreshes
 static void frame_rate(double period) {
     int fps = period > 0 ? (int)(1 / period + 0.5) : 0;
+    // PEANUTS(plus): DM_VK_WINDOW_HZ=<Hz> (live; the launcher's 120 Hz screen option sets 120): the window asks for that rate whatever the game's, so the panel stays at it
+    // while a steady frame rate moves between 60 and 40 (2 and 3 refreshes of 120 Hz). Asked for the game's 60, the system ran the AYN Thor's panel at 60 Hz with its peak
+    // refresh at 120 (dkbfeel q4), where 40 fps would alternate 1 and 2 refreshes
+    // The forced rate goes as the DEFAULT compatibility (SurfaceFlinger's ExplicitDefault): only that and ExplicitExact may pick a mode outside the display's primary
+    // range, which the system keeps at [60, 60] when its minimum and default refresh are 60; a FIXED_SOURCE vote (ExactOrMultiple) for 120 stayed at 60 Hz on the
+    // AYN Thor with the app request range at [0, 120] (dkb120 e2: "Frame Rate Overrides (setFrameRate): uid 60 Hz")
+    int forced = 0; { int w = VKA_ENV("DM_VK_WINDOW_HZ", 0); if (w >= 30 && w <= 240) { fps = w; forced = 1; } }
     if (fps < 10 || fps > 240 || !g_win) return;
     if (!VKA_ENV("DM_VK_FRAME_RATE", 1)) return;
     {   static int top; static uint64_t top_t;   // the highest rate within the hold; when the game last ran at it
@@ -856,7 +863,7 @@ static void frame_rate(double period) {
     if (fps == g_fps_set) return;
     static int (*set_rate)(ANativeWindow *, float, int8_t); static int looked;   // libnativewindow (API 30), not linked: -landroid does not carry it
     if (!looked) { looked = 1; void *h = dlopen("libnativewindow.so", RTLD_NOW); if (h) set_rate = (int (*)(ANativeWindow *, float, int8_t))dlsym(h, "ANativeWindow_setFrameRate"); }
-    int r = set_rate ? set_rate(g_win, (float)fps, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) : -1;
+    int r = set_rate ? set_rate(g_win, (float)fps, forced ? ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT : ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) : -1;
     VLOG("window frame rate %d fps%s", fps, r ? " (not taken)" : "");
     g_fps_set = fps; g_refresh_n = 1;   // the panel may switch within a few frames
 }
@@ -923,6 +930,7 @@ static int pts_begin(VkCommandBuffer cb, unsigned k) {   // 1: this present is t
     return 1;
 }
 // PEANUTS end
+static _Atomic uint32_t g_rdy_n, g_rdy_late;   // PEANUTS(plus): game frames handed to vkQueuePresentKHR, and those whose copy was still running then (vka_panel_line)
 static int present_one(const pq_item *it) {
     if (!g_surf || vka_hung()) return 0;
     { static int rw = -1; int w = rot_wanted(); if (rw >= 0 && w != rw) { VLOG("DM_VK_PRETRANSFORM=%d: new swapchain", w); g_recreate = 1; } rw = w; }
@@ -1167,9 +1175,17 @@ static int present_one(const pq_item *it) {
         // on the grid (vka_panel.h vkql_release): the present thread sleeps until then without the queue lock, and the frame goes with no desired present time (the system
         // showed 90 % of the frames about 57 ms before the desired time on an AYN Thor, so the time of the hand-over is what places a frame). Not with frame generation
         if (it->ticket && !g_fg_on && !g_fg_rep && g_panel.period && g_panel.last && VKA_ENV("DM_VK_PRESENT_LOCK", 1)) {
-            uint32_t hold = vkpanel_hold(period, g_panel.period);
+            // PEANUTS(plus): the hold follows the host's frame limit as the grid above does: the period the game declares is its present tick's (DM_PRESENT_HZ: 1/60 s),
+            // so a 30 fps limit on a 120 Hz panel held 2 refreshes, every frame came after its slot and the chain restarted at each one (dkb120 e3: 300 restarts in 300
+            // frames, frames on 3, 4 and 5 refreshes in turn)
+            uint64_t lper = period; { int nxhost_fps_limit_get(void) __attribute__((weak)); int lim = &nxhost_fps_limit_get ? nxhost_fps_limit_get() : 0;
+                                      if (lim > 0 && lper < 1000000000ull / (uint64_t)lim) lper = 1000000000ull / (uint64_t)lim; }
+            uint32_t hold = vkpanel_hold(lper, g_panel.period);
             if (hold) {
                 uint64_t t = vkql_release_ahead(&g_ql, g_panel.last, g_panel.period, hold, now_ns(), (uint64_t)(VKA_ENVF("DM_VK_PRESENT_LOCK_AHEAD", 0) * (double)g_panel.period));   // PEANUTS(plus): DM_VK_PRESENT_LOCK_AHEAD=<refreshes> (live; 0: two holds)
+                // PEANUTS(plus): DM_VK_PRESENT_LOCK_OFF=<percent> (live; -1 = off): the release time's place in the refresh, fixed (the lock's own search between two halves
+                // of a refresh is then off)
+                { int o = VKA_ENV("DM_VK_PRESENT_LOCK_OFF", -1); if (o >= 0 && o < 100) { uint64_t want = g_panel.period * (uint64_t)o / 100 + 1; if (g_ql.off != want) { g_ql.off = want; g_ql.due = 0; } } }
                 if (t > now_ns()) { pthread_mutex_unlock(&V.qmu);
                                     struct timespec ts = {(time_t)(t / 1000000000ull), (long)(t % 1000000000ull)}; while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {}
                                     pthread_mutex_lock(&V.qmu); }
@@ -1198,6 +1214,7 @@ static int present_one(const pq_item *it) {
                         pt.presentID, (unsigned long long)now_ns(), (unsigned long long)want, (unsigned long long)grid,
                         (unsigned long long)g_panel.period, (unsigned long long)period, (unsigned long long)(th1 - th0),
                         (unsigned long long)atomic_load_explicit(&g_presentation_deadline, memory_order_relaxed));
+        if (it->ticket) { atomic_fetch_add_explicit(&g_rdy_n, 1, memory_order_relaxed); if (vk.vkGetFenceStatus(V.dev, g_fr[k].fence) != VK_SUCCESS) atomic_fetch_add_explicit(&g_rdy_late, 1, memory_order_relaxed); }   // PEANUTS(plus): the copy not done at the hand-over (the panel line)
         pr = vk.vkQueuePresentKHR(V.q, &pi);
         if (trace) VLOG("present trace return id=%u at=%llu result=%d", pt.presentID, (unsigned long long)now_ns(), pr);
     }
@@ -1337,6 +1354,7 @@ int mtl_link_wait_ticks(int ticks, uint64_t timeout_ns) { (void)ticks; (void)tim
 // vsyncs in the panel's (vka_panel_vsync): every frame of a game at 30 fps on an AYN Thor (117.8 Hz) stays exactly four refreshes, the game running 1.9 % slower than real
 // time instead of a frame on three refreshes and one on five every quarter second. 0: within 1 % only, as before
 static uint64_t panel_fit(uint64_t period_ns, uint64_t p) { return VKA_ENV("DM_VK_PACE_WHOLE", 1) ? vkpanel_fit_tol(period_ns, p, 30) : vkpanel_fit(period_ns, p); }
+uint64_t vka_panel_period(void) { return atomic_load_explicit(&g_panel_ns, memory_order_relaxed); }   // PEANUTS(plus): the panel's measured refresh (hle_fpslock.c steady frame rate), 0 = not known yet
 uint64_t vka_panel_tick(uint64_t period_ns) {
     uint64_t p = atomic_load_explicit(&g_panel_ns, memory_order_relaxed);
     return p && VKA_ENV("DM_VK_PACE_PANEL", 1) ? panel_fit(period_ns, p) : period_ns;
@@ -1368,8 +1386,9 @@ void vka_panel_line(unsigned long long frame, const double *iv_ms, unsigned n, u
     if (rs == 1) snprintf(comp, sizeof comp, "loaded, its page asked for %u times", &peanuts_frame_polls ? peanuts_frame_polls() : 0);
     else snprintf(comp, sizeof comp, "%s", rs < 0 ? "not in this build" : rs == 0 ? "pending" : rs == 2 ? "none" : "refused");
     VLOG("panel up to frame %llu: refresh %.3f ms (%.2f Hz, %s); acquire pacer %.3f ms a frame (%s); on-screen for 1 / 2 / 3 / 4+ refreshes: %u / %u / %u / %u frames, no timing %u, discarded %u; "
-         "desired present times on the grid: %u of %u presents, %u started over late%s; shown against the target (aim %d %%): %u a refresh or more early, %u on it, %u one late, %u later, mean present margin %.2f ms; present lock %s (offset %.2f ms, %llu moves, %llu restarts; release to shown against each window's shortest: %llu the same refresh, %llu one later, %llu two, %llu three or more); companion %s",
+         "copy still running at the hand-over: %u of %u; desired present times on the grid: %u of %u presents, %u started over late%s; shown against the target (aim %d %%): %u a refresh or more early, %u on it, %u one late, %u later, mean present margin %.2f ms; present lock %s (offset %.2f ms, %llu moves, %llu restarts; release to shown against each window's shortest: %llu the same refresh, %llu one later, %llu two, %llu three or more); companion %s",
          frame, ref, 1000.0 / ref, p ? "measured" : seed ? "the driver's figure, not measured yet" : "not known, 60 Hz assumed", tick_ns / 1e6, src, h[1], h[2], h[3], h[4], none, gone,
+         atomic_exchange_explicit(&g_rdy_late, 0, memory_order_relaxed), atomic_exchange_explicit(&g_rdy_n, 0, memory_order_relaxed),
          atomic_exchange_explicit(&g_grid_timed, 0, memory_order_relaxed), atomic_exchange_explicit(&g_grid_presents, 0, memory_order_relaxed), atomic_exchange_explicit(&g_grid_late, 0, memory_order_relaxed),
          VKA_ENV("DM_VK_PRESENT_GRID", 1) ? "" : " (DM_VK_PRESENT_GRID=0)", g_grid_aim, vs[0], vs[1], vs[2], vs[3], vsn ? (double)vsm / vsn / 1e6 : 0.0,
          atomic_load_explicit(&g_ql_on, memory_order_relaxed) ? "on" : VKA_ENV("DM_VK_PRESENT_LOCK", 1) ? "waiting (no whole hold or no measured refresh)" : "off (DM_VK_PRESENT_LOCK=0)", g_ql.off / 1e6,
