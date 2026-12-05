@@ -383,6 +383,17 @@ int main(void) {
         snprintf(b, sizeof b, "  memo: 2.3 holds %d, 3.3 steps to %d, 2.3 again: k %d after %.0f s", k3, k4, m.s.k, (m.real - t0) / 60);
         check(k3 == 3 && k4 == 4 && m.s.k == 3, b);
     }
+    {   // PEANUTS(plus): avg: three late frames in a row among frames on time do not step up; a sustained shortfall still does
+        int ks[2];
+        for (int a = 0; a < 2; a++) {
+            sim m = {0}; m.s.kcap = 4; m.s.memo = 1; m.s.avg = a; run(&m, 60, 0.5, 1, 4, 0); run(&m, 120, 4.5, 1, 4, 0); run(&m, 300, 2.3, 1, 4, 0);
+            for (int r = 0; r < 20; r++) { run(&m, 37, 2.3, 1, 4, 0); run(&m, 3, 3.3, 1, 4, 0); }
+            ks[a] = m.s.k;
+        }
+        sim m = {0}; m.s.kcap = 4; m.s.memo = 1; m.s.avg = 1; run(&m, 60, 0.5, 1, 4, 0); run(&m, 120, 4.5, 1, 4, 0); run(&m, 300, 2.3, 1, 4, 0); run(&m, 120, 3.3, 1, 4, 0);
+        snprintf(b, sizeof b, "  avg: spikes of 3 at hold 3 keep it %d (without avg %d); a steady 3.3 steps to %d", ks[1], ks[0], m.s.k);
+        check(ks[1] == 3 && ks[0] == 4 && m.s.k == 4, b);
+    }
     printf("== %d checks, %d failed ==\n", checks, fail);
     return fail != 0;
 }

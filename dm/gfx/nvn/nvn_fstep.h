@@ -61,6 +61,9 @@ typedef struct {
     double ccur; int ck, cn;  // the cost of the frames on time at the longer hold ck (running mean) and their count
     int ckmin;                // the kmin run, crun and cref belong to
     double cref_at[FSTEP_LIMIT + 1];   // cref of each kmin, kept while another kmin is in force
+    int avg;                  // PEANUTS(plus): 1 = a step up also needs the frames at k to fall short of it on average (below; set by the caller)
+    double over[FSTEP_RUN], over_sum; int over_i, over_k;   // PEANUTS(plus): the last FSTEP_RUN frames at the hold over_k: shown − k of each (clamped to -1..2), their sum; the next slot
+    uint64_t held_up;         // PEANUTS(plus): three late frames in a row that did not step up, the rate holding on average
     uint64_t late, paid, ups, downs, failed, probes; double dropped;   // statistics for the log
 } nvn_fstep;
 
@@ -97,6 +100,8 @@ static inline int nvn_fstep_next(nvn_fstep *s, double shown, double cost, int km
     if (s->k > kmax) s->k = kmax;
     s->kmin = kmin;
     int scr = s->screen; s->screen = 0;
+    if (held != s->over_k) { s->over_k = held; s->over_sum = 0; s->over_i = 0; for (int i = 0; i < FSTEP_RUN; i++) s->over[i] = 0; }   // PEANUTS(plus): judged against the hold in force
+    { double over = shown - held; if (over < -1) over = -1; if (over > 2) over = 2; s->over_sum += over - s->over[s->over_i]; s->over[s->over_i] = over; s->over_i = (s->over_i + 1) % FSTEP_RUN; }
     int late = scr ? scr == 2 : shown > held + FSTEP_LATE + s->shown_slack || cost > held + FSTEP_LATE, grace = s->grace > 0;
     if (grace && !cap_probe) s->grace--;   // the completed frame at the old cap does not consume the new hold's grace
     if (late) { s->late++; s->late_run = grace ? 0 : s->late_run + 1; s->fit_run = 0; } else s->late_run = 0;
@@ -117,6 +122,12 @@ static inline int nvn_fstep_next(nvn_fstep *s, double shown, double cost, int km
         if (held != s->ck) { s->ck = held; s->cn = 0; }
         if (!late && fits) { s->ccur = s->cn ? s->ccur + (cost - s->ccur) / 8 : cost; s->cn++; }
     }
+    // PEANUTS(plus): with avg (DM_VK_FSTEP_AVG, from nxnative 1e3fd031 / edc07d34 by way of Banana Native): three late frames in a row step up only while the last FSTEP_RUN
+    // frames at k also fall short of it on average, the window's longest frame left out: frames that scatter around k (paid back by the step) and one stall are not a rate.
+    // Ocarina of Time walking with occlusion queries off (oot30 a5): GPU 2.2-2.7 vsyncs, yet every trial at hold 3 met three late frames within seconds and went back to 4
+    int short_of_k = 1;
+    if (s->avg && !scr) { double omax = 0; for (int i = 0; i < FSTEP_RUN; i++) if (s->over[i] > omax) omax = s->over[i]; short_of_k = s->over_sum - omax > FSTEP_LATE * FSTEP_RUN; }
+    if (s->late_run >= 3 && s->k < kmax && !short_of_k) { s->held_up++; s->late_run = 0; }
     if (s->late_run >= 3 && s->k < kmax) {   // step up to the cost, at least one vsync
         int want = (int)ceil(cost - 0.05);
         if (want < s->k + 1) want = s->k + 1;

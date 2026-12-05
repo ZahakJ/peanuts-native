@@ -2472,7 +2472,7 @@ static void fstep_tick(const win_t *o, int c) {
     // PEANUTS(plus): DM_VK_FSTEP_MEMO=1 (live; default 0; the profile's vk_tune may set it): fit trials at 0.95 of the shorter hold, and one that failed is not tried again at
     // that hold until the cost falls to 0.9 of what it failed at (nvn_fstep.h memo). Ocarina of Time after its sky fix: 35.7 ms of GPU held 3 vsyncs (19.8 fps) in a live A/B,
     // yet the frames at hold 4 cost more than 0.85 of 3 vsyncs (its game thread waits on its own GPU work), so the hold stayed 4 (15 fps) for good
-    { static int nchk; if (nchk++ % 60 == 0) g_fs.memo = env_num("DM_VK_FSTEP_MEMO", 0) > 0; }
+    { static int nchk; if (nchk++ % 60 == 0) g_fs.memo = env_num("DM_VK_FSTEP_MEMO", 0) > 0; if (nchk % 60 == 1) g_fs.avg = env_num("DM_VK_FSTEP_AVG", 0) > 0; }   // PEANUTS(plus): DM_VK_FSTEP_AVG (nvn_fstep.h avg; live, default 0)
     // PEANUTS(plus): DM_VK_FSTEP_PQ=1 (live; default 0; the profile's vk_tune may set it): the acquire's wait for the present queue to hand the texture back counts as pacing
     // too, not as the frame's work. The present thread hands each frame over at its release time on the grid (vka_present.c DM_VK_PRESENT_LOCK), so with the game a
     // swapchain round ahead of the screen, that wait is where a long hold paces it
@@ -2547,6 +2547,7 @@ static void fstep_tick(const win_t *o, int c) {
         if (t0) LOG("[nvn] frame step: game time %.2f s in %.2f s (%.3f of real time); held 1 / 2 / 3 / 4 vsyncs %llu / %llu / %llu / %llu frames, %llu late, %llu vsyncs paid back, %.0f dropped, %llu up / %llu down (%llu probes, %llu failed trials; %llu frames a slowed-GPU probe was not started for: DM_VK_FSTEP_GPU_SLOW_MAX)",
                     (vs - v0) / 60.0, (t - t0) / 1e9, (vs - v0) / 60.0 / ((t - t0) / 1e9), (unsigned long long)held[1], (unsigned long long)held[2], (unsigned long long)held[3], (unsigned long long)held[4],
                     (unsigned long long)g_fs.late, (unsigned long long)g_fs.paid, g_fs.dropped, (unsigned long long)g_fs.ups, (unsigned long long)g_fs.downs, (unsigned long long)g_fs.probes, (unsigned long long)g_fs.failed, (unsigned long long)g_fs_gcap);
+        if (g_fs.avg) LOG("[nvn] frame step: %llu runs of three late frames held at their hold, the rate holding on average (DM_VK_FSTEP_AVG)", (unsigned long long)g_fs.held_up);   // PEANUTS(plus)
         if (g_fs.memo) LOG("[nvn] frame step: hold %d, cost of its frames on time %.2f vsyncs (GPU %.2f); a trial failed at hold %d from cost %.2f (DM_VK_FSTEP_MEMO)", g_fs.k, g_fs.ccur, g_fg.cur, g_fs.fk, g_fs.fcost);   // PEANUTS(plus)
         t0 = t; v0 = vs; memset(held, 0, sizeof held);
     }
