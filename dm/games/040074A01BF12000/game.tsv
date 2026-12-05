@@ -82,19 +82,22 @@ pso_prep_max	1000
 # PEANUTS(plus): SGSR 1 (the stand-in for agl's NDSR network) works on the square root of the game's linear B10G11R11 colour and squares at the end: on linear
 # colour its edge test and 23/255 step limit gave the dark cave rock hard dark outlines and bright sparkles at a few edges. Same GPU time (AYN Thor, plus119:
 # 20.1 ms a frame either way at 873x491, 5,400 draws); crops in the playbook (fidelity/dkb)
-vk_tune	DM_VK_SGSR_PERC=1 DM_VK_AFF_ALL=-1 DM_VK_AFF_REPLAY=-1
-# PEANUTS(plus): DM_VK_AFF_ALL=-1 DM_VK_AFF_REPLAY=-1 above: the replay thread alone on the prime core (the Thor's cpu7, X3 3.19 GHz; the game's threads on the others). The
-# replay records 9,000 draws a frame in the heavy areas and was found on cpus 3-7 at random: at the Sublayer 100 pad with batched draws and Turnip main1204 its recording
-# 19-21 -> 18-19 ms, 34.1 -> 35.4 fps (3 rounds of 16 s, af2)
+vk_tune	DM_VK_SGSR_PERC=1
+# PEANUTS(plus): no core masks (DM_VK_AFF_ALL=-1 DM_VK_AFF_REPLAY=-1, the replay alone on the prime core, were the default from plus143: 34.1 -> 35.4 fps at the
+# Sublayer 100 pad, af2). They held only when the launch caught the process in the top-app cpuset, and then the threads made after the first frame ran on the prime
+# core beside the replay: 26 fps, its recording 27.7 ms for 13.6 ms of CPU; with every thread masked again every 256 jobs the pin was 32-38 fps and no masks 38.8 every
+# round (README.md, Pacing)
 # PEANUTS(plus): the lowest render size the game's own range allows (NdsrUpscaleMaxRate 2.0: 960x540 at 1080p) instead of the launcher's 40 %, which let it sit at
-# 873x491 (rate 2.2); +0.8 ms GPU in the heavy tunnel view (5,400 draws: 19.8 -> 20.6 ms, 42.7 -> 41.3 fps). Game settings › Dynamic resolution still offers the rest
+# 873x491 (rate 2.2); +0.8 ms GPU in the heavy tunnel view (5,400 draws: 19.8 -> 20.6 ms, 42.7 -> 41.3 fps). Game settings › Dynamic resolution still offers the rest (README.md, Rendering)
 recommend	driver.id=18	drs=50
 # PEANUTS(plus): instanced runs (vka_draw.c DM_VK_INSTANCE: runs of draws that repeat one mesh and move only the object's uniform block become one instanced draw).
 # The heavy areas are bound by the GPU's cost per draw, not by pixels or vertices (AYN Thor, Turnip T30: about 3.5 us a draw, every pass in system memory): at the
 # Sublayer 100 checkpoint pad 8,600 Vulkan draws become 6,300-6,700, GPU 35.4 -> 28.5 ms, 24.7 -> 29.3 fps; walking, middle views 45-52 fps; picture the same in
 # motion (playbook fidelity/dkb). Game settings › Game options › Batched draws turns it off
 option	DM_VK_INSTANCE	Batched draws	Draws repeated objects as one batch: fewer draws for the GPU, heavy areas about 20 % faster. Turn it off if objects look wrong. Restart the game to apply.	restart
+# PEANUTS(plus): batched draws recommended on Turnip, the driver they were measured on (README.md, Rendering)
 recommend	driver.id=18	option.DM_VK_INSTANCE=on
-# PEANUTS(plus): the 120 Hz screen and Steady frame rate (Game settings › Speed): 60 fps where the game holds it, an even 40 (3 refreshes of 120 Hz) where it does not,
-# 30 at the heaviest views (the Sublayer 100 pad: 35 fps). Before, 30-60 fps on a 60 Hz panel were shown 1 and 2 refreshes in turn (playbook, Bananza page, 120 Hz push)
-recommend	any	screen120=on	steady=on
+# PEANUTS(plus): Steady frame rate (Game settings › Speed): 60 fps where the game holds it, an even 30 where it does not (the Sublayer 100 pad: 39 fps), on the 60 Hz
+# screen with desired present times and the vsync request open: walking 98-99 % of the frames on whole refreshes. The 120 Hz screen stays off: its 40 and 30 fps
+# rungs were 55-90 % on their refresh count walking, whatever the hand-over (README.md, Pacing)
+recommend	any	steady=on
