@@ -94,7 +94,7 @@ vk_opt	mesh_rc mesh_rt mesh_rtx mesh_pack pass_split_busy mesh_sg_lds
 # PEANUTS(plus) plus116: DM_VK_MEM_WATCH=1, "[mem] watch" lines while MemFree is under 1 GiB (PSI, reclaim, compaction, swap, refaults: vka_memtrim.c). Not set (tried
 # plus113-plus115 against the first area load's deaths, none survived more often, 0 of 3): DM_VK_MEM_RESERVE_MB (freed KGSL blocks go to its page pool, not MemFree),
 # DM_VK_MEM_ROOM_FILE_COLD, DM_VK_MEM_ROOM_ANY=0, DM_VK_MEM_PSI_BACKOFF. The deaths: the vendor lmkd's kill chain reached Tandem, whose restart took the top app from the game (GameActivity.tandemKeepBind)
-vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_GDELTA=1 DM_VK_PSB_TUNE=1 DM_VK_FSTEP_MEMO=1 DM_VK_FSTEP_PQ=1 DM_VK_FSTEP_GPU_SLOW_MAX=2 DM_VK_PRESENT_LOCK_MOVE=2 DM_VK_KREAD_CACHE=1 DM_VK_FSTEP_MAX=4 DM_VK_MEM_TRIM_SIZE_AVAIL_PCT=0 DM_VK_RC_GPU=1 DM_VK_MESH_SG_LDS=2 DM_VK_MEM_WATCH=1 DM_VK_OCCLUSION=0 DM_VK_FSTEP_AVG=1
+vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_GDELTA=1 DM_VK_PSB_TUNE=1 DM_VK_FSTEP_MEMO=1 DM_VK_FSTEP_PQ=1 DM_VK_FSTEP_GPU_SLOW_MAX=2 DM_VK_PRESENT_LOCK_MOVE=2 DM_VK_KREAD_CACHE=1 DM_VK_FSTEP_MAX=4 DM_VK_MEM_TRIM_SIZE_AVAIL_PCT=0 DM_VK_RC_GPU=1 DM_VK_MESH_SG_LDS=2 DM_VK_MEM_WATCH=1 DM_VK_OCCLUSION=0
 
 # ---- Shader split (shader_split.py) ----
 shader_groups	/Shader/=shader /Effect/=effect /Lib/=lib /UI/=layout
