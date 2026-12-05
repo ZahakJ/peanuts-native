@@ -3502,25 +3502,31 @@ static VkSamplerAddressMode wrap(int w) {
 // DM_VK_ANISO_MIN=<n>: anisotropic filtering at least n on the game's trilinear colour samplers (linear minification between linear mip levels, no depth compare, no
 // min/max reduction; 0, the default: the game's own). Splatoon Raiders asks 1x for every sampler: its planks and decks smear at the Thor's grazing angles
 static float g_st_cap = -1.f, g_st_bias = 0.f, g_st_min = 0.f;   // the tuning the samplers were made with (-1: none checked yet)
+// PEANUTS(plus): DM_VK_SAMP_MAG_LINEAR=1 (live, off): a colour sampler without mip levels, depth compare or min/max reduction that the game made with a nearest
+// magnification filter magnifies linearly instead. At a texel-for-pixel read the two give the same value; a smaller image drawn larger (a 3D scene scaled up to its window)
+// is smooth instead of in blocks of 1 and 2 pixels
+static int g_st_maglin;
 static unsigned g_st_hist[5];                     // samplers made, by the game's anisotropy: 1, 2, 4, 8, 16
 static void samp_tune_check(void) {   // under g_tmu
     float cap = (float)VKA_ENVF("DM_VK_ANISO_MAX", 0), bias = (float)VKA_ENVF("DM_VK_LOD_BIAS", 0), amin = (float)VKA_ENVF("DM_VK_ANISO_MIN", 0);
-    if (cap == g_st_cap && bias == g_st_bias && amin == g_st_min) return;
-    int first = g_st_cap < 0; g_st_cap = cap; g_st_bias = bias; g_st_min = amin;
-    if (first && !cap && !bias && !amin) return;
+    int maglin = VKA_ENV("DM_VK_SAMP_MAG_LINEAR", 0) != 0;
+    if (cap == g_st_cap && bias == g_st_bias && amin == g_st_min && maglin == g_st_maglin) return;
+    int first = g_st_cap < 0; g_st_cap = cap; g_st_bias = bias; g_st_min = amin; g_st_maglin = maglin;
+    if (first && !cap && !bias && !amin && !maglin) return;
     if (g_sres) memset(g_sres, 0, (size_t)g_nsres * sizeof *g_sres);
     for (int id = 1; id < g_nsreg && id < 4096 * 4; id++) {
         if (g_sver) atomic_fetch_add_explicit(&g_sver[id], 1, memory_order_release);
         if (memcmp(&g_sreg[id], &(samp_par){0}, sizeof g_sreg[id])) dirty(&g_sdirty, &g_nsd, &g_sdcap, &g_sdflag, 4096 * 4, id);
     }
-    VLOG("samplers: anisotropy at least %g, at most %g%s, LOD bias %+g added (DM_VK_ANISO_MIN, DM_VK_ANISO_MAX, DM_VK_LOD_BIAS); made so far by the game's anisotropy: 1x %u, 2x %u, 4x %u, 8x %u, 16x %u",
-         amin, cap, cap ? "" : " (the game's)", bias, g_st_hist[0], g_st_hist[1], g_st_hist[2], g_st_hist[3], g_st_hist[4]);
+    VLOG("samplers: anisotropy at least %g, at most %g%s, LOD bias %+g added, nearest magnification %s (DM_VK_ANISO_MIN, DM_VK_ANISO_MAX, DM_VK_LOD_BIAS, DM_VK_SAMP_MAG_LINEAR); made so far by the game's anisotropy: 1x %u, 2x %u, 4x %u, 8x %u, 16x %u",
+         amin, cap, cap ? "" : " (the game's)", bias, maglin ? "linear" : "the game's", g_st_hist[0], g_st_hist[1], g_st_hist[2], g_st_hist[3], g_st_hist[4]);
 }
 static VkSampler sampler_of(const samp_par *gp) {
     samp_par tp = *gp; const samp_par *p = &tp;
     if (g_st_min > 1 && tp.aniso < g_st_min && tp.minf == NVN_MIN_FILTER_LINEAR_MIPMAP_LINEAR && tp.cmp_mode != NVN_COMPARE_MODE_COMPARE_R_TO_TEXTURE && !tp.reduction) tp.aniso = g_st_min;
     if (g_st_cap > 0 && tp.aniso > g_st_cap) tp.aniso = g_st_cap;
     if (g_st_bias != 0) tp.lod_bias += g_st_bias;
+    if (g_st_maglin && tp.magf != NVN_MAG_FILTER_LINEAR && tp.minf < NVN_MIN_FILTER_NEAREST_MIPMAP_NEAREST && tp.cmp_mode != NVN_COMPARE_MODE_COMPARE_R_TO_TEXTURE && !tp.reduction) tp.magf = NVN_MAG_FILTER_LINEAR;
     // PEANUTS(plus) end
     for (int i = 0; i < g_nsamp; i++) if (!memcmp(&g_samp[i].p, p, sizeof *p)) return g_samp[i].s;
     // PEANUTS: direct descriptors use these sampler objects too, even when no bindless sampler table was allocated.
