@@ -258,6 +258,10 @@ static uint64_t g_oq_head, g_oq_seg0;           // the next query's sequence num
 static _Atomic uint64_t g_oq_ready;             // queries below it are reset and may begin (the completion thread moves it on)
 static uint64_t g_oq_acc; static pthread_mutex_t g_oq_mu = PTHREAD_MUTEX_INITIALIZER;   // the running count (post_run; vka_fence_cpu may run a submission's effects on another thread)
 static uint64_t g_oqs_reset, g_oqs_rep, g_oqs_const, g_oqs_q, g_oqs_full, g_oqs_skip, g_oqs_fly; static _Atomic uint64_t g_oqs_unav, g_oqs_zero;   // statistics (oq_stats)
+// PEANUTS(plus): counting stops at a report until the next reset (Banana Native 5197df06; DM_VK_OQ_STOP, live, default off): a game that resets before each queried
+// group of draws and reports after it (Orbitals, Ocarina of Time) never reads what the draws between a report and the next reset add, yet every pass among them began a
+// query. While held, the draws are only counted; a report that comes before a reset counts them 1 sample each, as visible, and from then on counting goes on after a report
+static int g_oq_held, g_oq_nostop; static uint32_t g_oq_held_draws; static uint64_t g_oqs_held, g_oqs_heldlost;
 static int oq_on(void) {
     if (g_oq >= 0) return g_oq;
     g_oq = 0;
@@ -414,6 +418,7 @@ static void oq_close(void) { if (g_oq_open) { g_oq_open = 0; oq_rec((uint32_t)((
 void vka_oq_pass_end(void) { oq_close(); }   // vka_draw.c: the pass ends, or a clear is recorded inside it
 void vka_oq_draw(void) {   // vka_draw.c: a draw about to be recorded in the open pass; while counting, the pass's first draw (or the first after a report or a clear) begins a query
     if (!g_oq_count || g_oq_open || !g_cb || g_oqr_seg) return;   // PEANUTS(plus): (a reused segment: DM_VK_OQ_REUSE)
+    if (g_oq_held) { g_oq_held_draws++; g_oqs_held++; return; }   // PEANUTS(plus): DM_VK_OQ_STOP: counting stopped at a report, no query until the next reset
     uint64_t ready = atomic_load_explicit(&g_oq_ready, memory_order_acquire);
     if (g_oq_head >= ready) { g_oq_lost++; g_oqs_full++; return; }   // the ring is full: this draw counts 1
     if (g_oq_head + 1 - (ready - OQ_N) > g_oqs_fly) g_oqs_fly = g_oq_head + 1 - (ready - OQ_N);
@@ -429,7 +434,7 @@ static void oq_reset(void) {   // OP_RESET_COUNTER(SAMPLES_PASSED)
     }
     oq_close(); vka_draw_run_break();
     if (g_oq_head > g_oq_seg0 && g_cb) post((pop){6, 0, 0, 0, 0, g_oq_seg0, g_oq_head});   // the queries since the last report: no report reads them (after a hang they are not given back)
-    g_oq_seg0 = g_oq_head; g_oq_count = 1; g_oq_fresh = 1; g_oq_lost = 0;
+    g_oq_seg0 = g_oq_head; g_oq_count = 1; g_oq_fresh = 1; g_oq_lost = 0; g_oq_held = 0; g_oq_held_draws = 0;
     // PEANUTS(plus): DM_VK_OQ_REUSE: this segment reused when the address its ordinal reported last frame has a count and is not due to be counted
     { int n = VKA_ENV("DM_VK_OQ_REUSE", 0); g_oqr_seg = 0; g_oqr_pred = 0;
       if (g_oqr_frame != g_frame) { g_oqr_frame = g_frame; g_oqr_k = 0; if (n >= 2 && g_frame < g_oqr_off_until) g_oqrs_paused++; }
@@ -445,6 +450,12 @@ static int oq_report(uint64_t ad, uint32_t t) {   // OP_REPORT_COUNTER(SAMPLES_P
     if (!oq_on() || !g_oq_count) { g_oqs_const++; return 0; }
     // No command buffer (a GPU hang: its effects run at once on the CPU, vka_fence_cpu): the constant 1, not an empty segment's 0; the segment stays open for the next counted report
     if (!g_cb) { g_oqs_const++; return 0; }
+    if (g_oq_held) {   // PEANUTS(plus): DM_VK_OQ_STOP: a report with no reset since the last one: the draws between were not counted, 1 sample each, and it no longer stops
+        g_oq_lost += g_oq_held_draws; g_oqs_heldlost += g_oq_held_draws;
+        if (!g_oq_nostop) { g_oq_nostop = 1; VLOG("occlusion queries: a samples-passed report came after another with no reset between: the %u draws since counted 1 sample each; "
+                                                  "from now on counting goes on after a report (as with DM_VK_OQ_STOP=0)", g_oq_held_draws); }
+        g_oq_held = 0; g_oq_held_draws = 0;
+    }
     // On Qualcomm 891.14, closing the depth pass after a counted query keeps Ocarina of Time's cave geometry stable.
     // Store and reload the attachments through vka_rp_end. The reported count and its completion fence still use the regular query path.
     int split = g_oq_open && vka_rp_depth(NULL, NULL) &&
@@ -478,6 +489,7 @@ static int oq_report(uint64_t ad, uint32_t t) {   // OP_REPORT_COUNTER(SAMPLES_P
     { unsigned i = (unsigned)(ad >> 4) & (RCQ_N - 1);   // PEANUTS(plus): DM_VK_RC_GPU (above)
       g_rcq[i].addr = ad; g_rcq[i].sub = g_n_sub; g_rcq[i].q0 = g_oq_seg0; g_rcq[i].nq = (uint32_t)(g_oq_head - g_oq_seg0); g_rcq[i].lost = g_oq_lost; g_rcq[i].fresh = (uint8_t)g_oq_fresh; }
     g_oq_seg0 = g_oq_head; g_oq_fresh = 0; g_oq_lost = 0;
+    if (!g_oq_nostop && VKA_ENV("DM_VK_OQ_STOP", 0)) g_oq_held = 1;   // PEANUTS(plus): until the next reset (or a report before it)
     if (split) vka_rp_end();
     return 1;
 }
@@ -532,6 +544,10 @@ static void oq_stats(char *b, size_t n, double frames) {   // every 300 frames w
         static uint64_t e0, l0; uint64_t ee = atomic_load(&g_oqes_early), el = atomic_load(&g_oqes_late); l = strlen(b);
         if (b[0] && frames > 0 && (ee != e0 || el != l0)) snprintf(b + l, n - l, "; reports written early %.1f, by the completion first %.1f (DM_VK_OQ_EARLY)", (ee - e0) / frames, (el - l0) / frames);
         e0 = ee; l0 = el;
+        static uint64_t h0, hl0; l = strlen(b);   // PEANUTS(plus): DM_VK_OQ_STOP
+        if (b[0] && frames > 0 && g_oqs_held != h0) snprintf(b + l, n - l, "; %.1f draws not counted after a report until the next reset (DM_VK_OQ_STOP%s), %.1f of them counted 1 by a report before it",
+                                                             (g_oqs_held - h0) / frames, g_oq_nostop ? "; off since a report came before a reset" : "", (g_oqs_heldlost - hl0) / frames);
+        h0 = g_oqs_held; hl0 = g_oqs_heldlost;
     }
     r0 = g_oqs_reset; p0 = g_oqs_rep; c0 = g_oqs_const; q0 = g_oqs_q; f0 = g_oqs_full; s0 = g_oqs_skip; u0 = un; z0 = ze; ru0 = g_oqrs_reused; rm0 = g_oqrs_miss; ra0 = g_oqrs_addr; rp0 = g_oqrs_paused; g_oqs_fly = 0;
 }
