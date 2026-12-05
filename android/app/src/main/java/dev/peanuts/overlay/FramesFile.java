@@ -77,12 +77,14 @@ public final class FramesFile {
             figures = figures(frames, n, shown, sn, pace, pn, GameStats.throttle(thermal, headroom, Float.NaN));
             figures += capFps(pn > 8 ? pace[8] : -1f);   // PEANUTS(plus): the game's real target (nvn_game_fps), for Tandem's Monitor
             figures += generated(dev.nxnative.android.FrameGenBridge.generatedFps());   // PEANUTS(plus): frame generation's frames, never part of game_fps
+            figures += paceMs(pn > 2 ? pace[2] : -1f, pn > 3 ? pace[3] : -1f);   // PEANUTS(plus): GPU and replay CPU ms a frame, for a monitor that can't read the GPU itself
             if (ticks % (30 * FIGURES_EVERY) == 1) Bridge.frameLog("{\"schema\":1,\"written\":" + System.currentTimeMillis() + figures + "}");   // the game's log too, every 30 s (checked against the pace lines)
         }
         // No new frame: once a second is enough to say the writer is still there (now_ns moves on, seq doesn't)
         if (k == 0 && !second && now - lastWriteNs < 900_000_000L) return;
         lastWriteNs = now;
         String json = GameStats.framesJson2(System.currentTimeMillis(), figures, seq, lastNs, now, frames, n, RING);
+        TandemFeed.push(json);   // PEANUTS(plus): the same text to Tandem itself (its Monitor then needs no Shizuku to read the file)
         File dir = new File(ext, "ctl"), f = new File(dir, "frames.json"), tmp = new File(dir, "frames.json.tmp");
         try {
             dir.mkdirs();
@@ -96,6 +98,15 @@ public final class FramesFile {
     static String generated(float fps) {
         if (Float.isNaN(fps) || fps < 0f || Float.isInfinite(fps)) return "";
         return ",\"generated_fps\":" + String.format(java.util.Locale.ROOT, "%.1f", fps);
+    }
+
+    /** PEANUTS(plus): ",\"gpu_ms\":x,\"cpu_ms\":y": the GPU's time a frame (p50) and the replay's CPU time a frame (Bridge.paceStats [2], [3]), each left out when not
+     *  known. Tandem's Monitor shows the GPU's when it can't read the GPU's load (no Shizuku or root) */
+    static String paceMs(float gpu, float cpu) {
+        StringBuilder b = new StringBuilder(32);
+        if (gpu > 0f && gpu < 1000f) b.append(",\"gpu_ms\":").append(String.format(java.util.Locale.ROOT, "%.1f", gpu));
+        if (cpu > 0f && cpu < 1000f) b.append(",\"cpu_ms\":").append(String.format(java.util.Locale.ROOT, "%.1f", cpu));
+        return b.toString();
     }
 
     /** PEANUTS(plus): ",\"cap_fps\":n", the frame rate the game really aims at (Bridge.paceStats [8], nvn_game_fps: 60 at interval 1, 30 at interval 2 or a cap of 30,

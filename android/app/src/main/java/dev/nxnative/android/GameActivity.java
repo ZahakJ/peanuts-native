@@ -102,15 +102,25 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private void tandemKeepBind() {
         if (tandemKeep != null) return;
         android.content.ServiceConnection c = new android.content.ServiceConnection() {
-            @Override public void onServiceConnected(android.content.ComponentName n, android.os.IBinder b) { android.util.Log.i("peanuts", "Tandem kept at the game's importance (" + n.flattenToShortString() + ")"); }
-            @Override public void onServiceDisconnected(android.content.ComponentName n) { }
+            @Override public void onServiceConnected(android.content.ComponentName n, android.os.IBinder b) {
+                android.util.Log.i("peanuts", "Tandem kept at the game's importance (" + n.flattenToShortString() + ")");
+                dev.peanuts.overlay.TandemFeed.attach(b);   // PEANUTS(plus): frames.json's text to Tandem over the same binder (overlay/TandemFeed)
+            }
+            @Override public void onServiceDisconnected(android.content.ComponentName n) { dev.peanuts.overlay.TandemFeed.attach(null); }   // Tandem's process went; Android brings the binding back with it
+            // PEANUTS(plus): Tandem was updated or stopped for good: this binding never comes back by itself, so a new one, a moment later (the game still runs)
+            @Override public void onBindingDied(android.content.ComponentName n) {
+                dev.peanuts.overlay.TandemFeed.attach(null);
+                if (tandemKeep != this) return;
+                tandemKeepUnbind();
+                ui.postDelayed(() -> { if (!isFinishing() && !isDestroyed()) tandemKeepBind(); }, 2_000);
+            }
         };
         android.content.Intent i = new android.content.Intent().setComponent(new android.content.ComponentName("io.github.zahakj.tandem", "io.github.zahakj.tandem.GameKeepAlive"));
         boolean ok;
         try { ok = bindService(i, c, Context.BIND_AUTO_CREATE | Context.BIND_IMPORTANT); } catch (SecurityException | IllegalArgumentException e) { ok = false; }
         if (ok) tandemKeep = c; else { try { unbindService(c); } catch (IllegalArgumentException ignored) {} android.util.Log.i("peanuts", "no Tandem GameKeepAlive service to bind: Tandem keeps its own importance"); }
     }
-    private void tandemKeepUnbind() { if (tandemKeep == null) return; try { unbindService(tandemKeep); } catch (IllegalArgumentException ignored) {} tandemKeep = null; }
+    private void tandemKeepUnbind() { if (tandemKeep == null) return; dev.peanuts.overlay.TandemFeed.attach(null); try { unbindService(tandemKeep); } catch (IllegalArgumentException ignored) {} tandemKeep = null; }
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         dev.peanuts.ui.GameControls.host(controlsHost = peanutsControls());   // PEANUTS: the stats page's console mode and frame rate cap pop-ups
