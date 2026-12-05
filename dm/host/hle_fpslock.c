@@ -578,6 +578,19 @@ static void sead_rate(uint64_t *r, int param) {
     sead_rate_gate(r, param, now);
 }
 __attribute__((constructor)) static void sead_rate_attach(void) { gate_obs_set(OBS_SEAD_RATE, sead_rate); }
+// PEANUTS(plus): the same work once a frame from a probe on the framework's own step (probe.c DM_VK_SEAD_STEP), for a game whose controller takes its sdiv only when
+// the interval changes: Splatoon Raiders' controller (main+0x3df0ca0) reloads its stored rate every frame and reaches the sdiv (and so the gate) about once a session,
+// so the game stepped 1/60 s a frame at any frame rate: 0.79-0.88 of real time at 45-53 fps (plus86-plus158 alike). ctl: the controller (its pin, sead_pin). The
+// measured rate for this frame (sead_rate_pick), 0 for the game's own (decoupling off, the first frame)
+__attribute__((visibility("default"))) int32_t nxhost_sead_frame(uint64_t ctl) {
+    if (!PLAT_ANDROID) return 0;
+    struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+    uint64_t r[3] = {0, 1, ctl};   // x0: the dividend written (rate * interval), x1: interval 1 (the rate itself), x2: the controller
+    sead_rate_gate(r, 0 | 1 << 5 | 2 << 10, now);
+    return (int32_t)r[0];
+}
+// PEANUTS(plus): the frame limit the game runs at now: the steady rung or the limit, 0 = none (probe.c drs_gpu_cb: the picture for a 30 fps frame)
+__attribute__((visibility("default"))) int nxhost_fps_limit_now(void) { return limit_raw(); }
 
 // Without a cap (the uncapped mode and the frame limiter's caps: presents on the host's own tick, the limiter pacing) the controller kept the game's tuning: two late
 // frames moved it to a longer interval, six frames later it tried the shortest again. Each switch back to interval 1 let the game start its next frame without waiting:
@@ -678,6 +691,7 @@ static _Atomic int g_steady;   // the rung the game runs at (fps); 0: not steady
 static _Atomic int g_steady_on = -1;
 __attribute__((weak)) uint64_t vka_panel_period(void);   // vk_android/vka_present.c: the panel's measured refresh in ns, 0 before it is known
 __attribute__((weak)) int vka_steady_cost(double *gpu_ms, double *rec_ms);   // vk_android/vka_perf.c: the frames done since the last call, the worst GPU busy and replay recording (ms) among them; 0: none
+double nxhost_drs_rung_gpu_scale(void) __attribute__((weak));   // PEANUTS(plus): probe.c, the GPU time of a 30 fps frame's picture scaled to the 60 fps one's (1: the same picture)
 static _Atomic int g_steady_set = -1;   // the in-game panel's choice (nxhost_fps_steady_set), over DM_FPS_STEADY once made
 __attribute__((visibility("default"))) void nxhost_fps_steady_set(int on) { atomic_store(&g_steady_set, on != 0); LOG("main: steady frame rate %s (the launcher's in-game panel)", on ? "on" : "off"); }
 static int steady_on(void) {
@@ -731,7 +745,10 @@ static void fps_steady_tick(int top, uint64_t busy_ns, uint64_t frame_ns) {
             miss >= 2 ? "frames came late" : "the GPU or the replay ran over the period", frame, busy, gpu, rec, wait_s);
     } else if (i > 0) {   // a rung up once everything fits the higher rung's period with room
         double lim = 0.82e3 / lad[i - 1];
-        if (busy > lim || (have && (gpu > lim || rec > lim)) || miss) ok_since = now;
+        // PEANUTS(plus): a game whose picture follows the rung (probe.c DM_VK_DRS_GPU, a larger 3D at 30 fps) measures its GPU time here at the larger picture: it is
+        // judged at the picture the higher rung would draw (nxhost_drs_rung_gpu_scale; 1 for any other game)
+        double g = gpu * (cur <= 30 && lad[i - 1] > 30 && &nxhost_drs_rung_gpu_scale ? nxhost_drs_rung_gpu_scale() : 1.0);
+        if (busy > lim || (have && (g > lim || rec > lim)) || miss) ok_since = now;
         else if (now - ok_since >= (uint64_t)(wait_s * 1e9)) {
             int was = cur; cur = lad[i - 1]; ups++; up_t = now; ok_since = now; memset(ring_miss, 0, sizeof ring_miss); memset(ring_over, 0, sizeof ring_over);
             LOG("main: steady frame rate %d -> %d fps: %.0f s of frames within %.1f ms (now: its own work %.1f, GPU %.1f, recording %.1f)", was, cur, wait_s, lim, busy, gpu, rec);

@@ -717,16 +717,33 @@ static void drs_install(void) {
 // perf's timestamps, main+0x337f6b0: µs * 100 / 16666.7), +8 its average, +0x28 the 3D scale (per side, 1.0 the full size), +0x2c the scale's floor, +0x30..+0x3c the
 // gains down / up, +0x74 its state (4: the scale moves). The scale moves by (target - GPU %) * 0.01 * gains, held to [floor, 1.0]; the target is [cfg+0x24].
 // On Turnip the frame's fixed passes (ink maps, shadows) alone cost about the target, so the scale sat at its floor (768x432 of 1536x864) with GPU time to spare.
-// DM_VK_DRS_GPU=<main offset>:<floor %>,<target %> (live; the profile's vk_tune): a probe at the offset, which must hold ldr s2, [x20, #0x24] (x20 the config, x25 the
-// entry), writes the floor (per side, % of the full size) and the target (GPU % of a 60 fps frame) before the controller reads them; 0 keeps the game's own value.
-// <offset>:0,0 only logs the controller (every 2 s)
+// DM_VK_DRS_GPU=<main offset>:<floor %>,<target %>[,<floor % at 30 fps>] (live; the profile's vk_tune): a probe at the offset, which must hold ldr s2, [x20, #0x24]
+// (x20 the config, x25 the entry), writes the floor (per side, % of the full size) and the target (GPU % of a 60 fps frame) before the controller reads them; 0 keeps the
+// game's own value. <offset>:0,0 only logs the controller (every 2 s). PEANUTS(plus): the third, while the game runs at a frame limit of 30 or less (the Steady frame
+// rate's 30 fps rung, or the player's cap: nxhost_fps_limit_now), is the floor then: a 30 fps frame has twice the GPU time, so its picture can be that much larger
+// (Splatoon Raiders at the raft's spawn: 14.7 ms at 0.60, 17.9 at 0.80, 21.9 at 1.00, 29.7 fps each, rreg cap30)
 extern int vka_env_str(const char *key, char *out, size_t n) __attribute__((weak));
+int nxhost_fps_limit_now(void) __attribute__((weak));   // PEANUTS(plus): hle_fpslock.c, the steady rung or the limit (0: none)
 static _Atomic uint32_t g_dg_want;   // floor % << 16 | target %
+static _Atomic uint32_t g_dg_floor30;   // PEANUTS(plus): the floor % at a frame limit of 30 or less (0: the same as the floor)
 static struct { uint64_t ent; float floor; } g_dg_orig[8]; static float g_dg_otarget; static int g_dg_have_t;
 static uint32_t dg_parse(const char *v) {
-    const char *c = strchr(v, ':'); int f = 0, t = 0; if (!c || sscanf(c + 1, "%d,%d", &f, &t) < 1) return 0;
-    if (f < 0 || f > 100) f = 0; if (t < 0 || t > 200) t = 0;
+    const char *c = strchr(v, ':'); int f = 0, t = 0, f30 = 0; if (!c || sscanf(c + 1, "%d,%d,%d", &f, &t, &f30) < 1) return 0;
+    if (f < 0 || f > 100) f = 0; if (t < 0 || t > 200) t = 0; if (f30 < 0 || f30 > 100) f30 = 0;
+    atomic_store(&g_dg_floor30, (uint32_t)f30);
     return (uint32_t)f << 16 | (uint32_t)t;
+}
+// PEANUTS(plus): the floor % in force now (the 30 fps one at a limit of 30 or less)
+static uint32_t dg_floor_now(uint32_t f) {
+    uint32_t f30 = atomic_load(&g_dg_floor30); int l = &nxhost_fps_limit_now ? nxhost_fps_limit_now() : 0;
+    return f30 && l > 0 && l <= 30 ? f30 : f;
+}
+// PEANUTS(plus): hle_fpslock.c's Steady frame rate judges a step up from 30 fps by the GPU time of the larger picture: this scales it to the 60 fps picture's. About half
+// of Raiders' frame does not follow the 3D size (14.7 ms at 0.60 against 21.9 at 1.00: 10.6 ms fixed), so 0.5 + 0.5 * (floor / floor at 30)^2; 1 without a 30 fps floor
+double nxhost_drs_rung_gpu_scale(void) {
+    uint32_t f = atomic_load(&g_dg_want) >> 16, f30 = atomic_load(&g_dg_floor30);
+    if (!f30 || !f || f >= f30) return 1.0;
+    double r = (double)f / (double)f30; return 0.5 + 0.5 * r * r;
 }
 static void drs_gpu_cb(ucontext_t *uc) {
     if (&vka_env_gen) { static uint32_t gen = ~0u; uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
@@ -736,9 +753,12 @@ static void drs_gpu_cb(ucontext_t *uc) {
     int k = 0; for (; k < 8 && g_dg_orig[k].ent && g_dg_orig[k].ent != (uint64_t)(uintptr_t)ent; k++) {}
     if (k < 8 && !g_dg_orig[k].ent) { g_dg_orig[k].ent = (uint64_t)(uintptr_t)ent; g_dg_orig[k].floor = *floor_; }
     if (!g_dg_have_t) { g_dg_otarget = *target; g_dg_have_t = 1; }
-    uint32_t w = atomic_load(&g_dg_want), f = w >> 16, t = w & 0xffff;
+    uint32_t w = atomic_load(&g_dg_want), f = dg_floor_now(w >> 16), t = w & 0xffff;
     *target = t ? (float)t : g_dg_otarget;
-    if (k < 8) { float fl = f ? (f >= 100 ? 0.99999f : (float)f / 100.0f) : g_dg_orig[k].floor; *floor_ = fl; if (*scale < fl) *scale = fl; }
+    if (k < 8) { float fl = f ? (f >= 100 ? 0.99999f : (float)f / 100.0f) : g_dg_orig[k].floor;
+        // PEANUTS(plus): a floor lowered (the 30 fps rung's larger picture left for 60) starts the scale there: the controller would take a few heavy frames to come down
+        static float last_fl[8]; if (last_fl[k] > fl + 0.001f && *scale > fl) *scale = fl; last_fl[k] = fl;
+        *floor_ = fl; if (*scale < fl) *scale = fl; }
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); double now = (double)ts.tv_sec + ts.tv_nsec / 1e9;
     static double last; static _Atomic int nlog;
     if (now - last >= 2.0 && atomic_fetch_add(&nlog, 1) < 400) { last = now; const float *e = (const float *)(void *)ent;
@@ -752,7 +772,31 @@ static void drs_gpu_install(void) {
     if (!off || off + 4 > m->size || *(uint32_t *)(m->base + off) != 0xbd402682u) { LOG("[RED] dynamic resolution (GPU %%): main+%#llx (DM_VK_DRS_GPU) is not ldr s2, [x20, #0x24]: the game keeps its own range", (unsigned long long)off); return; }
     atomic_store(&g_dg_want, dg_parse(v));
     probe_add(m, off, -1, drs_gpu_cb);
-    LOG("dynamic resolution (GPU %%): steering the controller at main+%#llx (floor %u %%, target %u %%; 0: the game's own)", (unsigned long long)off, atomic_load(&g_dg_want) >> 16, atomic_load(&g_dg_want) & 0xffff);
+    LOG("dynamic resolution (GPU %%): steering the controller at main+%#llx (floor %u %%, target %u %%, floor at 30 fps %u %%; 0: the game's own)", (unsigned long long)off, atomic_load(&g_dg_want) >> 16, atomic_load(&g_dg_want) & 0xffff, atomic_load(&g_dg_floor30));
+}
+// PEANUTS(plus): ---------- sead's frame step once a frame (Splatoon Raiders, main 663c2e08) ----------
+// The framework's frame (main+0x3df0270) calls its interval controller (framework+0x260), then makes its game's time step 60 / the controller's rate (+0x50, framework+0x2b0)
+// into the float at main+0x4d24ef0, which the objects' frame counters add each frame. Raiders' controller reloads its stored rate every frame and takes the sdiv the
+// rewriter gates (OBS_SEAD_RATE, hle_fpslock.c sead_rate) only when its interval changes: about once a session, so the game stepped 1/60 s a frame at any frame rate
+// and ran slow below 60 (0.79-0.88 of real time at 45-53 fps). DM_VK_SEAD_STEP=<main offset> (the profile's vk_tune): a probe at the offset, which must hold
+// ldr s0, [x19, #0x2b0] (x19 the framework, after the controller ran), writes the measured rate (nxhost_sead_frame: Full game speed's rate, the controller's pin) into
+// the controller's rate and the framework's (+0xe0, which the controller compares before it tells the framework of a change) before the step is made from it
+int32_t nxhost_sead_frame(uint64_t ctl) __attribute__((weak));
+static void sead_step_cb(ucontext_t *uc) {
+    uint8_t *fw = (uint8_t *)(uintptr_t)PLAT_UC_X(uc, 19);
+    int32_t rate = nxhost_sead_frame((uint64_t)(uintptr_t)(fw + 0x260));
+    if (rate <= 0) return;
+    static int nlog; if (!nlog++) LOG("main: sead's frame step follows the measured frame rate once a frame (DM_VK_SEAD_STEP; framework %p, now %d fps)", (void *)fw, rate);
+    int32_t *r1 = (int32_t *)(void *)(fw + 0x2b0), *r2 = (int32_t *)(void *)(fw + 0xe0);
+    if (*r1 != rate) { dm_guest_write_prepare(r1, 4); __atomic_store_n(r1, rate, __ATOMIC_RELAXED); }
+    if (*r2 != rate) { dm_guest_write_prepare(r2, 4); __atomic_store_n(r2, rate, __ATOMIC_RELAXED); }
+}
+static void sead_step_install(void) {
+    module_t *m = main_mod(); char v[64]; if (!m || !&vka_env_str || !&nxhost_sead_frame || !vka_env_str("DM_VK_SEAD_STEP", v, sizeof v)) return;
+    uint64_t off = strtoull(v, NULL, 16);
+    if (!off || off + 4 > m->size || *(uint32_t *)(m->base + off) != 0xbd42b260u) { LOG("[RED] sead frame step: main+%#llx (DM_VK_SEAD_STEP) is not ldr s0, [x19, #0x2b0]: the game keeps its own step", (unsigned long long)off); return; }
+    probe_add(m, off, -1, sead_step_cb);
+    LOG("main: sead frame step probe at main+%#llx (DM_VK_SEAD_STEP)", (unsigned long long)off);
 }
 // PEANUTS(plus): DM_VK_OQ_READ=<offset in main> (profile vk_tune; Ocarina of Time 354ae88): the game's load of a samples-passed report's count (ldr x8, [x8, x21], the
 // report at x8 + x21) goes through vka_exec.c's vka_oq_read first, which counts what it reads and, with DM_VK_OQ_READ_WAIT, waits for a report still in flight
@@ -804,6 +848,7 @@ void probe_install(void) {
 #if PLAT_ANDROID
     drs_install();
     drs_gpu_install();
+    sead_step_install();
     oq_read_install();
     cnt_install();
     { void oot_dist_install(void) __attribute__((weak)); if (&oot_dist_install) oot_dist_install(); }   // PEANUTS(plus): Ocarina of Time's shadow range and fog at the cut (android/oot_dist.c)
