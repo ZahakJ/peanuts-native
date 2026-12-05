@@ -215,6 +215,7 @@ static pthread_mutex_t g_tmu = PTHREAD_MUTEX_INITIALIZER;
 // g_tmu in this file goes through tmu_lock_ (the macro below): a try first, and the taker's function name kept as the holder's (a relaxed store)
 uint64_t now_ns(void);
 static _Atomic(const char *) g_tmu_at;
+static _Atomic uint64_t g_treg_n, g_treg_same;   // registrations, and those the same as the ID held (treg below)
 typedef struct { const char *w, *h; uint64_t ns, n; } tmu_pair;
 static tmu_pair g_tmup[48]; static int g_ntmup; static uint64_t g_tmup_t; static pthread_mutex_t g_tmup_mu = PTHREAD_MUTEX_INITIALIZER;
 static int tmu_cmp(const void *a, const void *b) { const tmu_pair *x = a, *y = b; return x->ns < y->ns ? 1 : x->ns > y->ns ? -1 : 0; }
@@ -228,7 +229,8 @@ static void tmu_note(const char *w, const char *h, uint64_t ns) {
     if (t - g_tmup_t > 10000000000ull) {
         qsort(g_tmup, (size_t)g_ntmup, sizeof *g_tmup, tmu_cmp); char b[1024]; size_t o = 0; b[0] = 0;
         for (int k = 0; k < g_ntmup && k < 8 && o < sizeof b; k++) o += (size_t)snprintf(b + o, sizeof b - o, "%s%s for %s %.1f ms (%llu)", k ? ", " : "", g_tmup[k].w, g_tmup[k].h ? g_tmup[k].h : "?", g_tmup[k].ns / 1e6, (unsigned long long)g_tmup[k].n);
-        VLOG("texture table lock waits over %.1f s (waiter for holder, DM_VK_TMU_PROF): %s", (t - g_tmup_t) / 1e9, b);
+        VLOG("texture table lock waits over %.1f s (waiter for holder, DM_VK_TMU_PROF): %s; registrations so far %llu, %llu of them the same as the ID held", (t - g_tmup_t) / 1e9, b,
+             (unsigned long long)atomic_load(&g_treg_n), (unsigned long long)atomic_load(&g_treg_same));
         g_ntmup = 0; g_tmup_t = t;
     }
     pthread_mutex_unlock(&g_tmup_mu);
@@ -3406,7 +3408,7 @@ static void dirty(int **list, int *n, int *cap, uint8_t **flag, int nslots, int 
 // lock. Mario Kart World registers its textures again and again; the replay's per-draw lookups waited for those takes of the lock (DM_VK_TMU_PROF: id_pending, id_view and
 // vka_tex_get waiting for treg, 2-3 % of the replay's time while driving). g_tsig: per ID, a hash of the registration it holds (0: none), stored under g_tmu after the
 // entry changed. DM_VK_TREG_FAST=0 (live) takes the lock for every registration, as before
-static _Atomic(_Atomic uint64_t *) g_tsig; static _Atomic uint64_t g_treg_n, g_treg_same;
+static _Atomic(_Atomic uint64_t *) g_tsig;
 static uint64_t treg_sig(const tex_t *t, const view_t *v, int img, uint64_t pgen) {
     uint64_t h = 0x9E3779B97F4A7C15ull ^ (uint64_t)img ^ (pgen << 8);
     const uint8_t *p = (const uint8_t *)t; for (size_t i = 0; i + 8 <= sizeof *t; i += 8) { uint64_t w; memcpy(&w, p + i, 8); h = (h ^ w) * 0x100000001B3ull; h ^= h >> 29; }

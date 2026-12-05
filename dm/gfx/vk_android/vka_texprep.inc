@@ -23,7 +23,7 @@ static prq_ring g_prq; static prq_set g_prs;   // (under g_tmu)
 static pthread_cond_t g_prcv = PTHREAD_COND_INITIALIZER;
 static int g_pr_up;   // the thread: 0 not started, 1 running, -1 could not start (under g_tmu)
 enum { PS_REREG, PS_MADE, PS_DEAD, PS_FMT, PS_KIND, PS_SPARSE, PS_VIDEO, PS_SOFT, PS_SHARE, PS_MODE, PS_EMPTY, PS_FULL, PS_NOCB, PS_BUDGET, PS_N };
-static const char *const ps_why[PS_N] = {"registered again", "image made", "pool gone", "format", "not an asset", "sparse", "video", "soft", "storage shared", "not tracked", "empty",
+static const char *const ps_why[PS_N] = {"registered again", "image made", "pool gone", "format", "not an asset (DM_VK_TEX_PREP=2 takes them)", "sparse", "video", "soft", "storage shared", "not tracked", "empty",
                                          "claims full", "no batch", "unused budget"};
 // Images published and not used by the replay yet (im->prep 1), in bytes: past DM_VK_TEX_PREP_UNUSED_MB (live, default 384) no more are made. A game registers
 // textures it may never draw (Mario Kart World: two of three published in a drive were not drawn within the run), and each one is memory the image cache must evict again
@@ -64,7 +64,8 @@ static int prep_kind_ok(const tex_t *t, const vka_fmt *f) {
     if (d->samples > 1 || f->kind >= 3) return 0;
     if (d->target != NVN_TEXTURE_TARGET_2D && d->target != NVN_TEXTURE_TARGET_2D_ARRAY && d->target != NVN_TEXTURE_TARGET_CUBEMAP && d->target != NVN_TEXTURE_TARGET_CUBEMAP_ARRAY) return 0;
     if (d->flags & (NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_SPARSE | NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_DISPLAY)) return 0;
-    return compressed(f) || t->has_layout;
+    // DM_VK_TEX_PREP=2: uncompressed ones too (whose content storage_mode tracks for a sample: CPU-written terrain tiles and the like); 1: assets only
+    return compressed(f) || t->has_layout || VKA_ENV("DM_VK_TEX_PREP", 0) >= 2;
 }
 typedef struct { prq_fly *f; vka_img *im; tex_t t; uint64_t pgen; int whole; } pjob;
 static uint64_t prep_bytes(const vka_img *im) {   // what upload_ copies for a whole block-linear texture (its levels and layers)
