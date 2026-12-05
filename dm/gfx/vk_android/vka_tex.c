@@ -2397,6 +2397,21 @@ VkImageView vka_view(vka_img *im, VkFormat fmt, VkImageViewType type, VkImageAsp
 
 // Guest storage → image: every level and layer deswizzled (block-linear) or copied by rows (LINEAR, pitch d.stride) into scratch memory, then one copy per piece
 static void upload_(vka_img *im, const tex_t *t, VkCommandBuffer cb, uint64_t *nbytes);
+// PEANUTS(plus): DM_VK_ZBLK_LOG=1 (live, diagnostic): uploads of ASTC textures whose deswizzled content holds all-zero blocks (an all-zero ASTC block is an error block, which
+// the Adreno decodes to NaN / error texels), one line every 10 s with the first examples: storage not yet written, or pages the guest had not mapped
+static struct { pthread_mutex_t mu; uint64_t t0, ups, zups, zb, nb; char ex[600]; size_t exn; } ZB = {PTHREAD_MUTEX_INITIALIZER};
+static void zblk_note(const vka_img *im, const tex_t *t, const uint8_t *p, size_t n) {
+    if (!VKA_ENV("DM_VK_ZBLK_LOG", 0) || !is_astc(im->f.vk)) return;
+    uint64_t z = 0, nb = n / 16; for (uint64_t k = 0; k < nb; k++) { uint64_t a, b; memcpy(&a, p + 16 * k, 8); memcpy(&b, p + 16 * k + 8, 8); z += !(a | b); }
+    pthread_mutex_lock(&ZB.mu);
+    ZB.ups++; ZB.nb += nb; ZB.zb += z;
+    if (z) { ZB.zups++; if (ZB.exn < sizeof ZB.ex - 120) ZB.exn += (size_t)snprintf(ZB.ex + ZB.exn, sizeof ZB.ex - ZB.exn, "%sserial %llu %ux%u fmt %#x %llu/%llu zero%s", ZB.exn ? "; " : "", (unsigned long long)im->serial, im->w, im->h,
+                                                                im->d.format, (unsigned long long)z, (unsigned long long)nb, t->mem && dm_guest_unmapped((uintptr_t)im->mem, im->L.size) ? " (unmapped pages)" : ""); }
+    uint64_t now = now_ns(); if (!ZB.t0) ZB.t0 = now;
+    if (now - ZB.t0 > 10000000000ull) { VLOG("ASTC uploads with all-zero blocks (DM_VK_ZBLK_LOG): %llu of %llu pieces, %llu of %llu blocks; %s", (unsigned long long)ZB.zups, (unsigned long long)ZB.ups,
+                                             (unsigned long long)ZB.zb, (unsigned long long)ZB.nb, ZB.exn ? ZB.ex : "none"); ZB.t0 = now; ZB.ups = ZB.zups = ZB.zb = ZB.nb = 0; ZB.exn = 0; ZB.ex[0] = 0; }
+    pthread_mutex_unlock(&ZB.mu);
+}
 // Large block-linear uploads deswizzled on several threads (DM_VK_UPLOAD_MT, live: helper threads, default 3, 0 = on the calling thread only): a texture's pieces (each level
 // and layer) are cut into runs of block rows (nvn_deswizzle_rows, at least ~64 KB each) that the helpers and the calling thread take in turn; the copies are recorded after
 // all of them, in the same order as before. Only uploads of at least DM_VK_UPLOAD_MT_MIN bytes (default 256 KB): the first uploads of a level's textures came in loading
@@ -2484,6 +2499,7 @@ cut:;
     for (uint32_t i = 0; i < k; i++) {
         piece_t *q = &pc[i];
         if (atomic_load(&q->bad)) break;
+        zblk_note(im, t, q->s.ptr, q->pitch * q->by * q->z);   // PEANUTS(plus): (DM_VK_ZBLK_LOG)
         VkBufferImageCopy c = {q->s.off, q->bx * f->bw, q->by * f->bh, {im->aspect, q->lv, q->ly, 1}, {0, 0, 0}, {q->w, q->h, q->z}};
         vk.vkCmdCopyBufferToImage(cb, q->s.buf, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
         bytes += q->pitch * q->by * q->z;
@@ -2528,6 +2544,7 @@ static void upload_(vka_img *im, const tex_t *t, VkCommandBuffer cb, uint64_t *n
                 }
                 static _Atomic int nz; if (zb && atomic_fetch_add(&nz, 1) < 64) VLOG("NaN scan: upload of serial %llu format %#x level %u layer %u: %llu of %llu blocks all zero (storage %p)", (unsigned long long)t->serial, d->format, lv, ly, (unsigned long long)zb, (unsigned long long)nb, (const void *)t->mem);
             }
+            zblk_note(im, t, s.ptr, piece);   // PEANUTS(plus): (DM_VK_ZBLK_LOG)
             VkBufferImageCopy c = {s.off, bx * f->bw, by * f->bh, {im->aspect, lv, ly, 1}, {0, 0, 0}, {w, h, z}};
             vk.vkCmdCopyBufferToImage(cb, s.buf, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
             bytes += piece;
