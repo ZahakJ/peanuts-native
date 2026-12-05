@@ -2562,7 +2562,10 @@ static void upload_(vka_img *im, const tex_t *t, VkCommandBuffer cb, uint64_t *n
 }
 
 // The object each serial was initialized in (vka_texown.h): a Finalize of a copy of a texture object whose original lives on ends nothing
-static nvn_hmap g_tex_own;   // serial -> the texture object nvnTextureInitialize ran on (g_tmu)
+static nvn_hmap g_tex_own;   // serial -> the texture object nvnTextureInitialize ran on (g_town_mu)
+// PEANUTS(plus): a lock of its own (taken after g_tmu in mtl_tex_release, alone in mtl_tex_init): the game's nvnTextureInitialize waited for the texture table's lock while
+// the replay's vka_tex_prepare held it (Mario Kart World driving, DM_VK_TMU_PROF: mtl_tex_init for vka_tex_prepare 150-530 ms of every 10 s on the game's threads)
+static pthread_mutex_t g_town_mu = PTHREAD_MUTEX_INITIALIZER;
 static int tex_obj_holds(uintptr_t obj, uint64_t serial) {   // read through the guest's mappings: the game may have freed and unmapped the object
     tex_t seen; dm_guest_read_mapped(&seen, obj, sizeof seen);
     return seen.magic == MAGIC('T', 'E', 'X', 0) && seen.serial == serial;
@@ -2593,10 +2596,11 @@ static void linger_take(vka_img *im) {   // im taken over by a texture: the ling
     im->linger = 0;
 }
 // PEANUTS end
-void mtl_tex_init(const tex_t *t) { if (!t || !t->serial) return; pthread_mutex_lock(&g_tmu); vto_own(&g_tex_own, t->serial, t); pthread_mutex_unlock(&g_tmu); }
+void mtl_tex_init(const tex_t *t) { if (!t || !t->serial) return; pthread_mutex_lock(&g_town_mu); vto_own(&g_tex_own, t->serial, t); pthread_mutex_unlock(&g_town_mu); }
 void mtl_tex_release(tex_t *t) {
     pthread_mutex_lock(&g_tmu);
-    if (!vto_release(&g_tex_own, t->serial, t, tex_obj_holds)) {
+    pthread_mutex_lock(&g_town_mu); int last = vto_release(&g_tex_own, t->serial, t, tex_obj_holds); pthread_mutex_unlock(&g_town_mu);
+    if (!last) {
         static _Atomic uint64_t n; uint64_t k = atomic_fetch_add(&n, 1) + 1;
         if (k <= 4 || !(k & (k - 1))) VLOG("texture serial %llu: Finalize of a copy of its texture object, the original still holds it: its image stays (%llu so far)", (unsigned long long)t->serial, (unsigned long long)k);
         pthread_mutex_unlock(&g_tmu); return;
