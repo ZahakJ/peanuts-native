@@ -87,12 +87,17 @@ static void aff_check(void) {
     // PEANUTS(plus): -1 names the prime cores (replay: on them; all: every thread off them, so the replay has them alone); nothing when the device has none
     if (r == ~0u) r = prime_mask();
     if (a == ~0u) { unsigned pm = prime_mask(); a = pm ? all_mask() & ~pm : 0; }
-    if (a != a_was) { a_was = a; if (a) { DIR *d = opendir("/proc/self/task"); struct dirent *e; int n = 0;
+    // PEANUTS(plus): DM_VK_AFF_ALL is set again on every thread every 256 jobs, not only when its value changes: the threads made after the first setting (on Donkey Kong
+    // Bananza 85 at the first frame, 126 a minute later: the game's and the driver's) kept every core, ran on the prime core beside the replay pinned there, and the
+    // replay's recording took 27.7 ms for 13.6 ms of its own CPU time (Sublayer 100 pad 26 fps against 38.5 with no masks: plus146 aff146, playbook Bananza page). A launch
+    // whose replay mask failed (EINVAL while the process was not yet in the top-app cpuset) did not show it, so builds seemed to differ
+    static unsigned jobs; int tick = !(++jobs & 255);
+    if (a != a_was || (a && tick)) { int log = a != a_was; a_was = a; if (a) { DIR *d = opendir("/proc/self/task"); struct dirent *e; int n = 0;
             while (d && (e = readdir(d))) if (e->d_name[0] != '.') { aff_set((pid_t)atoi(e->d_name), a); n++; }
-            if (d) closedir(d); VLOG("DM_VK_AFF_ALL=%#x: %d threads", a, n); } }
+            if (d) closedir(d); if (log) VLOG("DM_VK_AFF_ALL=%#x: %d threads", a, n); } }
     // PEANUTS(plus): the replay's mask is set again after DM_VK_AFF_ALL (which covers this thread too) and every 256 jobs: on Mario Kart World a mask set once did not
     // hold (the thread was seen on cpus 5-6), a cpuset move resets it
-    static unsigned jobs; int again = r && (a != a_was_r || !(++jobs & 255)); a_was_r = a;
+    int again = r && (a != a_was_r || tick); a_was_r = a;
     if (r != r_was || again) { int log = r != r_was; r_was = r; if (r) { aff_set(0, r); if (log) VLOG("DM_VK_AFF_REPLAY=%#x", r); } }
 }
 // ---------- Queue dependencies (vka_qsched.h), on the worker thread ----------
