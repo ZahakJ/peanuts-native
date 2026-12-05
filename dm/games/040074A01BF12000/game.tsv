@@ -95,3 +95,6 @@ recommend	driver.id=18	drs=50
 # motion (playbook fidelity/dkb). Game settings › Game options › Batched draws turns it off
 option	DM_VK_INSTANCE	Batched draws	Draws repeated objects as one batch: fewer draws for the GPU, heavy areas about 20 % faster. Turn it off if objects look wrong. Restart the game to apply.	restart
 recommend	driver.id=18	option.DM_VK_INSTANCE=on
+# PEANUTS(plus): the 120 Hz screen and Steady frame rate (Game settings › Speed): 60 fps where the game holds it, an even 40 (3 refreshes of 120 Hz) where it does not,
+# 30 at the heaviest views (the Sublayer 100 pad: 35 fps). Before, 30-60 fps on a 60 Hz panel were shown 1 and 2 refreshes in turn (playbook, Bananza page, 120 Hz push)
+recommend	any	screen120=on	steady=on
