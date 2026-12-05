@@ -249,7 +249,7 @@ In the order they block. Line numbers are those of `dm/gfx/vk_android/vka_tex.c`
 
 ## Found on this game
 
-- [New textures made and uploaded on the replay thread while a game streams](../../../docs/reference/rendering.md#new-textures-made-and-uploaded-on-the-replay-thread-while-a-game-streams-android): free roam's streaming frames (7-260 new images); the profile turns `DM_VK_TEX_PREP=1` on.
+- [New textures made and uploaded on the replay thread while a game streams](../../../docs/reference/rendering.md#new-textures-made-and-uploaded-on-the-replay-thread-while-a-game-streams-android): free roam's streaming frames (7-260 new images); off in the profile: in the binocular viewer and a Grand Prix it prepared 22,000-42,000 textures that were never drawn.
 - [ASTC textures uploaded while the CPU still fills them](../../../docs/reference/rendering.md#astc-textures-uploaded-while-the-cpu-still-fills-them-android): 900x900 and 486x486 ASTC 8x8 textures re-uploaded with all-zero blocks while driving; the profile sets `DM_VK_ASTC_ZERO=1`.
 - [The texture table's lock taken by the game's registrations](../../../docs/reference/rendering.md#the-texture-tables-lock-taken-by-the-games-registrations-android): ~2,800 registrations a second into rotating slots.
 - [Graphics scale changes while the game runs (message 300)](../../../docs/reference/services.md#graphics-scale-changes-while-the-game-runs-message-300): its notification thread re-reads the scale on message 300 ([Render resolution](#render-resolution-android-180)); Game resolution is live from the in-game panel (2026-11-10, phone check open).
