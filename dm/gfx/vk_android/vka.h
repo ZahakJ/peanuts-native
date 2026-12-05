@@ -217,6 +217,13 @@ VkCommandBuffer vka_up_cur(VkCommandBuffer cb);
 void vka_up_flush(void);
 void vka_up_throttle(void);                         // waits while more than DM_VK_UPLOAD_INFLIGHT_MB of batch staging is in flight (no lock held)
 void vka_up_stats(uint64_t *batches, uint64_t *waits, double *wait_ms);
+// PEANUTS(plus): the texture-preparation thread's batches (vka_dev.c; vka_texprep.inc): begin (vka_scratch on that thread takes the batch's staging), submit (its value on
+// the preparation timeline, 0 = not submitted), reached / wait for a value, and the staging in flight (with the oldest batch's value)
+VkCommandBuffer vka_prep_begin(void);
+uint64_t vka_prep_submit(VkCommandBuffer cb, uint64_t *lock_ns);
+int vka_prep_reached(uint64_t v);
+int vka_prep_wait(uint64_t v);
+uint64_t vka_prep_inflight(uint64_t *oldest);
 VkCommandBuffer vka_rp_cb(void);                    // the replay's command buffer being recorded (vka_exec.c; NULL: none)
 // One "memory" line each time the replay's own memory (placed pools, images, scratch) has taken DM_VK_MEMLOG MiB more (allocations counted, frees not) (default 512, 0: none) since the last one: where the memory
 // went in a game that the system stops before its first frame (Mario Kart World 1.8.0 on a 16 GB phone). Values read without the owners' locks (a log line, called under them)
@@ -348,6 +355,7 @@ typedef struct vka_img {
     // through (1 linear, 2 sRGB); rb_holds: how many of its holds are a readback's (they read no field of it unlocked: img_storage_upgrade does not count them)
     uint64_t rb_gen, rb_fence, rb_pgen, rb_pfence, rb_frame; uint8_t rb_rt, rb_redrawn, rb_pok, rb_srgb; uint16_t rb_holds;
     uint32_t smap_n;   // PEANUTS: its entries in the serial map (vka_smap.h vksm_del_im), under g_tmu
+    uint8_t prep;      // PEANUTS(plus): made by the texture-preparation thread (vka_tex.c vka_texprep.inc): 1 published, 2 used by the replay since
 } vka_img;
 // PEANUTS begin: resolution scale (DM_RES_SCALE, restart only): vka_resscale.h the arithmetic, vka_resscale.inc (in vka_tex.c) the images and what the rest is for
 #include "vka_resscale.h"

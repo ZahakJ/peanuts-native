@@ -211,6 +211,38 @@ static vka_img *live_first(const uint8_t *mem, int *k) { return vkl_first(g_live
 static vka_img *live_next(const vka_img *im, const uint8_t *mem, int *k) { return vkl_next(g_live, g_nlive, &g_lvx, im, mem, k); }
 static vksm g_cpuw;   // (under g_tmu) serials the CPU wrote before their image existed (a set: vksm with no images)
 static pthread_mutex_t g_tmu = PTHREAD_MUTEX_INITIALIZER;
+// PEANUTS(plus): DM_VK_TMU_PROF=1 (live, diagnostic): who waited for the table lock and which function held it then, summed by pair, one line every 10 s. Every take of
+// g_tmu in this file goes through tmu_lock_ (the macro below): a try first, and the taker's function name kept as the holder's (a relaxed store)
+uint64_t now_ns(void);
+static _Atomic(const char *) g_tmu_at;
+typedef struct { const char *w, *h; uint64_t ns, n; } tmu_pair;
+static tmu_pair g_tmup[48]; static int g_ntmup; static uint64_t g_tmup_t; static pthread_mutex_t g_tmup_mu = PTHREAD_MUTEX_INITIALIZER;
+static int tmu_cmp(const void *a, const void *b) { const tmu_pair *x = a, *y = b; return x->ns < y->ns ? 1 : x->ns > y->ns ? -1 : 0; }
+static void tmu_note(const char *w, const char *h, uint64_t ns) {
+    pthread_mutex_lock(&g_tmup_mu);
+    int i = 0; while (i < g_ntmup && !(g_tmup[i].w == w && g_tmup[i].h == h)) i++;
+    if (i == g_ntmup && g_ntmup < 48) g_tmup[g_ntmup++] = (tmu_pair){w, h, 0, 0};
+    if (i < g_ntmup) { g_tmup[i].ns += ns; g_tmup[i].n++; }
+    uint64_t t = now_ns();
+    if (!g_tmup_t) g_tmup_t = t;
+    if (t - g_tmup_t > 10000000000ull) {
+        qsort(g_tmup, (size_t)g_ntmup, sizeof *g_tmup, tmu_cmp); char b[1024]; size_t o = 0; b[0] = 0;
+        for (int k = 0; k < g_ntmup && k < 8 && o < sizeof b; k++) o += (size_t)snprintf(b + o, sizeof b - o, "%s%s for %s %.1f ms (%llu)", k ? ", " : "", g_tmup[k].w, g_tmup[k].h ? g_tmup[k].h : "?", g_tmup[k].ns / 1e6, (unsigned long long)g_tmup[k].n);
+        VLOG("texture table lock waits over %.1f s (waiter for holder, DM_VK_TMU_PROF): %s", (t - g_tmup_t) / 1e9, b);
+        g_ntmup = 0; g_tmup_t = t;
+    }
+    pthread_mutex_unlock(&g_tmup_mu);
+}
+static inline int tmu_lock_(const char *fn) {
+    if (pthread_mutex_trylock(&g_tmu)) {
+        const char *h = atomic_load_explicit(&g_tmu_at, memory_order_relaxed); uint64_t t0 = VKA_ENV("DM_VK_TMU_PROF", 0) ? now_ns() : 0;
+        pthread_mutex_lock(&g_tmu);
+        if (t0) tmu_note(fn, h, now_ns() - t0);
+    }
+    atomic_store_explicit(&g_tmu_at, fn, memory_order_relaxed);
+    return 0;
+}
+#define pthread_mutex_lock(m) ((m) == &g_tmu ? tmu_lock_(__func__) : (pthread_mutex_lock)(m))
 // PEANUTS: highest fence whose recording has begun, under g_tmu. An upload or region copy at prepare can use
 // an image without a draw updating last_fence, even when the copy drops its last reference. Neither its image
 // nor its views may be destroyed before that command buffer finishes.
@@ -223,6 +255,9 @@ static uint64_t g_img_made_n, g_img_made_b, g_img_evict_n, g_img_evict_b;
 static vksoft_set g_soft_hard; static uint64_t g_soft_n, g_soft_bytes, g_soft_made, g_soft_whole;   // (under g_tmu) soft textures ("Soft textures" below): live, the storage bytes left out, made, made whole
 static int g_zwant;   // (under g_tmu) img_create_ may make a zero-shared image: vka_tex_get's new image whose content is ST_ZERO ("Zero-shared images" below)
 static int g_rswant;   // PEANUTS: (under g_tmu) img_create_ makes the image at DM_RES_SCALE times the texture's size (vka_resscale.inc rs_set_locked)
+#include "vka_texprep.h"   // PEANUTS(plus)
+static _Thread_local int t_prep;   // PEANUTS(plus): this is the texture-preparation thread (vka_texprep.inc): img_create_ runs without g_tmu, so it reads none of the replay's create globals above and leaves the cache's counts to the publish
+static void prep_gone_locked(vka_img *im);   // PEANUTS(plus): (vka_texprep.inc)
 
 // The images' memory for the stats line: all of it, and the part whose content the GPU wrote (render targets, copy and storage destinations); the rest was filled from the
 // texture's storage in guest memory, which stays in its memory pool, so those bytes are held twice
@@ -299,6 +334,7 @@ static void unref_locked(vka_img *im) {
         vka_after(f, img_destroy, im);
         unref_locked(p); return; }
     if (im->cpu_dirty) redo_forget_locked(im);   // PEANUTS(upstream-candidate): the re-read queue holds images by pointer: this one leaves it before it is freed
+    if (im->prep == 1) prep_gone_locked(im);   // PEANUTS(plus): (vka_texprep.inc)
     live_del(im);
     for (int i = 0; i < g_nbig; i++) if (g_big[i] == im) { g_big[i] = g_big[--g_nbig]; break; }
     g_img_bytes -= im->bytes;
@@ -624,11 +660,11 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
     // such a view: without this bit its 2D view was refused outright, "no view of shape 0x1", and it read as unbound)
     if (is3d && (u & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT))) fl |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
     // Zero-shared images (below): a large GPU-content image the caller makes (g_zwant: vka_tex_get, its content ST_ZERO) is made to alias the zeroed memory of its create info
-    int zs = g_zwant && VKA_ENV("DM_VK_ZSHARE", 1) && vkz_candidate(t->L.size, (uint64_t)(VKA_ENVF("DM_VK_ZSHARE_MB", 4.0) * 1048576.0),
+    int zs = !t_prep && g_zwant && VKA_ENV("DM_VK_ZSHARE", 1) && vkz_candidate(t->L.size, (uint64_t)(VKA_ENVF("DM_VK_ZSHARE_MB", 4.0) * 1048576.0),
                                                                     vkz_max(f->kind >= 3, V.driver_id == VK_DRIVER_ID_MESA_TURNIP, (int64_t)VKA_ENVF("DM_VK_ZSHARE_MAX_MB", -1.0)), res, im->samples, is3d, compressed(f),
                                                                     (d->flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_DISPLAY)) != 0);
     if (zs) fl |= VK_IMAGE_CREATE_ALIAS_BIT;
-    if (g_rswant) { im->w = vkrs_dim(im->w, vka_rs_q); im->h = vkrs_dim(im->h, vka_rs_q); im->rsc = 1; zs = 0; fl &= ~(VkImageCreateFlags)VK_IMAGE_CREATE_ALIAS_BIT; }   // PEANUTS: a scaled render target (vka_resscale.inc): its format list above is the texture's own size's, so it shares as before
+    if (!t_prep && g_rswant) { im->w = vkrs_dim(im->w, vka_rs_q); im->h = vkrs_dim(im->h, vka_rs_q); im->rsc = 1; zs = 0; fl &= ~(VkImageCreateFlags)VK_IMAGE_CREATE_ALIAS_BIT; }   // PEANUTS: a scaled render target (vka_resscale.inc): its format list above is the texture's own size's, so it shares as before
     VkImageType it = is3d ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
     VkImageFormatProperties ip;
     for (int k = 0; k < 3 && vk.vkGetPhysicalDeviceImageFormatProperties(V.pd, f->vk, it, VK_IMAGE_TILING_OPTIMAL, u, fl, &ip); k++)
@@ -672,8 +708,8 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
         static _Atomic int n; if (atomic_fetch_add(&n, 1) < 32)
             VLOG("zero-shared image: texture serial %llu %ux%u layers %u levels %u format %#x flags %#x: %.1f MiB of zeroed memory %s (memory of its own at its first write)", (unsigned long long)t->serial,
                  im->w, im->h, im->layers, im->levels, d->format, d->flags, mr.size / 1048576.0, fresh ? "made for its create info" : "shared with images of the same create info");
-    } else { im->bytes = mr.size; g_img_bytes += mr.size; vka_mem_grew(mr.size); }
-    g_img_made_n++; g_img_made_b += im->bytes ? im->bytes : fresh ? mr.size : 0;   // (a zero-shared image's bytes are the shared allocation's: counted once, when it is made)
+    } else { im->bytes = mr.size; if (!t_prep) g_img_bytes += mr.size; vka_mem_grew(mr.size); }
+    if (!t_prep) g_img_made_n++, g_img_made_b += im->bytes ? im->bytes : fresh ? mr.size : 0;   // (a zero-shared image's bytes are the shared allocation's: counted once, when it is made)
     if (mr.size >= (VkDeviceSize)(VKA_ENVF("DM_VK_BIGIMG_MB", 64.0) * 1048576.0)) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 32)   // large images, for memory walls
         VLOG("large image: texture serial %llu %ux%ux%u layers %u levels %u (base %u) samples %u format %#x target %d flags %#x: %.1f MiB of image memory (storage %.1f MiB at %p, pool flags %#x)",
              (unsigned long long)t->serial, im->w, im->h, im->depth, im->layers, im->levels, im->base, im->samples, t->d.format, t->d.target, t->d.flags, mr.size / 1048576.0,
@@ -1454,6 +1490,7 @@ static void sparse_bind(vka_img *im, VkCommandBuffer cb, int all) {
 static void dirty(int **list, int *n, int *cap, uint8_t **flag, int nslots, int id);
 static int *g_tdirty, g_ntd, g_tdcap; static uint8_t *g_tdflag;
 typedef struct { tex_t t; view_t v; uint8_t has_v, img; uint64_t pgen; } treg_ent;   // pgen: the texture's pool's Initialize serial at registration (nvn_pool_live)
+static void prep_feed_locked(int id, const treg_ent *e); static void prep_replay_makes_locked(uint64_t serial); static void prep_hit_locked(vka_img *im);   // PEANUTS(plus): vka_texprep.inc
 #include "vka_treg.h"   // PEANUTS(upstream-candidate)
 #include "vka_tsidx.h"   // PEANUTS(plus): serial -> registered IDs (redirty_ids)
 static tsx g_tsx;   // (under g_tmu)
@@ -2165,6 +2202,7 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
     if (e) {
         vka_img *im = e->im;
         if (im) { im->last_frame = vka_frame(); im->last_fence = vka_fence_last(); }
+        if (im && im->prep == 1) prep_hit_locked(im);   // PEANUTS(plus): (vka_texprep.inc: made by the preparation thread, first used here)
         uint64_t vep = im && !im->is_video && im->mem ? dm_codec_video_epoch() : 0;
         if (vep && im->vep != vep) {   // (checked again only after a video pool came or went: "Live images" above)
             uint32_t vs = 0; im->vep = vep;
@@ -2188,6 +2226,7 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
         return im;
     }
     tex_t t_mod = *t;
+    prep_replay_makes_locked(t->serial);   // PEANUTS(plus): the replay makes it (a claim of the preparation thread on it is spoiled: vka_texprep.inc)
     uint32_t vs = 0;
     if (dm_codec_is_video_mem(t->mem, t->L.size, &vs)) {
         t_mod.d.flags |= NVN_TEXTURE_FLAGS_LINEAR;
@@ -3358,6 +3397,7 @@ static void treg(int id, const tex_t *t, const view_t *v, int img) {
     if (g_tver) atomic_fetch_add_explicit(&g_tver[id], 1, memory_order_release);
     if (!g_tisbuf) g_tisbuf = calloc(1 << 20, 1);
     if (g_tisbuf) atomic_store_explicit(&g_tisbuf[id], t && (v && v->set_target ? v->target : t->d.target) == NVN_TEXTURE_TARGET_BUFFER, memory_order_release);
+    if (t) prep_feed_locked(id, e);   // PEANUTS(plus): a new texture for the preparation thread (vka_texprep.inc)
     pthread_mutex_unlock(&g_tmu);
 }
 int vka_tex_id_is_buffer(int id) {   // PEANUTS(upstream-candidate): The lock-free flag table covers the GPU-addressable range.
@@ -4132,6 +4172,7 @@ void vka_tex_dump_done(VkFence fence, const char *dir) {   // after the present'
     vk.vkUnmapMemory(V.dev, g_idump.mem); vk.vkFreeMemory(V.dev, g_idump.mem, NULL); vk.vkDestroyBuffer(V.dev, g_idump.buf, NULL);
     g_idump.buf = VK_NULL_HANDLE; g_idump.mem = VK_NULL_HANDLE; g_idump.map = NULL;
 }
+#include "vka_texprep.inc"   // PEANUTS(plus): the texture-preparation thread (DM_VK_TEX_PREP)
 #include "vka_readback.inc"   // PEANUTS: texture readback for the companion runtime (it reads this file's table lock and live list)
 VkSampler vka_samp_default(void) {
     static VkSampler s;
@@ -4281,6 +4322,7 @@ void vka_tex_prepare(VkCommandBuffer cb, uint64_t fence) {   // PEANUTS: image r
                                           w->kind == GW_COPY ? "copy" : w->kind == GW_FILL ? "fill" : w->kind == GW_UPDATE ? "inline update" : "store", (unsigned long long)w->lo, (unsigned long long)(w->hi - w->lo));
             }
             if (w->kind == GW_OPAQUE && w->value) atomic_fetch_sub_explicit(&g_gw_tb, 1, memory_order_relaxed);   // PEANUTS: (g_gw_tb)
+            if (g_prs.n) prq_gw_done(&g_prs, w->lo, w->hi, w->seq);   // PEANUTS(plus): a claim of the preparation thread that lacks this write is spoiled (vka_texprep.inc)
             free(w->data);
         }
         #undef GW_TAKES

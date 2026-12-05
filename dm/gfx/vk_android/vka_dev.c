@@ -1089,20 +1089,23 @@ static void *completion_main(void *arg) {
 
 // ---------- Scratch memory ----------
 // Blocks of host-visible memory handed out linearly. Two owners: the submission being recorded (class 0: the blocks retire at its fence, vka_scratch_retire) and the
-// open upload batch (class 1, while vka_scr_up is set on the calling thread: the blocks retire at the batch's value on the upload timeline, vka_up_flush). A block goes
+// open upload batch (class 1, while vka_scr_up is set on the calling thread: the blocks retire at the batch's value on the upload timeline, vka_up_flush), and the
+// texture-preparation thread's batch (class 2, vka_scr_up 2: they retire at its value on the preparation timeline, vka_prep_submit). A block goes
 // back to use once that value is reached
 typedef struct sblk { struct sblk *next; VkBuffer buf; VkDeviceMemory mem; uint8_t *ptr; VkDeviceSize size, used; uint64_t fence; int up; } sblk;
-static sblk *g_open[2], *g_busy;
+static sblk *g_open[3], *g_busy;
 static _Atomic uint64_t g_scratch_bytes; static _Atomic uint32_t g_scratch_n;
 static pthread_mutex_t g_smu = PTHREAD_MUTEX_INITIALIZER;
 _Thread_local int vka_scr_up;
 static VkSemaphore g_utl;   // the upload timeline: value n = upload batch n has completed
-static VkDeviceSize g_ubytes;   // staging taken by the open upload batch (under g_smu)
+static VkDeviceSize g_ubytes, g_pbytes;   // staging taken by the open upload batch, and by the texture-preparation thread's open batch (under g_smu)
 static uint64_t up_done(void) {   // the upload timeline's value (every batch counts as done after a GPU hang)
     if (vka_hung()) return UINT64_MAX;
     uint64_t v = 0; if (g_utl) vk.vkGetSemaphoreCounterValue(V.dev, g_utl, &v); return v;
 }
-static int sblk_idle(const sblk *b, uint64_t done, uint64_t udone) { return b->fence <= (b->up ? udone : done); }
+static VkSemaphore g_ptl;   // PEANUTS(plus): the preparation timeline: value n = the texture-preparation thread's batch n has completed (vka_prep_submit)
+static uint64_t prep_done(void) { if (vka_hung()) return UINT64_MAX; uint64_t v = 0; if (g_ptl) vk.vkGetSemaphoreCounterValue(V.dev, g_ptl, &v); return v; }
+static int sblk_idle(const sblk *b, uint64_t done, uint64_t udone, uint64_t pdone) { return b->fence <= (b->up == 2 ? pdone : b->up ? udone : done); }
 static sblk *sblk_new(VkDeviceSize n) {
     sblk *b = calloc(1, sizeof *b); b->size = n;
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = n, .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
@@ -1132,11 +1135,11 @@ void vka_mem_grew(uint64_t bytes) {
 // Idle blocks (their value reached) larger than the standard 16 MiB, or beyond 64 MiB of idle blocks in all, are freed (under g_smu): at every miss and at every retire.
 // Kept, every block stayed for the process's life: Mario Kart World 1.8.0's boot uploads (levels of up to 144 MiB, each in a block of its size) left 1.4 GB of scratch
 // before its first frame, and the phone's low-memory killer stopped it
-static void sblk_trim(uint64_t done, uint64_t udone) {
+static void sblk_trim(uint64_t done, uint64_t udone, uint64_t pdone) {
     VkDeviceSize idle = 0;
     for (sblk **pp = &g_busy; *pp;) {
         sblk *b = *pp;
-        int id = sblk_idle(b, done, udone);
+        int id = sblk_idle(b, done, udone, pdone);
         if (id && (b->size > (16u << 20) || idle + b->size > (64u << 20))) {
             *pp = b->next; vk.vkUnmapMemory(V.dev, b->mem); vk.vkDestroyBuffer(V.dev, b->buf, NULL); vk.vkFreeMemory(V.dev, b->mem, NULL);
             atomic_fetch_sub(&g_scratch_bytes, b->size); atomic_fetch_sub(&g_scratch_n, 1); free(b);
@@ -1145,29 +1148,30 @@ static void sblk_trim(uint64_t done, uint64_t udone) {
 }
 int vka_scratch(VkDeviceSize n, VkDeviceSize align, vka_span *out) {
     if (!align) align = 16;
-    int c = vka_scr_up ? 1 : 0;
+    int c = vka_scr_up == 2 ? 2 : vka_scr_up ? 1 : 0;
     pthread_mutex_lock(&g_smu);
     sblk *b = g_open[c];
     VkDeviceSize o = b ? (b->used + align - 1) / align * align : 0;
     if (!b || o + n > b->size) {
         // Best fit among the idle blocks (a 144 MiB block kept for a 1 KB request stays alive), then the idle ones beyond the budget freed
-        uint64_t done = vka_done(), udone = up_done(); sblk **best = NULL;
-        for (sblk **pp = &g_busy; *pp; pp = &(*pp)->next) if ((*pp)->size >= n && sblk_idle(*pp, done, udone) && (!best || (*pp)->size < (*best)->size)) best = pp;
+        uint64_t done = vka_done(), udone = up_done(), pdone = prep_done(); sblk **best = NULL;
+        for (sblk **pp = &g_busy; *pp; pp = &(*pp)->next) if ((*pp)->size >= n && sblk_idle(*pp, done, udone, pdone) && (!best || (*pp)->size < (*best)->size)) best = pp;
         b = NULL; if (best) { b = *best; *best = b->next; }
-        sblk_trim(done, udone);
+        sblk_trim(done, udone, pdone);
         if (!b) b = sblk_new(n > (16u << 20) ? (n + 0xFFFF) & ~(VkDeviceSize)0xFFFF : 16u << 20);
         if (!b) { pthread_mutex_unlock(&g_smu); return 0; }
         b->used = 0; b->up = c; b->next = g_open[c]; g_open[c] = b; o = 0;
     }
     b->used = o + n; *out = (vka_span){b->buf, b->ptr + o, o};
-    if (c) g_ubytes += n;
+    if (c == 1) g_ubytes += n; else if (c == 2) g_pbytes += n;
     pthread_mutex_unlock(&g_smu);
     return 1;
 }
 static void retire(int c, uint64_t value) {
     pthread_mutex_lock(&g_smu);
     while (g_open[c]) { sblk *b = g_open[c]; g_open[c] = b->next; b->fence = value; b->next = g_busy; g_busy = b; }
-    if (c) { g_ubytes = 0; sblk_trim(vka_done(), up_done()); }   // (the submission's blocks are trimmed at a miss only: a game that takes more than 16 MiB a frame would make and free them every frame)
+    if (c == 1) g_ubytes = 0; else if (c == 2) g_pbytes = 0;
+    if (c) sblk_trim(vka_done(), up_done(), prep_done());   // (the submission's blocks are trimmed at a miss only: a game that takes more than 16 MiB a frame would make and free them every frame)
     pthread_mutex_unlock(&g_smu);
 }
 void vka_scratch_retire(uint64_t fence) { retire(0, fence); }
@@ -1233,6 +1237,7 @@ VkCommandBuffer vka_up_cur(VkCommandBuffer cb) {   // the open batch when cb was
     VkCommandBuffer n = vka_up_begin(); return n ? n : up_fallback();
 }
 VkCommandBuffer vka_up_point(VkCommandBuffer cb) {
+    if (vka_scr_up == 2) return cb;   // PEANUTS(plus): the texture-preparation thread's batch (g_ui is the replay's)
     if (g_ui < 0 || cb != g_ub[g_ui].cb) return cb;
     pthread_mutex_lock(&g_smu); VkDeviceSize n = g_ubytes; pthread_mutex_unlock(&g_smu);
     double mb = VKA_ENVF("DM_VK_UPLOAD_BATCH_MB", 64.0);
@@ -1282,6 +1287,79 @@ void vka_up_throttle(void) {
     }
 }
 void vka_up_stats(uint64_t *batches, uint64_t *waits, double *wait_ms) { if (batches) *batches = g_n_ubatch; if (waits) *waits = g_n_uwait; if (wait_ms) *wait_ms = g_uwait_ns / 1e6; }
+
+// PEANUTS(plus) begin: the texture-preparation thread's batches (vka_texprep.inc). That thread makes new textures' images and their first content ahead of the replay;
+// its command buffers come from a pool of its own and go to the queue under V.qmu before it publishes the images, so every submission that can name one comes after
+// its copies in queue order. Each batch ends with a full barrier (its second scope covers every later submission) and signals the preparation timeline (g_ptl) with
+// its value; its staging (vka_scratch class 2) retires at that value. A driver whose timelines the host signals (V.tl_host) gets no batches: the thread stays off
+enum { NPB = 8 };
+static struct { VkCommandBuffer cb; uint64_t val; } g_pb[NPB];
+static VkCommandPool g_ppool; static uint64_t g_pval; static unsigned g_pnext; static int g_pfail;   // the preparation thread's only
+int vka_prep_reached(uint64_t v) { return prep_done() >= v; }
+int vka_prep_wait(uint64_t v) {
+    if (prep_done() >= v) return 1;
+    VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &g_ptl, .pValues = &v};
+    VkResult r = vk.vkWaitSemaphores(V.dev, &wi, vka_hang_ns());
+    return !r || vka_hung();
+}
+VkCommandBuffer vka_prep_begin(void) {
+    if (g_pfail || V.tl_host || vka_hung()) return VK_NULL_HANDLE;
+    if (!g_ppool) {
+        VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT | VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, .queueFamilyIndex = V.qf};
+        VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = NPB};
+        VkSemaphoreTypeCreateInfo st = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE};
+        VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &st};
+        VkCommandBuffer cbs[NPB]; VkCommandPool p = VK_NULL_HANDLE; VkSemaphore s = VK_NULL_HANDLE;
+        if (vk.vkCreateCommandPool(V.dev, &pi, NULL, &p) || ((ai.commandPool = p), vk.vkAllocateCommandBuffers(V.dev, &ai, cbs)) || vk.vkCreateSemaphore(V.dev, &sci, NULL, &s)) {
+            VRED("texture preparation: no command pool or timeline: the replay makes every texture"); g_pfail = 1; return VK_NULL_HANDLE; }
+        for (int i = 0; i < NPB; i++) g_pb[i].cb = cbs[i];
+        pthread_mutex_lock(&g_smu); g_ptl = s; pthread_mutex_unlock(&g_smu);
+        g_ppool = p;
+    }
+    unsigned k = g_pnext % NPB;
+    if (g_pb[k].val && !vka_prep_wait(g_pb[k].val)) return VK_NULL_HANDLE;
+    vk.vkResetCommandBuffer(g_pb[k].cb, 0);
+    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    if (vk.vkBeginCommandBuffer(g_pb[k].cb, &bi)) return VK_NULL_HANDLE;
+    vka_scr_up = 2;
+    return g_pb[k].cb;
+}
+// The batch begun last to the queue: its value on the preparation timeline (0: not submitted; its images have no content and are not published). *lock_ns: the
+// time spent waiting for the queue's lock
+uint64_t vka_prep_submit(VkCommandBuffer cb, uint64_t *lock_ns) {
+    unsigned k = g_pnext % NPB; vka_scr_up = 0;
+    if (!cb || cb != g_pb[k].cb) return 0;
+    g_pnext++;
+    VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
+    vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL);   // everything the batch wrote, for every later submission
+    VkResult r = vk.vkEndCommandBuffer(cb);
+    uint64_t v = ++g_pval;
+    VkTimelineSemaphoreSubmitInfo ti = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, .signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &v};
+    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &ti, .commandBufferCount = 1, .pCommandBuffers = &cb, .signalSemaphoreCount = 1, .pSignalSemaphores = &g_ptl};
+    uint64_t t0 = now_ns();
+    pthread_mutex_lock(&V.qmu);
+    if (lock_ns) *lock_ns = now_ns() - t0;
+    if (!r) r = vka_hung() ? VK_ERROR_DEVICE_LOST : vk.vkQueueSubmit(V.q, 1, &si, VK_NULL_HANDLE);
+    pthread_mutex_unlock(&V.qmu);
+    if (r == VK_ERROR_DEVICE_LOST) vka_device_lost("a texture preparation batch's submission");
+    // Nothing on the GPU will signal v: the host does once the batch before is done (a host signal must stay below every value pending on the queue), so the slot and
+    // the staging are not held; the images are not published
+    if (r && !vka_hung() && (v == 1 || vka_prep_wait(v - 1))) vka_host_signal(g_ptl, v);
+    if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("texture preparation batch %llu: %d (its images are not published)", (unsigned long long)v, r); }
+    g_pb[k].val = v;
+    retire(2, v);
+    return r ? 0 : v;
+}
+// Staging of the preparation thread's batches the GPU has not finished, in bytes, and the oldest such batch's value (0: none)
+uint64_t vka_prep_inflight(uint64_t *oldest) {
+    uint64_t pd = prep_done(), fl = 0, o = UINT64_MAX;
+    pthread_mutex_lock(&g_smu);
+    for (sblk *b = g_busy; b; b = b->next) if (b->up == 2 && b->fence > pd) { fl += b->size; if (b->fence < o) o = b->fence; }
+    pthread_mutex_unlock(&g_smu);
+    if (oldest) *oldest = o == UINT64_MAX ? 0 : o;
+    return fl;
+}
+// PEANUTS(plus) end
 #endif
 
 #if defined(__ANDROID__)
