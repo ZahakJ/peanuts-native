@@ -1602,6 +1602,27 @@ The AYN Thor (Adreno 740) with the same driver looks the same from the frame sta
 - **Fix:** (2026-11-03, not phone-checked) a block-linear texture of at least `DM_VK_UPLOAD_MT_MIN` bytes (default 256 KB) has its pieces cut into runs of block rows (`nvn_deswizzle_rows`, at least ~64 KB each) that `DM_VK_UPLOAD_MT` helper threads (`vk-upload`, default 3, live; 0 = the replay thread only) and the replay thread claim by compare-and-swap; the copies are recorded afterwards in the same order (a piece that cannot be deswizzled ends them there, as on the serial path). `t_tex` checks that a level decoded in parts equals one decoded whole; the claim and completion core passed 200,000 batches under ThreadSanitizer. Open: the time saved, from `texture uploads … MB / … ms` in the `[longframe]` lines of a cold area entry with 3 and 0.
 - **Found on:** [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md) on the Honor PNM-N49 (the stutter runs' loading frames).
 
+### New textures made and uploaded on the replay thread while a game streams (Android)
+
+- **Symptom:** (Android) while driving or walking into new areas, frames of 50-65 ms (now and then more) whose `[longframe]` line names tens to hundreds of new images (`new images 7-260, 15-58 ms with their first content`).
+- **Cause:** a texture's image and first content were made where the replay first met it (`vka_tex_get` from a draw's binding): image, memory, write protection, deswizzle and copy on the replay thread, 0.1-0.4 ms each.
+- **Fix:** (plus148-152, `DM_VK_TEX_PREP`, live, default 0; a profile turns it on) a texture-preparation thread (`vk-texprep`, `vka_texprep.inc`) takes the game's texture registrations (`treg`, before any draw samples them) and, for block-compressed or packaged textures that would be tracked (`ST_TRACK`) and lie over no live image, makes the image, takes the dirty stamp, protects the pages, deswizzles into staging of its own (`vka_scratch` class 2) and submits the copies on the queue (`vka_prep_submit`, a timeline of its own, a full barrier at the end) before it publishes the image to the serial map. The table lock is held only to check and claim, and to publish. The replay never waits for it: needing a claimed serial first, it spoils the claim and makes the image as before. A claim is also spoiled by a GPU write its content snapshot lacks (pending or dropped from the write list since), a CPU write since the stamp, a pool change or another image over the storage; spoiled images are destroyed once their batch is done. Published images count in the image cache; images published and not yet drawn are capped (`DM_VK_TEX_PREP_UNUSED_MB`, default 384). `=2` takes uncompressed tracked textures too (measured worse: most are never drawn). `vka_texprep.h` (the requests, claims and the publish verdict) is tested by `t_android_texprep`.
+- **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md) free roam on the AYN Thor: frames over 50 ms 2.27 -> 1.52 a minute in alternating 60 s phases.
+
+### ASTC textures uploaded while the CPU still fills them (Android)
+
+- **Symptom:** (Android) streamed ASTC textures re-uploaded with all-zero blocks (`DM_VK_ZBLK_LOG=1`: Mario Kart World's 900x900 and 486x486 ASTC 8x8 textures, 5-40 % of their blocks zero at a re-upload); a possible cause of brief white blots in the distance.
+- **Cause:** an all-zero 128-bit block is an ASTC error block; the Adreno decodes it to NaN, which a game's bloom spreads. The storage is uploaded at the first use and after every CPU write ([Texture content from storage on the Vulkan replay](#texture-content-from-storage-on-the-vulkan-replay)), also while the game is still writing it.
+- **Fix:** `DM_VK_ASTC_ZERO=1` (live, default 0; Mario Kart World's profile) writes all-zero blocks of an ASTC upload as zero texels (`astc_zero_blocks`, as for a sparse texture's unmapped pages).
+- **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md) (2026-12-04).
+
+### The texture table's lock taken by the game's registrations (Android)
+
+- **Symptom:** (Android) `DM_VK_TMU_PROF=1` shows the replay waiting for `treg` (the game's texture registrations, ~2,800 a second in Mario Kart World) 150-250 ms of every 10 s, and `mtl_tex_init` waiting for the replay's `vka_tex_prepare` 150-530 ms of every 10 s on the game's threads.
+- **Cause:** one mutex (`g_tmu`) guards the registry, the image cache and the owner map; the game registers into rotating slots (1 % of registrations are the same as the slot held).
+- **Fix:** the owner map has a lock of its own (`mtl_tex_init` no longer waits for the prepare); a registration the same as the slot's skips the lock (`DM_VK_TREG_FAST`); takers spin briefly before sleeping (`DM_VK_TMU_SPIN`, default 400 tries). Open: the registry under a lock of its own.
+- **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md) (2026-12-04).
+
 ### New textures searched for among every live image on the Vulkan replay
 
 - **Symptom:** (Android) frames of 100-220 ms in play, not loading screens, whose `[longframe]` line names hundreds of texture first uploads and a replay recording as long as the frame, its CPU time nearly all of it (`texture uploads 1126 first … 64.6 MB / 38.3 ms … replay recording 195.1 (its CPU 192.6)`), with no pipeline or upload time that accounts for it; and `texture prepare` of 3.5-5 ms a frame in the `pace cost` line with a few thousand live images.

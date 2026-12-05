@@ -249,6 +249,9 @@ In the order they block. Line numbers are those of `dm/gfx/vk_android/vka_tex.c`
 
 ## Found on this game
 
+- [New textures made and uploaded on the replay thread while a game streams](../../../docs/reference/rendering.md#new-textures-made-and-uploaded-on-the-replay-thread-while-a-game-streams-android): free roam's streaming frames (7-260 new images); the profile turns `DM_VK_TEX_PREP=1` on.
+- [ASTC textures uploaded while the CPU still fills them](../../../docs/reference/rendering.md#astc-textures-uploaded-while-the-cpu-still-fills-them-android): 900x900 and 486x486 ASTC 8x8 textures re-uploaded with all-zero blocks while driving; the profile sets `DM_VK_ASTC_ZERO=1`.
+- [The texture table's lock taken by the game's registrations](../../../docs/reference/rendering.md#the-texture-tables-lock-taken-by-the-games-registrations-android): ~2,800 registrations a second into rotating slots.
 - [Graphics scale changes while the game runs (message 300)](../../../docs/reference/services.md#graphics-scale-changes-while-the-game-runs-message-300): its notification thread re-reads the scale on message 300 ([Render resolution](#render-resolution-android-180)); Game resolution is live from the in-game panel (2026-11-10, phone check open).
 - [A framework's fixed steps per frame hold the frame rate cap at full speed](../../../docs/reference/frame-rate.md#a-frameworks-fixed-steps-per-frame-hold-the-frame-rate-cap-at-full-speed): the Frame rate cap did nothing (no limiter the host writes); now 30 and 20 run two and three 1/60 s steps a frame ([Frame rate cap](#frame-rate-cap-android-180); 2026-11-10, phone check open).
 - [A framework's own mode drops to 30 fps at the first long frame](../../../docs/reference/frame-rate.md#a-frameworks-own-mode-drops-to-30-fps-at-the-first-long-frame-android): free roam locks to 30 at a 60 cap (the game's own rule); Hold 60 fps keeps one step a frame (2026-11-11, phone check open).
