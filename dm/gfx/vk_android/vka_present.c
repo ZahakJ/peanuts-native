@@ -930,7 +930,6 @@ static int pts_begin(VkCommandBuffer cb, unsigned k) {   // 1: this present is t
     return 1;
 }
 // PEANUTS end
-static _Atomic uint32_t g_rdy_n, g_rdy_late;   // PEANUTS(plus): game frames handed to vkQueuePresentKHR, and those whose copy was still running then (vka_panel_line)
 static int present_one(const pq_item *it) {
     if (!g_surf || vka_hung()) return 0;
     { static int rw = -1; int w = rot_wanted(); if (rw >= 0 && w != rw) { VLOG("DM_VK_PRETRANSFORM=%d: new swapchain", w); g_recreate = 1; } rw = w; }
@@ -1214,7 +1213,6 @@ static int present_one(const pq_item *it) {
                         pt.presentID, (unsigned long long)now_ns(), (unsigned long long)want, (unsigned long long)grid,
                         (unsigned long long)g_panel.period, (unsigned long long)period, (unsigned long long)(th1 - th0),
                         (unsigned long long)atomic_load_explicit(&g_presentation_deadline, memory_order_relaxed));
-        if (it->ticket) { atomic_fetch_add_explicit(&g_rdy_n, 1, memory_order_relaxed); if (vk.vkGetFenceStatus(V.dev, g_fr[k].fence) != VK_SUCCESS) atomic_fetch_add_explicit(&g_rdy_late, 1, memory_order_relaxed); }   // PEANUTS(plus): the copy not done at the hand-over (the panel line)
         pr = vk.vkQueuePresentKHR(V.q, &pi);
         if (trace) VLOG("present trace return id=%u at=%llu result=%d", pt.presentID, (unsigned long long)now_ns(), pr);
     }
@@ -1386,9 +1384,8 @@ void vka_panel_line(unsigned long long frame, const double *iv_ms, unsigned n, u
     if (rs == 1) snprintf(comp, sizeof comp, "loaded, its page asked for %u times", &peanuts_frame_polls ? peanuts_frame_polls() : 0);
     else snprintf(comp, sizeof comp, "%s", rs < 0 ? "not in this build" : rs == 0 ? "pending" : rs == 2 ? "none" : "refused");
     VLOG("panel up to frame %llu: refresh %.3f ms (%.2f Hz, %s); acquire pacer %.3f ms a frame (%s); on-screen for 1 / 2 / 3 / 4+ refreshes: %u / %u / %u / %u frames, no timing %u, discarded %u; "
-         "copy still running at the hand-over: %u of %u; desired present times on the grid: %u of %u presents, %u started over late%s; shown against the target (aim %d %%): %u a refresh or more early, %u on it, %u one late, %u later, mean present margin %.2f ms; present lock %s (offset %.2f ms, %llu moves, %llu restarts; release to shown against each window's shortest: %llu the same refresh, %llu one later, %llu two, %llu three or more); companion %s",
+         "desired present times on the grid: %u of %u presents, %u started over late%s; shown against the target (aim %d %%): %u a refresh or more early, %u on it, %u one late, %u later, mean present margin %.2f ms; present lock %s (offset %.2f ms, %llu moves, %llu restarts; release to shown against each window's shortest: %llu the same refresh, %llu one later, %llu two, %llu three or more); companion %s",
          frame, ref, 1000.0 / ref, p ? "measured" : seed ? "the driver's figure, not measured yet" : "not known, 60 Hz assumed", tick_ns / 1e6, src, h[1], h[2], h[3], h[4], none, gone,
-         atomic_exchange_explicit(&g_rdy_late, 0, memory_order_relaxed), atomic_exchange_explicit(&g_rdy_n, 0, memory_order_relaxed),
          atomic_exchange_explicit(&g_grid_timed, 0, memory_order_relaxed), atomic_exchange_explicit(&g_grid_presents, 0, memory_order_relaxed), atomic_exchange_explicit(&g_grid_late, 0, memory_order_relaxed),
          VKA_ENV("DM_VK_PRESENT_GRID", 1) ? "" : " (DM_VK_PRESENT_GRID=0)", g_grid_aim, vs[0], vs[1], vs[2], vs[3], vsn ? (double)vsm / vsn / 1e6 : 0.0,
          atomic_load_explicit(&g_ql_on, memory_order_relaxed) ? "on" : VKA_ENV("DM_VK_PRESENT_LOCK", 1) ? "waiting (no whole hold or no measured refresh)" : "off (DM_VK_PRESENT_LOCK=0)", g_ql.off / 1e6,
