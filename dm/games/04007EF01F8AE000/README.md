@@ -70,7 +70,7 @@ Keyboard in a window: J K U I are A B X Y, WASD the left stick, Shift + arrows t
 - `[[primitive_id]]` in a specialized Metal 4 pipeline: the dot lattice over the ground.
 - NVN2's DLSS on MetalFX.
 - Bindless shaders taken as depth readers: the battle maps' decals split the G-buffer pass about 31 times a frame.
-- [System applets opened by `Show…` calls](../../../docs/reference/services.md#system-applets-opened-by-show-calls): a null read in `nn::applet::CreateLibraryApplet` at the title about 100 s in, the strap guide overload with a `StrapGuideArg`.
+- [System applets opened by `Show…` calls](../../../docs/reference/services.md#system-applets-opened-by-show-calls): a null read in `nn::applet::CreateLibraryApplet` at the title about 100 s in, the strap guide overload with a `StrapGuideArg`. Peanuts Native+ lost the stand-in with the Switch 2 host gates and crashed there again in the combat training (after the second Virtual Soldier, the "Mouse Controls" tutorial) until plus146.
 - A target frame rate the game steps by: gameplay at 60 fps.
 - 120 fps follows the frame step.
 - AV1 movies through SDK 22's decoder.
