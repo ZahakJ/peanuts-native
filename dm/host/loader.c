@@ -417,6 +417,15 @@ static relocs_t relocs_of(const module_t *m) {
     return r;
 }
 
+// Whether a mangled name is a function nn::<...>::Show<...>: the SDK's Show calls open a system applet through the applet proxy, which the host has none of, so one the game
+// imports with no stand-in is a null read in nn::applet::CreateLibraryApplet when the game reaches it (docs/reference/services.md, System applets opened by Show calls)
+static int applet_show_name(const char *n) {
+    if (strncmp(n, "_ZN2nn", 6)) return 0;
+    const char *last = NULL; n += 6;
+    while (*n >= '1' && *n <= '9') { char *e; long len = strtol(n, &e, 10); if ((size_t)len > strlen(e)) return 0; last = e; n = e + len; }
+    return last && *n == 'E' && !strncmp(last, "Show", 4);
+}
+
 static void relocate(module_t *m) {
     relocs_t rl = relocs_of(m);
     int cnt[3] = {0}, nint = 0, nweak0 = 0;
@@ -431,6 +440,8 @@ static void relocate(module_t *m) {
             uint64_t v = bind_sym(m, s, &other, &weak0);
             if (other && nint++ < 8) LOG("%s: %s bound to an earlier module's definition (%s)", m->name, m->strtab + s->st_name, module_of((void *)v) ? module_of((void *)v)->name : "?");
             if (weak0 && nweak0++ < 8) LOG("%s: undefined weak %s bound to 0", m->name, m->strtab + s->st_name);
+            if (type == R_AARCH64_JUMP_SLOT && !s->st_shndx && v && module_of((void *)v) && module_of((void *)v) != m && !strcmp(module_of((void *)v)->name, "sdk") && applet_show_name(m->strtab + s->st_name))
+                LOG("[RED] %s imports %s, which opens a system applet, and the host has no stand-in for it: a null read in nn::applet::CreateLibraryApplet when the game calls it", m->name, m->strtab + s->st_name);
             if (type == R_AARCH64_JUMP_SLOT) { *where = v; cnt[2]++; }
             else { *where = v + r->r_addend; cnt[1]++; }       // ABS64 / GLOB_DAT
         }
