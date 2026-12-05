@@ -235,8 +235,21 @@ static void tmu_note(const char *w, const char *h, uint64_t ns) {
     }
     pthread_mutex_unlock(&g_tmup_mu);
 }
+// DM_VK_TMU_SPIN=n (live, default 400): a taker that finds the lock held tries again n times (a yield between tries, ~10-30 us in all) before it sleeps on it. Its holders
+// keep it for microseconds (a game thread's registration, a lookup), but a sleeper is woken only after the futex round trip: Mario Kart World's replay waited ~0.1 ms a
+// time, 600-900 times a second, mostly for the game's texture registrations (DM_VK_TMU_PROF)
+static inline int tmu_spin(void) {
+    int n = VKA_ENV("DM_VK_TMU_SPIN", 400);
+    for (int i = 0; i < n; i++) {
+#if defined(__aarch64__)
+        __asm__ volatile("yield");
+#endif
+        if (!pthread_mutex_trylock(&g_tmu)) return 1;
+    }
+    return 0;
+}
 static inline int tmu_lock_(const char *fn) {
-    if (pthread_mutex_trylock(&g_tmu)) {
+    if (pthread_mutex_trylock(&g_tmu) && !tmu_spin()) {
         const char *h = atomic_load_explicit(&g_tmu_at, memory_order_relaxed); uint64_t t0 = VKA_ENV("DM_VK_TMU_PROF", 0) ? now_ns() : 0;
         pthread_mutex_lock(&g_tmu);
         if (t0) tmu_note(fn, h, now_ns() - t0);
