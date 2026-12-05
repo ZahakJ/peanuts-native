@@ -76,6 +76,8 @@ void nxhost_fps_limit_set(int fps);   // hle_fpslock.c: the frame limiter, live 
 #pragma weak nxhost_fps_decouple_set
 void nxhost_fps_decouple_set(int on);
 #pragma weak nxhost_fps_hold60_set
+#pragma weak nxhost_fps_steady_set
+void nxhost_fps_steady_set(int on);   // PEANUTS(plus): hle_fpslock.c: Steady frame rate, live from the in-game panel
 void nxhost_fps_hold60_set(int on);   // hle_fpslock.c: a steps framework held at one step a frame at the cap of 60, live from the in-game panel   // hle_fpslock.c: sead's controller at the measured rate, live from the in-game panel
 #pragma weak nxhost_text_input_callback
 #pragma weak nxhost_user_select_callback
@@ -630,6 +632,8 @@ JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_fpsLimitSet(JNIEnv *env,
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_decoupleSet(JNIEnv *env, jclass cls, jboolean on) { (void)env; (void)cls; if (nxhost_fps_decouple_set) nxhost_fps_decouple_set(on ? 1 : 0); }
 // Hold 60 fps, live from the in-game panel (Native.hold60Set)
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_hold60Set(JNIEnv *env, jclass cls, jboolean on) { (void)env; (void)cls; if (nxhost_fps_hold60_set) nxhost_fps_hold60_set(on ? 1 : 0); }
+// PEANUTS(plus): Steady frame rate, live from the in-game panel (Native.steadySet)
+JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_steadySet(JNIEnv *env, jclass cls, jboolean on) { (void)env; (void)cls; if (nxhost_fps_steady_set) nxhost_fps_steady_set(on ? 1 : 0); }
 // A cheat on or off by its key, live from the in-game panel's Cheats section (Native.cheatSet): 1 now in that state, 0 no plain cheat, -1 no such key, -2 not in this host
 #pragma weak nxhost_cheat_set
 int nxhost_cheat_set(const char *key, int on);   // hle_cheats.c dm_cheat_set

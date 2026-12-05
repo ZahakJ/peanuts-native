@@ -97,6 +97,7 @@ void vka_pace_pub(float *out, int n) __attribute__((weak));
 uint64_t vka_panel_vsync(void) __attribute__((weak));
 int nvn_fstep_hold(void) __attribute__((weak));
 int nvn_game_fps_peek(void) __attribute__((weak));
+int nxhost_fps_limit_get(void) __attribute__((weak));
 JNIEXPORT jint JNICALL Java_dev_peanuts_Bridge_paceStats(JNIEnv *env, jclass cls, jfloatArray out) {
     (void)cls;
     if (!out) return 0;
@@ -107,6 +108,9 @@ JNIEXPORT jint JNICALL Java_dev_peanuts_Bridge_paceStats(JNIEnv *env, jclass cls
     if (vka_panel_vsync) { uint64_t r = vka_panel_vsync(); v[6] = r ? (float)(r / 1e6) : -1; }
     if (nvn_fstep_hold) v[7] = (float)nvn_fstep_hold();
     if (nvn_game_fps_peek) { int c = nvn_game_fps_peek(); v[8] = c > 0 ? (float)c : -1; }   // PEANUTS(plus): frames.json cap_fps (Tandem's Monitor); peek: never the first to ask (hle_nvn.c)
+    // PEANUTS(plus): a frame limit under that rate is what the game aims at (a 40 cap, the steady frame rate's rung: hle_fpslock.c), not the 60 of presentation on the
+    // host's own tick; asked only once the present thread has made its cap (c > 0), as above
+    if (v[8] > 0 && nxhost_fps_limit_get) { int l = nxhost_fps_limit_get(); if (l > 0 && l < v[8]) v[8] = (float)l; }
     jsize n = (*env)->GetArrayLength(env, out); if (n > 9) n = 9;
     (*env)->SetFloatArrayRegion(env, out, 0, n, v);
     return (jint)n;

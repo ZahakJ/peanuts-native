@@ -114,6 +114,21 @@ int64_t vka_cap_period_clamp(int64_t ns);   // PEANUTS: the active frame cap's p
 static int span_pct(void) { int vka_floor_adpf(void); int p = VKA_ENV("DM_VK_ADPF_SPAN", -1); if (p < 0) p = vka_floor_adpf() ? 100 : 0; return p <= 0 ? 0 : p > 100 ? 100 : p; }
 static int64_t span_target(double period_s, int pct) { (void)period_s; int64_t vka_floor_period_ns(void); return vka_floor_period_ns() * pct / 100; }
 uint64_t vka_floor_span_of(uint64_t f); uint64_t vka_frame_start_ns(uint64_t f); uint64_t vka_frame_rec_ns(uint64_t f); int vka_gpu_frame_host(uint64_t f, uint64_t *start, uint64_t *end); uint64_t now_ns(void);
+// PEANUTS(plus): hle_fpslock.c's steady frame rate, on the game's thread once a frame: of the frames whose GPU time came in since the last call, the longest GPU busy time
+// and the longest replay recording (recording start to its last part's hand-over); 0 when none came in. The GPU times arrive a few frames late (mtl_gpu_ms)
+int vka_steady_cost(double *gpu_ms, double *rec_ms) {
+    static uint64_t seen; uint64_t f = vka_frame(); int n = 0; double g = 0, r = 0;
+    if (f < 16) return 0;
+    for (uint64_t k = seen + 1 > f - 14 ? seen + 1 : f - 14; k + 2 <= f; k++) {
+        double gm = mtl_gpu_ms(k); if (!(gm > 0)) continue;
+        double rm = vka_frame_rec_ns(k) / 1e6;
+        if (gm > g) g = gm;
+        if (rm > r) r = rm;
+        n++; seen = k;
+    }
+    *gpu_ms = g; *rec_ms = r;
+    return n;
+}
 static void pace_tick(double period_s);
 void vka_perf_frame(double period_s) {
     pace_tick(period_s);

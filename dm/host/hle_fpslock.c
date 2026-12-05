@@ -11,6 +11,8 @@
 #include <time.h>
 #include <sys/mman.h>
 #include <errno.h>
+#include <math.h>
+#include <string.h>
 
 // What a field holds: the frame rate as a float, double or int32, vsyncs per frame (60 / frame rate) as an int32, or the frame time in milliseconds as a float. Copies: consecutive copies of the
 // value (Unreal keeps one for the game thread, one for the render thread). A row with no pointer (ptr_off 0) has its field at main + field: a constant in main's read-only data, which the loader
@@ -663,7 +665,94 @@ int dm_thermal_capped(void);
 #ifndef DM_TEST_THERMAL
 __attribute__((weak)) int dm_thermal_capped(void) { return 0; }   // hle_nvn.c; host unit tests have no graphics layer (t_fpslock has its own)
 #endif
-static int limit_raw(void) {
+// PEANUTS(plus): Steady frame rate (DM_FPS_STEADY=1: the launcher's Game option; read again every 30 frames, so ctl's env changes it live). The limit becomes the top
+// of a ladder of rates that are each a whole number of the panel's measured refreshes, 30 fps at the lowest by default (DM_FPS_STEADY_FLOOR, below): 60 / 40 / 30 / 24 / 20 on a 120 Hz panel (2, 3, 4, 5 and 6
+// refreshes a frame), 60 / 30 / 20 on a 60 Hz one. The game runs at the highest rung it holds, so every frame stays on screen the same number of refreshes: no frame of 2 refreshes beside
+// one of 3 (judder) as when a game runs 45-55 fps on its own. A rung down after missed frames (2 of the last 40 frames came 15 % or more past the rung's period on the
+// game's thread, which the GPU and the replay reach through the swapchain's backpressure, or 8 of the last 10 frames' GPU time or replay recording 5 % over it: a
+// replay that records a light 60 fps frame in 16.7 ms still keeps 60, the GPU overlapping it, so a few such frames alone are not a miss); a rung up
+// once every frame of the last few seconds (the game thread's own work: the frame's time less this wait; the GPU busy time; the replay's recording) fits 82 % of the higher
+// rung's period, the 18 % its headroom against small swings. The seconds start at DM_FPS_STEADY_WAIT (default 3) and double (to 60) whenever a step up is taken back
+// within 10 s, halving again after 30 s held; a line logs each step with its reason, and every 30 s the share of time at each rung (fps_steady_line)
+static _Atomic int g_steady;   // the rung the game runs at (fps); 0: not steady
+static _Atomic int g_steady_on = -1;
+__attribute__((weak)) uint64_t vka_panel_period(void);   // vk_android/vka_present.c: the panel's measured refresh in ns, 0 before it is known
+__attribute__((weak)) int vka_steady_cost(double *gpu_ms, double *rec_ms);   // vk_android/vka_perf.c: the frames done since the last call, the worst GPU busy and replay recording (ms) among them; 0: none
+static _Atomic int g_steady_set = -1;   // the in-game panel's choice (nxhost_fps_steady_set), over DM_FPS_STEADY once made
+__attribute__((visibility("default"))) void nxhost_fps_steady_set(int on) { atomic_store(&g_steady_set, on != 0); LOG("main: steady frame rate %s (the launcher's in-game panel)", on ? "on" : "off"); }
+static int steady_on(void) {
+    static unsigned n; int v = atomic_load(&g_steady_on), set = atomic_load(&g_steady_set);
+    if (set >= 0) { atomic_store(&g_steady_on, set); return set; }
+    if (v < 0 || !(n++ % 30)) { const char *e = getenv("DM_FPS_STEADY"); int w = e && atoi(e) > 0; if (w != v) { atomic_store(&g_steady_on, w); if (v >= 0 || w) LOG("main: steady frame rate %s (DM_FPS_STEADY)", w ? "on" : "off"); } v = w; }
+    return v;
+}
+// Whether a rate's period is a whole number of the panel's refreshes (within 3 %, the pacer's own tolerance: vka_present.c DM_VK_PACE_WHOLE)
+static int steady_fits(int fps, uint64_t panel) {
+    double p = 1e9 / fps, k = floor(p / (double)panel + 0.5);
+    return k >= 1 && fabs(k * (double)panel - p) <= 0.03 * p;
+}
+// The rungs at or below top (the limit; 0 = 60), highest first; their count
+static int steady_ladder(int top, int *out) {
+    static const int rates[] = {60, 40, 30, 24, 20};
+    uint64_t panel = &vka_panel_period ? vka_panel_period() : 0; int n = 0;
+    if (top <= 0 || top > 60) top = 60;
+    // DM_FPS_STEADY_FLOOR=<fps> (default 30; the profile's env may lower it to 24 or 20): the lowest rung. Bananza at 20 fps after load hitches looked worse than an
+    // uneven 30 (dkb120 d1); a game whose own rate is near 20 (a frame-step game) may want the 24 and 20 rungs
+    static int floor_fps; if (!floor_fps) { const char *e = getenv("DM_FPS_STEADY_FLOOR"); floor_fps = e && atoi(e) >= 10 ? atoi(e) : 30; }
+    for (unsigned i = 0; i < sizeof rates / sizeof rates[0]; i++) if (rates[i] <= top && rates[i] >= floor_fps && panel && steady_fits(rates[i], panel)) out[n++] = rates[i];
+    return n;
+}
+static void fps_steady_tick(int top, uint64_t busy_ns, uint64_t frame_ns) {
+    static int ring_miss[40], ring_over[10], ri, ro, cur; static double wait_s = -1; static uint64_t up_t, ok_since, t_line, at_ns[5], last_t;
+    static unsigned ups, downs, takebacks;
+    int lad[5], n = steady_ladder(top, lad);
+    if (!n) { atomic_store(&g_steady, 0); cur = 0; return; }
+    uint64_t now = plat_abs_time();
+    if (wait_s < 0) { const char *e = getenv("DM_FPS_STEADY_WAIT"); wait_s = e && atof(e) > 0 ? atof(e) : 3; }
+    int i = 0; while (i < n && lad[i] != cur) i++;
+    if (i == n) {   // the first frame, or the ladder changed (the limit, the panel): the top rung
+        char b[48]; int o = 0; for (int k = 0; k < n; k++) o += snprintf(b + o, sizeof b - o, k ? " / %d" : "%d", lad[k]);
+        i = 0; cur = lad[0]; ok_since = now; memset(ring_miss, 0, sizeof ring_miss); memset(ring_over, 0, sizeof ring_over);
+        LOG("main: steady frame rate: rungs %s fps (panel %.2f Hz), from %d", b, 1e9 / (double)vka_panel_period(), cur);
+    }
+    if (last_t && now > last_t) at_ns[i] += now - last_t;
+    last_t = now;
+    double per = 1e3 / cur, gpu = 0, rec = 0; int have = &vka_steady_cost ? vka_steady_cost(&gpu, &rec) : 0;
+    double busy = busy_ns / 1e6, frame = frame_ns / 1e6;
+    // a frame over 2.5 periods is a hitch (a load, a shader build: 339 ms at a load in dkb120 d1), not the rate: two of them stepped a light scene down to 20 fps
+    ring_miss[ri++ % 40] = frame_ns && frame > per * 1.15 && frame < per * 2.5;
+    if (have) ring_over[ro++ % 10] = gpu > per * 1.05 || rec > per * 1.05;
+    int miss = 0, over = 0; for (int k = 0; k < 40; k++) miss += ring_miss[k]; for (int k = 0; k < 10; k++) over += ring_over[k];
+    if (i + 1 < n && (miss >= 2 || over >= 8)) {   // a rung down
+        int was = cur; cur = lad[i + 1]; downs++;
+        if (up_t && now - up_t < 10000000000ull) { takebacks++; wait_s = wait_s * 2 > 60 ? 60 : wait_s * 2; }
+        ok_since = now; memset(ring_miss, 0, sizeof ring_miss); memset(ring_over, 0, sizeof ring_over);
+        LOG("main: steady frame rate %d -> %d fps: %s (frame %.1f ms, its own work %.1f, GPU %.1f, recording %.1f); a step up after %.0f s fitting", was, cur,
+            miss >= 2 ? "frames came late" : "the GPU or the replay ran over the period", frame, busy, gpu, rec, wait_s);
+    } else if (i > 0) {   // a rung up once everything fits the higher rung's period with room
+        double lim = 0.82e3 / lad[i - 1];
+        if (busy > lim || (have && (gpu > lim || rec > lim)) || miss) ok_since = now;
+        else if (now - ok_since >= (uint64_t)(wait_s * 1e9)) {
+            int was = cur; cur = lad[i - 1]; ups++; up_t = now; ok_since = now; memset(ring_miss, 0, sizeof ring_miss); memset(ring_over, 0, sizeof ring_over);
+            LOG("main: steady frame rate %d -> %d fps: %.0f s of frames within %.1f ms (now: its own work %.1f, GPU %.1f, recording %.1f)", was, cur, wait_s, lim, busy, gpu, rec);
+        }
+    }
+    if (i == 0 && up_t && now - up_t > 30000000000ull && wait_s > 3) { wait_s /= 2; if (wait_s < 3) wait_s = 3; up_t = now; }
+    atomic_store(&g_steady, cur);
+    if (!t_line) t_line = now;
+    if (now - t_line >= 30000000000ull) {
+        double tot = (double)(at_ns[0] + at_ns[1] + at_ns[2] + at_ns[3] + at_ns[4]); char b[160]; int o = 0;
+        for (int k = 0; k < n && tot > 0; k++) o += snprintf(b + o, sizeof b - o, "%s%d fps %.0f %%", k ? ", " : "", lad[k], 100 * at_ns[k] / tot);
+        LOG("main: steady frame rate over %.0f s: %s; %u steps down, %u up (%u taken back within 10 s); a step up waits %.0f s", (now - t_line) / 1e9, o ? b : "-", downs, ups, takebacks, wait_s);
+        memset(at_ns, 0, sizeof at_ns); downs = ups = takebacks = 0; t_line = now;
+    }
+}
+// PEANUTS(plus): the rate the dynamic resolution aims at while the steady frame rate runs: its top rung (the limit, 60 without one), not the rung it is on. Aimed at a
+// lower rung, the game's controller took the 30 fps rung's slack for a larger picture (1397x786 at 25 ms of GPU, dkb120 e2) and the frames never fit 60 again
+int nxhost_fps_steady_top(void);
+static int limit_base(void);
+int nxhost_fps_steady_top(void) { if (atomic_load(&g_steady_on) <= 0 || atomic_load(&g_steady) <= 0) return 0; int l = limit_base(); return l > 0 && l < 60 ? l : 60; }
+static int limit_base(void) {
     int l = atomic_load(&g_fps_limit); if (l < 0) l = fps_limit_start();
     static _Atomic int held; int hot = dm_thermal_capped(), h = hot && l > 30;
     if (atomic_exchange(&held, h) != h) {
@@ -671,6 +760,11 @@ static int limit_raw(void) {
         else if (!hot) LOG("main: frame limit %d fps again (thermal cap over)", l);
     }
     if (h) l = 30;
+    return l;
+}
+static int limit_raw(void) {
+    int l = limit_base(), s = atomic_load(&g_steady_on) > 0 ? atomic_load(&g_steady) : 0;
+    if (s > 0 && (l <= 0 || s <= l)) l = s;   // the steady rung (fps_steady_tick), never above the limit
     return fpslocker_effective(l > 0 ? l : 0);
 }
 // A game with a frame step (the rewriter's stubs, a state page: loader.c) steps its game time by the vsyncs the host hands it each frame (hle_nvn.c fstep_tick). The limiter
@@ -711,7 +805,7 @@ void dm_fps_step_fold(void) {
 int nxhost_fps_limit_get(void) { int s = dm_fps_limit_step(); return s ? s : limit_raw(); }   // the rate the limit holds (0: none; a frame-step game's whole-vsync rate); probe.c aims the dynamic resolution at it, frame generation fits its frames to it
 // PEANUTS: active effective frame cap for GPU clock floor pacing (0: uncapped / game's own); vka_dev.c vka_floor_period_ns.
 int dm_fps_cap_get(void) {
-    int lim = nxhost_fps_limit_get();
+    int lim = nxhost_fps_steady_top() ? nxhost_fps_steady_top() : nxhost_fps_limit_get();   // PEANUTS(plus): the steady frame rate keeps the GPU clock floor at its top rung, so a frame measured on a lower rung is timed at the clocks the top would run at
     if (dm_fps_elapsed_step()) return lim > 0 ? lim : dm_fps_target();
     int cap = lim > 0 ? lim : 0, tgt = dm_fps_target();
     if (tgt > 0 && ((dm_fps_state && (tgt == 30 || tgt == 60)) || dm_fps_lock_engine() || dm_fps_lock_floor())) {
@@ -725,8 +819,18 @@ int nxhost_fps_decoupled(void) {
     pthread_once(&g_found, lock_find);
     return PLAT_ANDROID && gate_obs_present(OBS_SEAD_RATE) && sead_rate_on();   // live: the in-game panel may turn it off
 }
+static void fps_limit_wait_(void);
 static void fps_limit_wait(void) {
     if (!PLAT_ANDROID) return;   // only the Android launcher sets a frame limit
+    // PEANUTS(plus): Steady frame rate: the game thread's time from the end of the last frame's wait here to this call, its own work (and any wait for the replay or the
+    // swapchain behind it): over the rung's period, the frame came late
+    static uint64_t out_prev; uint64_t in = plat_abs_time(), busy = out_prev && in > out_prev ? in - out_prev : 0;
+    if (steady_on() && !dm_fps_limit_step()) fps_steady_tick(limit_base(), busy, busy);
+    else atomic_store(&g_steady, 0);
+    fps_limit_wait_();
+    out_prev = plat_abs_time();
+}
+static void fps_limit_wait_(void) {
     int lim = limit_raw();
     // PEANUTS: Preserve fixed-rate cinematics.
     int fixed = dm_fps_elapsed_step() && (__atomic_load_n((const uint32_t *)(dm_fps_state + 0x24), __ATOMIC_RELAXED) || dm_movie_playing());
@@ -736,6 +840,10 @@ static void fps_limit_wait(void) {
     uint64_t now = plat_abs_time(), period = 1000000000ull / (uint64_t)lim;   // the platform's monotonic clock and sleep (plat.h): clock_nanosleep is Linux only
     // PEANUTS: DM_VK_PACE_PANEL: a limit that is the panel's rate or a whole division of it ticks in the panel's measured refreshes (60 on a 59.83 Hz panel: 16.71 ms)
     { uint64_t vka_panel_tick(uint64_t) __attribute__((weak)); if (!fixed && &vka_panel_tick) period = vka_panel_tick(period); }
+    // PEANUTS(plus): a schedule set by a longer period (the limit raised live: a steady rung up, 30 -> 40 in the in-game panel) is more than one new period ahead: start it
+    // again from now. Before, no frame waited (next - now > period) and next kept moving one period a frame ahead of frames that came faster: the limit was gone for good
+    // (dkb120 e3: 45-58 fps with the 30 fps rung in force)
+    if (next > now && next - now > period) next = now;
     if (next > now && next - now <= period) { plat_wait_until(next); now = next; }
     next = (next > now || (next && now - next < period / 2) ? next : now) + period;   // keep the phase through small lateness, restart after a long frame
 }

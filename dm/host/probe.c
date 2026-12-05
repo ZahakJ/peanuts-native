@@ -616,8 +616,10 @@ static module_t *g_drs_mod;
 extern _Atomic uint32_t vka_env_gen __attribute__((weak));   // the live control's generation (vka_ctl.c): DM_DRS changed while the game runs is taken at the next decision
 int nxhost_fps(float *out, int n) __attribute__((weak));   // the measured frame rate (vka_fps.c)
 int nxhost_fps_limit_get(void) __attribute__((weak));   // a frame limiter's cap where the host has one
+int nxhost_fps_steady_top(void) __attribute__((weak));   // PEANUTS(plus): hle_fpslock.c, the steady frame rate's top rung (0: not steady)
 static int drs_cap(void) {   // the frame rate the dynamic resolution aims at: the limiter's cap, else the frame rate cap (DM_FPS_TARGET; 0 or unset: the game's 60)
-    int c = &nxhost_fps_limit_get ? nxhost_fps_limit_get() : 0;
+    int c = &nxhost_fps_steady_top ? nxhost_fps_steady_top() : 0;   // PEANUTS(plus): the steady frame rate's top rung, whatever rung it runs at
+    if (c <= 0) c = &nxhost_fps_limit_get ? nxhost_fps_limit_get() : 0;
     if (c <= 0) { const char *e = getenv("DM_FPS_LIMIT"); if (!e || atoi(e) <= 0) e = getenv("DM_FPS_TARGET"); c = e ? atoi(e) : 0; }
     return c > 0 && c <= 60 ? c : 60;
 }

@@ -166,6 +166,8 @@ final class Native {
     static native void decoupleSet(boolean on);
     /** Hold 60 fps while the game runs (games whose profile has fps_steps: Prefs.steps; hle_fpslock.c nxhost_fps_hold60_set) */
     static native void hold60Set(boolean on);
+    /** PEANUTS(plus): Steady frame rate while the game runs (a game the frame limiter caps: Prefs.limited; hle_fpslock.c nxhost_fps_steady_set) */
+    static native void steadySet(boolean on);
     /** A cheat on or off while the game runs, by its key (Cheats.Entry.key: the name, "Name #2" for a duplicate's second entry), for a game started with its Cheats switch on
      *  (hle_cheats.c nxhost_cheat_set, which also rewrites the folder's &lt;build&gt;.enabled): 1 now in that state, 0 no plain cheat, -1 no such key, -2 not in this host */
     static native int cheatSet(String key, boolean on);
