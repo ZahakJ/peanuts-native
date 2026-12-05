@@ -2400,6 +2400,9 @@ static void upload_(vka_img *im, const tex_t *t, VkCommandBuffer cb, uint64_t *n
 // PEANUTS(plus): DM_VK_ZBLK_LOG=1 (live, diagnostic): uploads of ASTC textures whose deswizzled content holds all-zero blocks (an all-zero ASTC block is an error block, which
 // the Adreno decodes to NaN / error texels), one line every 10 s with the first examples: storage not yet written, or pages the guest had not mapped
 static struct { pthread_mutex_t mu; uint64_t t0, ups, zups, zb, nb; char ex[600]; size_t exn; } ZB = {PTHREAD_MUTEX_INITIALIZER};
+// PEANUTS(plus): DM_VK_ASTC_ZERO=1 (live): all-zero blocks of an ASTC upload are written as zero texels (astc_zero_blocks, as unmapped pages of sparse textures are): an
+// all-zero block is an error block, which the Adreno decodes to NaN, and a NaN texel spreads through the game's bloom and blur as a white or black blot
+static int astc_zfix(const vka_img *im) { return is_astc(im->f.vk) && VKA_ENV("DM_VK_ASTC_ZERO", 0); }
 static void zblk_note(const vka_img *im, const tex_t *t, const uint8_t *p, size_t n) {
     if (!VKA_ENV("DM_VK_ZBLK_LOG", 0) || !is_astc(im->f.vk)) return;
     uint64_t z = 0, nb = n / 16; for (uint64_t k = 0; k < nb; k++) { uint64_t a, b; memcpy(&a, p + 16 * k, 8); memcpy(&b, p + 16 * k + 8, 8); z += !(a | b); }
@@ -2500,6 +2503,7 @@ cut:;
         piece_t *q = &pc[i];
         if (atomic_load(&q->bad)) break;
         zblk_note(im, t, q->s.ptr, q->pitch * q->by * q->z);   // PEANUTS(plus): (DM_VK_ZBLK_LOG)
+        if (astc_zfix(im)) astc_zero_blocks(q->s.ptr, q->pitch * q->by * q->z);   // PEANUTS(plus): (DM_VK_ASTC_ZERO)
         VkBufferImageCopy c = {q->s.off, q->bx * f->bw, q->by * f->bh, {im->aspect, q->lv, q->ly, 1}, {0, 0, 0}, {q->w, q->h, q->z}};
         vk.vkCmdCopyBufferToImage(cb, q->s.buf, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
         bytes += q->pitch * q->by * q->z;
@@ -2545,6 +2549,7 @@ static void upload_(vka_img *im, const tex_t *t, VkCommandBuffer cb, uint64_t *n
                 static _Atomic int nz; if (zb && atomic_fetch_add(&nz, 1) < 64) VLOG("NaN scan: upload of serial %llu format %#x level %u layer %u: %llu of %llu blocks all zero (storage %p)", (unsigned long long)t->serial, d->format, lv, ly, (unsigned long long)zb, (unsigned long long)nb, (const void *)t->mem);
             }
             zblk_note(im, t, s.ptr, piece);   // PEANUTS(plus): (DM_VK_ZBLK_LOG)
+            if (astc_zfix(im)) astc_zero_blocks(s.ptr, piece);   // PEANUTS(plus): (DM_VK_ASTC_ZERO)
             VkBufferImageCopy c = {s.off, bx * f->bw, by * f->bh, {im->aspect, lv, ly, 1}, {0, 0, 0}, {w, h, z}};
             vk.vkCmdCopyBufferToImage(cb, s.buf, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
             bytes += piece;
@@ -3393,8 +3398,26 @@ static void dirty(int **list, int *n, int *cap, uint8_t **flag, int nslots, int 
     if (*n == *cap) { *cap = *cap ? *cap * 2 : 256; *list = realloc(*list, (size_t)*cap * sizeof **list); }
     (*list)[(*n)++] = id;
 }
+// PEANUTS(plus): a registration the same as the one the ID holds (texture, view, kind and its pool's Initialize serial) changes nothing: it returns without the table
+// lock. Mario Kart World registers its textures again and again; the replay's per-draw lookups waited for those takes of the lock (DM_VK_TMU_PROF: id_pending, id_view and
+// vka_tex_get waiting for treg, 2-3 % of the replay's time while driving). g_tsig: per ID, a hash of the registration it holds (0: none), stored under g_tmu after the
+// entry changed. DM_VK_TREG_FAST=0 (live) takes the lock for every registration, as before
+static _Atomic(_Atomic uint64_t *) g_tsig; static _Atomic uint64_t g_treg_n, g_treg_same;
+static uint64_t treg_sig(const tex_t *t, const view_t *v, int img, uint64_t pgen) {
+    uint64_t h = 0x9E3779B97F4A7C15ull ^ (uint64_t)img ^ (pgen << 8);
+    const uint8_t *p = (const uint8_t *)t; for (size_t i = 0; i + 8 <= sizeof *t; i += 8) { uint64_t w; memcpy(&w, p + i, 8); h = (h ^ w) * 0x100000001B3ull; h ^= h >> 29; }
+    if (v) { p = (const uint8_t *)v; for (size_t i = 0; i + 8 <= sizeof *v; i += 8) { uint64_t w; memcpy(&w, p + i, 8); h = (h ^ w) * 0xFF51AFD7ED558CCDull; h ^= h >> 31; } } else h ^= 0x5bd1e995;
+    return h ? h : 1;
+}
 static void treg(int id, const tex_t *t, const view_t *v, int img) {
     if (id <= 0) return;
+    uint64_t sig = 0;
+    atomic_fetch_add_explicit(&g_treg_n, 1, memory_order_relaxed);
+    if (t && id < TREG_GPU && VKA_ENV("DM_VK_TREG_FAST", 1)) {
+        sig = treg_sig(t, v, img, nvn_pool_live(t->pool, NULL, NULL));
+        _Atomic uint64_t *s = atomic_load_explicit(&g_tsig, memory_order_acquire);
+        if (s && atomic_load_explicit(&s[id], memory_order_acquire) == sig) { atomic_fetch_add_explicit(&g_treg_same, 1, memory_order_relaxed); return; }
+    }
     pthread_mutex_lock(&g_tmu);
     treg_ent *e = treg_add(id);
     if (!e) { pthread_mutex_unlock(&g_tmu); VRED_ONCE("cannot allocate texture registration %d", id); return; }
@@ -3415,6 +3438,8 @@ static void treg(int id, const tex_t *t, const view_t *v, int img) {
     if (!g_tisbuf) g_tisbuf = calloc(1 << 20, 1);
     if (g_tisbuf) atomic_store_explicit(&g_tisbuf[id], t && (v && v->set_target ? v->target : t->d.target) == NVN_TEXTURE_TARGET_BUFFER, memory_order_release);
     if (t) prep_feed_locked(id, e);   // PEANUTS(plus): a new texture for the preparation thread (vka_texprep.inc)
+    if (!atomic_load_explicit(&g_tsig, memory_order_relaxed)) atomic_store_explicit(&g_tsig, calloc(TREG_GPU, sizeof(uint64_t)), memory_order_release);   // PEANUTS(plus): (the same registration again, above)
+    { _Atomic uint64_t *s = atomic_load_explicit(&g_tsig, memory_order_relaxed); if (s) atomic_store_explicit(&s[id], sig, memory_order_release); }   // (0 when not hashed: the next one takes the lock)
     pthread_mutex_unlock(&g_tmu);
 }
 int vka_tex_id_is_buffer(int id) {   // PEANUTS(upstream-candidate): The lock-free flag table covers the GPU-addressable range.
