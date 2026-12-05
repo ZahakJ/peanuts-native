@@ -104,7 +104,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         android.content.ServiceConnection c = new android.content.ServiceConnection() {
             @Override public void onServiceConnected(android.content.ComponentName n, android.os.IBinder b) {
                 android.util.Log.i("peanuts", "Tandem kept at the game's importance (" + n.flattenToShortString() + ")");
-                dev.peanuts.overlay.TandemFeed.attach(b);   // PEANUTS(plus): frames.json's text to Tandem over the same binder (overlay/TandemFeed)
+                dev.peanuts.overlay.TandemFeed.attach(b, GameActivity.this);   // PEANUTS(plus): frames.json's text to Tandem, and Tandem's say over the second screen (overlay/TandemFeed)
             }
             @Override public void onServiceDisconnected(android.content.ComponentName n) { dev.peanuts.overlay.TandemFeed.attach(null); }   // Tandem's process went; Android brings the binding back with it
             // PEANUTS(plus): Tandem was updated or stopped for good: this binding never comes back by itself, so a new one, a moment later (the game still runs)
