@@ -2114,13 +2114,13 @@ static int sets_push(const vka_layout *lay, VkPipelineBindPoint bp, int any_pool
 }
 static void memu_bind_arena(void);
 // PEANUTS(plus): DM_VK_UPS (below ndsr_sgsr): the draw's 3D image swapped for its SGSR 1 scale-up; ups_pre runs before the pass opens, ups_patch on the draw's writes
-static struct { VkImage img; VkDeviceMemory mem; VkImageView view, src; uint32_t w, h; VkFormat f; uint64_t ran, hit; } g_ups;
+static struct { VkImage img; VkDeviceMemory mem; VkImageView view, sview, src; uint32_t w, h; VkFormat f; uint64_t ran, hit; } g_ups;
 static void ups_pre(vka_shader *const sh[VKA_NSTAGE], const p_set_rt *rt, int has_rt);
 static void ups_patch(void) {
     for (uint32_t k = 0; k < g_w.n; k++) {
         VkWriteDescriptorSet *w = &g_w.w[k];
         if ((w->descriptorType != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && w->descriptorType != VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) || !w->pImageInfo) continue;
-        for (uint32_t j = 0; j < w->descriptorCount; j++) if (w->pImageInfo[j].imageView == g_ups.src) { ((VkDescriptorImageInfo *)w->pImageInfo)[j].imageView = g_ups.view; g_ups.hit++; }
+        for (uint32_t j = 0; j < w->descriptorCount; j++) if (w->pImageInfo[j].imageView == g_ups.src) { ((VkDescriptorImageInfo *)w->pImageInfo)[j].imageView = g_ups.sview; g_ups.hit++; }
     }
 }
 static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, VkPipelineBindPoint bp, c0_at *c0) {
@@ -3721,11 +3721,14 @@ static uint64_t ups_key(void) {
     if (g != gen) { gen = g; char v[40]; key = vka_env_str("DM_VK_UPS", v, sizeof v) ? strtoull(v, NULL, 16) : 0; }
     return key;
 }
+static void ups_sview_free(void *p) { vk.vkDestroyImageView(V.dev, (VkImageView)(uintptr_t)p, NULL); }
 static int ups_mid(uint32_t w, uint32_t h, VkFormat f) {   // the scaled scene (B10G11R11 or RGBA8, storage and sampled, kept in GENERAL); the old one goes once the GPU is past it
     if (g_ups.img && g_ups.w == w && g_ups.h == h && g_ups.f == f) return 1;
-    if (g_ups.img) { VkImage *a = malloc(3 * sizeof *a); if (a) { a[0] = g_ups.img; a[1] = (VkImage)(uintptr_t)g_ups.view; a[2] = (VkImage)(uintptr_t)g_ups.mem; vka_after(vka_fence_last(), nf_mid_free, a); } }
-    g_ups.img = VK_NULL_HANDLE; g_ups.view = VK_NULL_HANDLE; g_ups.mem = VK_NULL_HANDLE; g_ups.w = g_ups.h = 0;
-    VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = f, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
+    if (g_ups.img) { VkImage *a = malloc(3 * sizeof *a); if (a) { a[0] = g_ups.img; a[1] = (VkImage)(uintptr_t)g_ups.view; a[2] = (VkImage)(uintptr_t)g_ups.mem; vka_after(vka_fence_last(), nf_mid_free, a); }
+                     if (g_ups.sview != g_ups.view) { VkImageView sv = g_ups.sview; vka_after(vka_fence_last(), ups_sview_free, (void *)(uintptr_t)sv); } }
+    g_ups.img = VK_NULL_HANDLE; g_ups.view = g_ups.sview = VK_NULL_HANDLE; g_ups.mem = VK_NULL_HANDLE; g_ups.w = g_ups.h = 0;
+    int srgb = f == VK_FORMAT_R8G8B8A8_SRGB; VkFormat fs = srgb ? VK_FORMAT_R8G8B8A8_UNORM : f;   // (sRGB: stored as UNORM, which has storage use; read through an sRGB view)
+    VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .flags = srgb ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0, .imageType = VK_IMAGE_TYPE_2D, .format = fs, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
         .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
     VkResult r = vk.vkCreateImage(V.dev, &ci, NULL, &g_ups.img);
     VkMemoryRequirements mr = {0}; if (!r) vk.vkGetImageMemoryRequirements(V.dev, g_ups.img, &mr);
@@ -3733,9 +3736,12 @@ static int ups_mid(uint32_t w, uint32_t h, VkFormat f) {   // the scaled scene (
     if (!r && ai.memoryTypeIndex == UINT32_MAX) r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
     if (!r) r = vk.vkAllocateMemory(V.dev, &ai, NULL, &g_ups.mem);
     if (!r) r = vk.vkBindImageMemory(V.dev, g_ups.img, g_ups.mem, 0);
-    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_ups.img, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = f,
+    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_ups.img, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = fs,
                                 .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
     if (!r) r = vk.vkCreateImageView(V.dev, &vi, NULL, &g_ups.view);
+    g_ups.sview = g_ups.view;
+    if (!r && srgb) { VkImageViewUsageCreateInfo vu = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, .usage = VK_IMAGE_USAGE_SAMPLED_BIT};
+                      vi.pNext = &vu; vi.format = f; r = vk.vkCreateImageView(V.dev, &vi, NULL, &g_ups.sview); }
     if (r) { VRED_ONCE("DM_VK_UPS: scaled image %ux%u: %d; the game's own scale-up", w, h, r); g_ups.img = VK_NULL_HANDLE; g_ups.view = VK_NULL_HANDLE; return 0; }
     vka_img_barrier(g_cb, g_ups.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
     g_ups.w = w; g_ups.h = h; g_ups.f = f; return 1;
@@ -3747,32 +3753,38 @@ static void ups_pre(vka_shader *const sh[VKA_NSTAGE], const p_set_rt *rt, int ha
     for (int i = 0; i < g_wk.n[1]; i++) {
         if (r[i].what != VKA_R_TEX || !r[i].tid || (r[i].dim & (DMSH_VK_DIM_MASK | DMSH_VK_DIM_ARRAY | DMSH_VK_DIM_MS)) != 1) continue;
         VkFormat f = vka_tex_id_vkfmt(r[i].tid);
-        if (f != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && f != VK_FORMAT_R8G8B8A8_UNORM) continue;
+        if (f != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && f != VK_FORMAT_R8G8B8A8_UNORM && f != VK_FORMAT_R8G8B8A8_SRGB) continue;
         vka_img *im = vka_tex_id_img(r[i].tid, g_cb); if (!im || im->w >= out->w || im->h >= out->h || !(im->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) continue;
         if (im->w * 10 < out->w * 4 || fabsf((float)im->w / im->h - (float)out->w / out->h) > 0.02f * out->w / out->h) continue;   // (a bloom or blur level is not the scene)
         if (a && im->w <= a->w) continue;
         tin = r[i].tid; a = im; fa = f;
     }
-    if (!tin || !nf_ready()) return;
+    if (!tin) {
+        static _Atomic int nl; if (atomic_fetch_add(&nl, 1) < 3) { char b[400]; int o = 0;
+            for (int i = 0; i < g_wk.n[1] && o < 360; i++) if (r[i].what == VKA_R_TEX && r[i].tid) { vka_img *im = vka_tex_id_img(r[i].tid, g_cb); o += snprintf(b + o, sizeof b - o, " [%d: format %d %ux%u dim %#x]", r[i].tid, (int)vka_tex_id_vkfmt(r[i].tid), im ? im->w : 0, im ? im->h : 0, (unsigned)r[i].dim); }
+            VLOG("DM_VK_UPS: pixel shader %016llx into %ux%u: no scene texture among%s", (unsigned long long)key, out->w, out->h, o ? b : " none"); }
+        return;
+    }
+    if (!nf_ready()) return;
     static int st_ok = -1;
     if (st_ok < 0) { VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, VK_FORMAT_B10G11R11_UFLOAT_PACK32, &fp); st_ok = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0; }
     if (fa == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !st_ok) { VRED_ONCE("DM_VK_UPS: B10G11R11 has no storage use here: the game's own scale-up"); return; }
-    int rgba8 = fa == VK_FORMAT_R8G8B8A8_UNORM, store = rgba8 ? 2 : 0;
-    int perc = !rgba8 && VKA_ENV("DM_VK_SGSR_PERC", 0) > 0;   // (an RGBA8 scene holds display-encoded colour: SGSR's own space)
-    VkPipeline *pp = &g_sg.p[store][0][0][perc];
-    if (!*pp && !g_sg.bad[store][0][0][perc]) {
+    int srgb = fa == VK_FORMAT_R8G8B8A8_SRGB, rgba8 = srgb || fa == VK_FORMAT_R8G8B8A8_UNORM, store = rgba8 ? 2 : 0;
+    int perc = (!rgba8 || srgb) && VKA_ENV("DM_VK_SGSR_PERC", 0) > 0;   // (a UNORM RGBA8 scene holds display-encoded colour, SGSR's own space; through an sRGB view it reads linear)
+    VkPipeline *pp = &g_sg.p[store][0][srgb][perc];
+    if (!*pp && !g_sg.bad[store][0][srgb][perc]) {
         VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = rgba8 ? sizeof vka_ndsr_sgsr_rgba8 : sizeof vka_ndsr_sgsr, .pCode = rgba8 ? vka_ndsr_sgsr_rgba8 : vka_ndsr_sgsr};
         VkShaderModule m = VK_NULL_HANDLE; VkResult e = vk.vkCreateShaderModule(V.dev, &mi, NULL, &m);
-        uint32_t sv[3] = {(uint32_t)perc, 0, (uint32_t)perc}; VkSpecializationMapEntry se[3] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}}; VkSpecializationInfo spi = {3u, se, sizeof sv, sv};
+        uint32_t sv[3] = {(uint32_t)perc, (uint32_t)srgb, (uint32_t)perc}; VkSpecializationMapEntry se[3] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}}; VkSpecializationInfo spi = {3u, se, sizeof sv, sv};
         VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
                                           .module = m, .pName = "main", .pSpecializationInfo = &spi}, .layout = g_nf.lay};
         if (!e) e = vk.vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &ci, NULL, pp);
         if (m) vk.vkDestroyShaderModule(V.dev, m, NULL);
-        if (e) { *pp = VK_NULL_HANDLE; g_sg.bad[store][0][0][perc] = 1; VRED("DM_VK_UPS: SGSR pipeline: %d: the game's own scale-up", e); }
+        if (e) { *pp = VK_NULL_HANDLE; g_sg.bad[store][0][srgb][perc] = 1; VRED("DM_VK_UPS: SGSR pipeline: %d: the game's own scale-up", e); }
     }
     if (!*pp) return;
     vka_rp_end();   // (a compute pass: no render pass open; the draw's own opens after)
-    if (!ups_mid(out->w, out->h, rgba8 ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B10G11R11_UFLOAT_PACK32)) return;
+    if (!ups_mid(out->w, out->h, fa)) return;
     VkImageView va = vka_tex_id_view_rec(tin, g_cb, 1, 0, NULL);
     if (!va) return;
     float vp[4] = {1.0f / a->w, 1.0f / a->h, (float)a->w, (float)a->h};
@@ -3786,7 +3798,7 @@ static void ups_pre(vka_shader *const sh[VKA_NSTAGE], const p_set_rt *rt, int ha
     if (!(g_ups.ran++ & 1023) && g_ups.ran > 1) VLOG("DM_VK_UPS: %llu scale-ups, the draw's descriptor swapped %llu times", (unsigned long long)g_ups.ran, (unsigned long long)g_ups.hit);
     static uint32_t lw, lh, lo, lp = 9; if (a->w != lw || a->h != lh || out->w != lo || (uint32_t)perc != lp) {
         lw = a->w; lh = a->h; lo = out->w; lp = (uint32_t)perc;
-        VLOG("3D scale-up of pixel shader %016llx replaced by SGSR 1: %ux%u -> %ux%u, %s%s (DM_VK_UPS)", (unsigned long long)key, a->w, a->h, out->w, out->h, rgba8 ? "RGBA8" : "B10G11R11", perc ? ", worked on as the square root (DM_VK_SGSR_PERC)" : "");
+        VLOG("3D scale-up of pixel shader %016llx replaced by SGSR 1: %ux%u -> %ux%u, %s%s (DM_VK_UPS)", (unsigned long long)key, a->w, a->h, out->w, out->h, srgb ? "RGBA8 sRGB" : rgba8 ? "RGBA8" : "B10G11R11", perc ? ", worked on as the square root (DM_VK_SGSR_PERC)" : "");
     }
 }
 // ---------- Dispatch order ----------
