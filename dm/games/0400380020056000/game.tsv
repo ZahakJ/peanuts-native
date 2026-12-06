@@ -93,7 +93,9 @@ gpu_timestamps	segment
 # PEANUTS(plus): round 3 (the Fable review of plus169: the floor parked at 0.50, 768x432, railings blob; a real mission still 41.6 fps at its start, GPU 20.2 ms at 0.50 with
 # 1,338 draws: the cost follows the draws, not the pixels). The floor goes no lower than 0.60 and climbs back at 57 fps (not 59, which the raft's 56-58 never held).
 # DM_VK_DRS_GAIN=10,50: the controller's down step a tenth of the game's (it moved the 3D up to 31 % in one frame), its up step half
-vk_tune	DM_VK_PRUNE_MS=2 DM_VK_EVENT_GATE=0 DM_VK_RT_SERIAL=1 DM_VK_DRS_GPU=337e554:70,0,100 DM_VK_SEAD_STEP=3df02c0 DM_VK_UPS=29e3c9dd92b8a571 DM_VK_UPS_AA=1 DM_VK_DRS_FPS=60,54,57 DM_VK_DRS_GAIN=10,50
+# DM_VK_INSTANCE=1 (batched draws): the cost follows the draws; at the Piel Coast mission start (floor 0.60) GPU 23.0 -> 19.7 ms standing, 36.7 -> 41.7 fps (rreg
+# mission171, live A/B); DM_VK_OQ_REUSE=8 alone 21.3 ms, not taken (objects a frame late)
+vk_tune	DM_VK_PRUNE_MS=2 DM_VK_EVENT_GATE=0 DM_VK_RT_SERIAL=1 DM_VK_DRS_GPU=337e554:70,0,100 DM_VK_SEAD_STEP=3df02c0 DM_VK_UPS=29e3c9dd92b8a571 DM_VK_UPS_AA=1 DM_VK_DRS_FPS=60,54,57 DM_VK_DRS_GAIN=10,50 DM_VK_INSTANCE=1
 # The 3D scenes' size follows the operation mode and the Switch 2 graphics scale (the game imports oe::GetCurrentGraphicsScale, no window getter): the Android launcher's Game
 # resolution sets these. On an AYN Thor (Adreno 740, Turnip) the ink-map scene's main pass is 2560x1440 at the console's scale, 1920x1080 at handheld scale 0 and 1280x720 at
 # handheld scale 2 (GPU busy 63-104, 38-58 and 21-24 ms); Original has no row: the game's own. Phone 1440p is the console's scale 1 (2560x1440). A choice with no row
