@@ -3718,8 +3718,8 @@ static int ndsr_sgsr(int tin, int tout, vka_img *a, vka_img *b, VkFormat fb, int
 // reads that instead (its descriptor, ups_patch): the same tone map over an edge-directed scale-up, a texel for each pixel. Any other draw, size or format: as before
 static uint64_t ups_key(void) {
     static uint32_t gen = ~0u; static uint64_t key; uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
-    if (g != gen) { gen = g; char v[40]; key = vka_env_str("DM_VK_UPS", v, sizeof v) ? strtoull(v, NULL, 16) : 0; }
-    return key;
+    if (g != gen) { gen = g; char v[40]; key = vka_env_str("DM_VK_UPS", v, sizeof v) ? (!strcmp(v, "auto") ? ~0ull : strtoull(v, NULL, 16)) : 0; }
+    return key;   // ~0: auto (any pixel shader into a target 1000 or more pixels wide; its key is logged)
 }
 static void ups_sview_free(void *p) { vk.vkDestroyImageView(V.dev, (VkImageView)(uintptr_t)p, NULL); }
 static int ups_mid(uint32_t w, uint32_t h, VkFormat f) {   // the scaled scene (B10G11R11 or RGBA8, storage and sampled, kept in GENERAL); the old one goes once the GPU is past it
@@ -3747,8 +3747,9 @@ static int ups_mid(uint32_t w, uint32_t h, VkFormat f) {   // the scaled scene (
     g_ups.w = w; g_ups.h = h; g_ups.f = f; return 1;
 }
 static void ups_pre(vka_shader *const sh[VKA_NSTAGE], const p_set_rt *rt, int has_rt) {
-    uint64_t key = ups_key(); if (!key || sh[1]->key != key || !has_rt || rt->n < 1 || !rt->color[0]) return;
-    vka_img *out = vka_tex_get(rt->color[0], g_cb); if (!out) return;
+    uint64_t key = ups_key(); if (!key || (key != ~0ull && sh[1]->key != key) || !has_rt || rt->n < 1 || !rt->color[0]) return;
+    vka_img *out = vka_tex_get(rt->color[0], g_cb); if (!out || (key == ~0ull && out->w < 1000)) return;
+    int autok = key == ~0ull; key = sh[1]->key;
     const vka_res *r = g_wk.r[1]; int tin = 0; vka_img *a = NULL; VkFormat fa = VK_FORMAT_UNDEFINED;
     for (int i = 0; i < g_wk.n[1]; i++) {
         if (r[i].what != VKA_R_TEX || !r[i].tid || (r[i].dim & (DMSH_VK_DIM_MASK | DMSH_VK_DIM_ARRAY | DMSH_VK_DIM_MS)) != 1) continue;
@@ -3760,7 +3761,7 @@ static void ups_pre(vka_shader *const sh[VKA_NSTAGE], const p_set_rt *rt, int ha
         tin = r[i].tid; a = im; fa = f;
     }
     if (!tin) {
-        static _Atomic int nl; if (atomic_fetch_add(&nl, 1) < 3) { char b[400]; int o = 0;
+        static _Atomic int nl; if (!autok && atomic_fetch_add(&nl, 1) < 3) { char b[400]; int o = 0;
             for (int i = 0; i < g_wk.n[1] && o < 360; i++) if (r[i].what == VKA_R_TEX && r[i].tid) { vka_img *im = vka_tex_id_img(r[i].tid, g_cb); o += snprintf(b + o, sizeof b - o, " [%d: format %d %ux%u dim %#x]", r[i].tid, (int)vka_tex_id_vkfmt(r[i].tid), im ? im->w : 0, im ? im->h : 0, (unsigned)r[i].dim); }
             VLOG("DM_VK_UPS: pixel shader %016llx into %ux%u: no scene texture among%s", (unsigned long long)key, out->w, out->h, o ? b : " none"); }
         return;
