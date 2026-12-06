@@ -82,7 +82,11 @@ gpu_timestamps	segment
 # 1536x864: 21.9 ms of GPU at the raft's spawn, every frame on 2 refreshes (29.7 fps), against 0.60's 14.7 ms (rreg cap30, plus158)
 # DM_VK_SEAD_STEP=3df02c0: the game's speed follows the measured frame rate. Its sead controller reaches the gated sdiv about once a session, so the game stepped
 # 1/60 s a frame at any rate: 0.79-0.88 of real time at 45-53 fps (the owner's plus158 session, rreg stand086/158), half speed at 30 (probe.c sead_step_cb)
-vk_tune	DM_VK_PRUNE_MS=2 DM_VK_EVENT_GATE=0 DM_VK_RT_SERIAL=1 DM_VK_DRS_GPU=337e554:60,0,100 DM_VK_SEAD_STEP=3df02c0
+# PEANUTS(plus): the owner's choice (2026-12-05): the sharpest picture first, then smoothness, at 40-50 fps on the 60 Hz screen. DM_VK_UPS=29e3c9dd92b8a571: SGSR 1 scales
+# the 3D (A2B10G10R10, 921x518 at the 0.60 floor) up to the 1536x864 window in place of the game's bilinear draw: crisper railings, ropes and plank edges for 0.47 ms of GPU
+# (rreg still166). Floor 0.70 (1075x605 at least): 44 fps at the raft's spawn, its heaviest view, 52+ walking (rreg t50, plus163). Not taken: 30 at 1536x864 (pans not even, 26 ms
+# GPU, 53-69 ms from fill to screen), 40 on the 120 Hz screen (64-67 % of frames on 3 refreshes with the panel at 120: no better than 50 at 60; rreg t40)
+vk_tune	DM_VK_PRUNE_MS=2 DM_VK_EVENT_GATE=0 DM_VK_RT_SERIAL=1 DM_VK_DRS_GPU=337e554:70,0,100 DM_VK_SEAD_STEP=3df02c0 DM_VK_UPS=29e3c9dd92b8a571
 # The 3D scenes' size follows the operation mode and the Switch 2 graphics scale (the game imports oe::GetCurrentGraphicsScale, no window getter): the Android launcher's Game
 # resolution sets these. On an AYN Thor (Adreno 740, Turnip) the ink-map scene's main pass is 2560x1440 at the console's scale, 1920x1080 at handheld scale 0 and 1280x720 at
 # handheld scale 2 (GPU busy 63-104, 38-58 and 21-24 ms); Original has no row: the game's own. Phone 1440p is the console's scale 1 (2560x1440). A choice with no row
