@@ -3746,46 +3746,55 @@ static int ups_mid(uint32_t w, uint32_t h, VkFormat f) {   // the scaled scene (
     vka_img_barrier(g_cb, g_ups.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
     g_ups.w = w; g_ups.h = h; g_ups.f = f; return 1;
 }
+static VkPipeline g_upsp[4][2][2];   // [store: B10G11R11 floats, -, RGBA8, RGBA16F][sRGB output][perc]
+static signed char g_upsp_bad[4][2][2];
 static void ups_pre(vka_shader *const sh[VKA_NSTAGE], const p_set_rt *rt, int has_rt) {
     uint64_t key = ups_key(); if (!key || (key != ~0ull && sh[1]->key != key) || !has_rt || rt->n < 1 || !rt->color[0]) return;
-    vka_img *out = vka_tex_get(rt->color[0], g_cb); if (!out || (key == ~0ull && out->w < 1000)) return;
     int autok = key == ~0ull; key = sh[1]->key;
+    vka_img *out = vka_tex_get(rt->color[0], g_cb); if (!out || (autok && out->w < 1280)) return;
+    // The scene: the widest sampled 2D texture of a colour format SGSR can store, smaller than the target, at least 40 % of its width and of its aspect (a bloom or blur
+    // level is not the scene); auto takes display formats only (RGBA8, A2B10G10R10: a half-size HDR buffer drawn into a full-size one is not a window's scale-up)
     const vka_res *r = g_wk.r[1]; int tin = 0; vka_img *a = NULL; VkFormat fa = VK_FORMAT_UNDEFINED;
     for (int i = 0; i < g_wk.n[1]; i++) {
         if (r[i].what != VKA_R_TEX || !r[i].tid || (r[i].dim & (DMSH_VK_DIM_MASK | DMSH_VK_DIM_ARRAY | DMSH_VK_DIM_MS)) != 1) continue;
         VkFormat f = vka_tex_id_vkfmt(r[i].tid);
-        if (f != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && f != VK_FORMAT_R8G8B8A8_UNORM && f != VK_FORMAT_R8G8B8A8_SRGB) continue;
+        int disp = f == VK_FORMAT_R8G8B8A8_UNORM || f == VK_FORMAT_R8G8B8A8_SRGB || f == VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+        if (!disp && (autok || f != VK_FORMAT_B10G11R11_UFLOAT_PACK32)) continue;
         vka_img *im = vka_tex_id_img(r[i].tid, g_cb); if (!im || im->w >= out->w || im->h >= out->h || !(im->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) continue;
-        if (im->w * 10 < out->w * 4 || fabsf((float)im->w / im->h - (float)out->w / out->h) > 0.02f * out->w / out->h) continue;   // (a bloom or blur level is not the scene)
+        if (im->w * 10 < out->w * 4 || fabsf((float)im->w / im->h - (float)out->w / out->h) > 0.02f * out->w / out->h) continue;
         if (a && im->w <= a->w) continue;
         tin = r[i].tid; a = im; fa = f;
     }
-    if (!tin) {
-        static _Atomic int nl; if (!autok && atomic_fetch_add(&nl, 1) < 3) { char b[400]; int o = 0;
+    if (!tin) {   // which textures a draw into a window-sized target read (once per pixel shader, 16 at most), for finding the one that scales the 3D up
+        static uint64_t seen[16]; static int ns; int k = 0; while (k < ns && seen[k] != key) k++;
+        if (k == ns && ns < 16) { seen[ns++] = key; char b[400]; int o = 0;
             for (int i = 0; i < g_wk.n[1] && o < 360; i++) if (r[i].what == VKA_R_TEX && r[i].tid) { vka_img *im = vka_tex_id_img(r[i].tid, g_cb); o += snprintf(b + o, sizeof b - o, " [%d: format %d %ux%u dim %#x]", r[i].tid, (int)vka_tex_id_vkfmt(r[i].tid), im ? im->w : 0, im ? im->h : 0, (unsigned)r[i].dim); }
-            VLOG("DM_VK_UPS: pixel shader %016llx into %ux%u: no scene texture among%s", (unsigned long long)key, out->w, out->h, o ? b : " none"); }
+            VLOG("DM_VK_UPS: pixel shader %016llx into %ux%u: no scene texture among%s%s", (unsigned long long)key, out->w, out->h, o ? b : " none", (g_wk.pool[1] & VKA_POOL_READS) ? " (it also reads the texture pool)" : ""); }
         return;
     }
     if (!nf_ready()) return;
     static int st_ok = -1;
     if (st_ok < 0) { VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, VK_FORMAT_B10G11R11_UFLOAT_PACK32, &fp); st_ok = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0; }
     if (fa == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !st_ok) { VRED_ONCE("DM_VK_UPS: B10G11R11 has no storage use here: the game's own scale-up"); return; }
-    int srgb = fa == VK_FORMAT_R8G8B8A8_SRGB, rgba8 = srgb || fa == VK_FORMAT_R8G8B8A8_UNORM, store = rgba8 ? 2 : 0;
-    int perc = (!rgba8 || srgb) && VKA_ENV("DM_VK_SGSR_PERC", 0) > 0;   // (a UNORM RGBA8 scene holds display-encoded colour, SGSR's own space; through an sRGB view it reads linear)
-    VkPipeline *pp = &g_sg.p[store][0][srgb][perc];
-    if (!*pp && !g_sg.bad[store][0][srgb][perc]) {
-        VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = rgba8 ? sizeof vka_ndsr_sgsr_rgba8 : sizeof vka_ndsr_sgsr, .pCode = rgba8 ? vka_ndsr_sgsr_rgba8 : vka_ndsr_sgsr};
+    int srgb = fa == VK_FORMAT_R8G8B8A8_SRGB, store = fa == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ? 3 : fa == VK_FORMAT_B10G11R11_UFLOAT_PACK32 ? 0 : 2;
+    // perc: the scene's colour is linear (B10G11R11, or RGBA8 through an sRGB view): SGSR works on its square root (DM_VK_SGSR_PERC). A UNORM display format holds encoded colour, SGSR's own space
+    int perc = (store == 0 || srgb) && VKA_ENV("DM_VK_SGSR_PERC", 0) > 0;
+    VkPipeline *pp = &g_upsp[store][srgb][perc];
+    if (!*pp && !g_upsp_bad[store][srgb][perc]) {
+        const uint32_t *code = store == 3 ? vka_ndsr_sgsr_mid : store == 2 ? vka_ndsr_sgsr_rgba8 : vka_ndsr_sgsr;
+        size_t size = store == 3 ? sizeof vka_ndsr_sgsr_mid : store == 2 ? sizeof vka_ndsr_sgsr_rgba8 : sizeof vka_ndsr_sgsr;
+        VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = size, .pCode = code};
         VkShaderModule m = VK_NULL_HANDLE; VkResult e = vk.vkCreateShaderModule(V.dev, &mi, NULL, &m);
         uint32_t sv[3] = {(uint32_t)perc, (uint32_t)srgb, (uint32_t)perc}; VkSpecializationMapEntry se[3] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}}; VkSpecializationInfo spi = {3u, se, sizeof sv, sv};
         VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
                                           .module = m, .pName = "main", .pSpecializationInfo = &spi}, .layout = g_nf.lay};
         if (!e) e = vk.vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &ci, NULL, pp);
         if (m) vk.vkDestroyShaderModule(V.dev, m, NULL);
-        if (e) { *pp = VK_NULL_HANDLE; g_sg.bad[store][0][srgb][perc] = 1; VRED("DM_VK_UPS: SGSR pipeline: %d: the game's own scale-up", e); }
+        if (e) { *pp = VK_NULL_HANDLE; g_upsp_bad[store][srgb][perc] = 1; VRED("DM_VK_UPS: SGSR pipeline (store %d): %d: the game's own scale-up", store, e); }
     }
     if (!*pp) return;
     vka_rp_end();   // (a compute pass: no render pass open; the draw's own opens after)
-    if (!ups_mid(out->w, out->h, fa)) return;
+    if (!ups_mid(out->w, out->h, store == 3 ? VK_FORMAT_R16G16B16A16_SFLOAT : fa)) return;
     VkImageView va = vka_tex_id_view_rec(tin, g_cb, 1, 0, NULL);
     if (!va) return;
     float vp[4] = {1.0f / a->w, 1.0f / a->h, (float)a->w, (float)a->h};
@@ -3797,9 +3806,10 @@ static void ups_pre(vka_shader *const sh[VKA_NSTAGE], const p_set_rt *rt, int ha
     vka_barrier(g_cb);
     g_ups.src = va;
     if (!(g_ups.ran++ & 1023) && g_ups.ran > 1) VLOG("DM_VK_UPS: %llu scale-ups, the draw's descriptor swapped %llu times", (unsigned long long)g_ups.ran, (unsigned long long)g_ups.hit);
-    static uint32_t lw, lh, lo, lp = 9; if (a->w != lw || a->h != lh || out->w != lo || (uint32_t)perc != lp) {
-        lw = a->w; lh = a->h; lo = out->w; lp = (uint32_t)perc;
-        VLOG("3D scale-up of pixel shader %016llx replaced by SGSR 1: %ux%u -> %ux%u, %s%s (DM_VK_UPS)", (unsigned long long)key, a->w, a->h, out->w, out->h, srgb ? "RGBA8 sRGB" : rgba8 ? "RGBA8" : "B10G11R11", perc ? ", worked on as the square root (DM_VK_SGSR_PERC)" : "");
+    static uint64_t lk; static uint32_t lw, lh, lo, lp = 9; if (key != lk || a->w != lw || a->h != lh || out->w != lo || (uint32_t)(perc | store << 1) != lp) {
+        lk = key; lw = a->w; lh = a->h; lo = out->w; lp = (uint32_t)(perc | store << 1);
+        VLOG("3D scale-up of pixel shader %016llx replaced by SGSR 1: %ux%u -> %ux%u, %s%s (DM_VK_UPS%s)", (unsigned long long)key, a->w, a->h, out->w, out->h,
+             store == 3 ? "A2B10G10R10 (RGBA16F scaled)" : srgb ? "RGBA8 sRGB" : store == 2 ? "RGBA8" : "B10G11R11", perc ? ", worked on as the square root (DM_VK_SGSR_PERC)" : "", autok ? "=auto" : "");
     }
 }
 // ---------- Dispatch order ----------
