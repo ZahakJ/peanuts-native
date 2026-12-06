@@ -1,0 +1,64 @@
+#version 450
+// PEANUTS(plus): FXAA before DM_VK_UPS's SGSR scale-up (vka_draw.c ups_pre, DM_VK_UPS_AA=1): the game's 3D, display-encoded (A2B10G10R10 / RGBA8 UNORM), with no
+// anti-aliasing of its own (Splatoon Raiders), gets its stair steps blended along each edge before SGSR sharpens it up to the window. An FXAA 3.11-style quality pass
+// (Timothy Lottes' algorithm, public description; written here): luma from the encoded colour, local contrast test, edge direction from the 3x3 neighbourhood, an
+// end-of-edge search of up to 8 steps each way, sub-pixel blend. Same contract as the NDSR passes: binding 0 the source through a linear clamp sampler, binding 1 the
+// RGBA16F output (fsr/ndsr_out.h NDSR_MID), push constants: 1 / width, 1 / height, width, height
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform P { vec4 rcp; uvec2 size; float sub; } pc;   // rcp: 1 / width, 1 / height, width, height; sub: sub-pixel amount (0: 0.75)
+layout(set = 0, binding = 0) uniform sampler2D src;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D dst;
+
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+vec3 at(vec2 uv) { return textureLod(src, uv, 0.0).rgb; }
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(pc.size.x) || p.y >= int(pc.size.y)) return;
+    vec2 rcp = pc.rcp.xy, uv = (vec2(p) + 0.5) * rcp;
+    vec3 cM = at(uv);
+    float lM = luma(cM);
+    float lN = luma(at(uv + vec2(0.0, -rcp.y))), lS = luma(at(uv + vec2(0.0, rcp.y)));
+    float lW = luma(at(uv + vec2(-rcp.x, 0.0))), lE = luma(at(uv + vec2(rcp.x, 0.0)));
+    float lMax = max(lM, max(max(lN, lS), max(lW, lE))), lMin = min(lM, min(min(lN, lS), min(lW, lE)));
+    float range = lMax - lMin;
+    if (range < max(0.0312, lMax * 0.125)) { imageStore(dst, p, vec4(cM, 1.0)); return; }   // no edge here (FXAA's quality thresholds)
+    float lNW = luma(at(uv + vec2(-rcp.x, -rcp.y))), lNE = luma(at(uv + vec2(rcp.x, -rcp.y)));
+    float lSW = luma(at(uv + vec2(-rcp.x, rcp.y))), lSE = luma(at(uv + vec2(rcp.x, rcp.y)));
+    // sub-pixel aliasing amount
+    float lAvg = (2.0 * (lN + lS + lW + lE) + (lNW + lNE + lSW + lSE)) / 12.0;
+    float subA = clamp(abs(lAvg - lM) / range, 0.0, 1.0);
+    subA = (-2.0 * subA + 3.0) * subA * subA;
+    float subAmt = subA * subA * (pc.sub > 0.0 ? pc.sub : 0.75);
+    // edge direction
+    float edgeH = abs(lNW + lNE - 2.0 * lN) + 2.0 * abs(lW + lE - 2.0 * lM) + abs(lSW + lSE - 2.0 * lS);
+    float edgeV = abs(lNW + lSW - 2.0 * lW) + 2.0 * abs(lN + lS - 2.0 * lM) + abs(lNE + lSE - 2.0 * lE);
+    bool horz = edgeH >= edgeV;
+    float l1 = horz ? lN : lW, l2 = horz ? lS : lE;
+    float g1 = abs(l1 - lM), g2 = abs(l2 - lM);
+    bool steep1 = g1 >= g2;
+    float gScaled = 0.25 * max(g1, g2);
+    float stepLen = horz ? rcp.y : rcp.x;
+    float lLocal;
+    if (steep1) { stepLen = -stepLen; lLocal = 0.5 * (l1 + lM); } else lLocal = 0.5 * (l2 + lM);
+    vec2 cur = uv; if (horz) cur.y += 0.5 * stepLen; else cur.x += 0.5 * stepLen;
+    vec2 off = horz ? vec2(rcp.x, 0.0) : vec2(0.0, rcp.y);
+    // end-of-edge search, both ways
+    vec2 u1 = cur - off, u2 = cur + off;
+    float e1 = luma(at(u1)) - lLocal, e2 = luma(at(u2)) - lLocal;
+    bool r1 = abs(e1) >= gScaled, r2 = abs(e2) >= gScaled;
+    const float Q[8] = float[8](1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 4.0, 8.0);
+    for (int i = 1; i < 8 && !(r1 && r2); i++) {
+        if (!r1) { u1 -= off * Q[i]; e1 = luma(at(u1)) - lLocal; r1 = abs(e1) >= gScaled; }
+        if (!r2) { u2 += off * Q[i]; e2 = luma(at(u2)) - lLocal; r2 = abs(e2) >= gScaled; }
+    }
+    float d1 = horz ? uv.x - u1.x : uv.y - u1.y, d2 = horz ? u2.x - uv.x : u2.y - uv.y;
+    bool near1 = d1 < d2; float dist = min(d1, d2), len = d1 + d2;
+    float pixOff = -dist / len + 0.5;
+    bool mSmaller = lM < lLocal;
+    bool good = ((near1 ? e1 : e2) < 0.0) != mSmaller;
+    float fin = max(good ? pixOff : 0.0, subAmt);
+    vec2 fuv = uv; if (horz) fuv.y += fin * stepLen; else fuv.x += fin * stepLen;
+    imageStore(dst, p, vec4(at(fuv), 1.0));
+}

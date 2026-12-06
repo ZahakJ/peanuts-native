@@ -3746,6 +3746,51 @@ static int ups_mid(uint32_t w, uint32_t h, VkFormat f) {   // the scaled scene (
     vka_img_barrier(g_cb, g_ups.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
     g_ups.w = w; g_ups.h = h; g_ups.f = f; return 1;
 }
+// PEANUTS(plus): DM_VK_UPS_AA=1 (live; the profile's vk_tune): FXAA (sgsr/ups_fxaa.comp) on a display-encoded scene (A2B10G10R10, RGBA8 UNORM) into an RGBA16F image of
+// its size before SGSR scales it: a 3D with no anti-aliasing of its own (Splatoon Raiders) gets its stair steps blended, which SGSR would otherwise sharpen and the
+// camera's motion make crawl. DM_VK_UPS_AA_SUB=<x100> (live, default 75): FXAA's sub-pixel blend
+#include "vka_ups_fxaa.h"
+static struct { VkImage img; VkDeviceMemory mem; VkImageView view; uint32_t w, h; } g_upsa;
+static VkPipeline g_fxaa; static int g_fxaa_bad;
+static int ups_aa_mid(uint32_t w, uint32_t h) {
+    if (g_upsa.img && g_upsa.w == w && g_upsa.h == h) return 1;
+    if (g_upsa.img) { VkImage *a = malloc(3 * sizeof *a); if (a) { a[0] = g_upsa.img; a[1] = (VkImage)(uintptr_t)g_upsa.view; a[2] = (VkImage)(uintptr_t)g_upsa.mem; vka_after(vka_fence_last(), nf_mid_free, a); } }
+    g_upsa.img = VK_NULL_HANDLE; g_upsa.view = VK_NULL_HANDLE; g_upsa.mem = VK_NULL_HANDLE; g_upsa.w = g_upsa.h = 0;
+    VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R16G16B16A16_SFLOAT, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
+    VkResult r = vk.vkCreateImage(V.dev, &ci, NULL, &g_upsa.img);
+    VkMemoryRequirements mr = {0}; if (!r) vk.vkGetImageMemoryRequirements(V.dev, g_upsa.img, &mr);
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0)};
+    if (!r && ai.memoryTypeIndex == UINT32_MAX) r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    if (!r) r = vk.vkAllocateMemory(V.dev, &ai, NULL, &g_upsa.mem);
+    if (!r) r = vk.vkBindImageMemory(V.dev, g_upsa.img, g_upsa.mem, 0);
+    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_upsa.img, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_R16G16B16A16_SFLOAT,
+                                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    if (!r) r = vk.vkCreateImageView(V.dev, &vi, NULL, &g_upsa.view);
+    if (r) { VRED_ONCE("DM_VK_UPS_AA: image %ux%u: %d; no FXAA", w, h, r); g_upsa.img = VK_NULL_HANDLE; g_upsa.view = VK_NULL_HANDLE; return 0; }
+    vka_img_barrier(g_cb, g_upsa.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+    g_upsa.w = w; g_upsa.h = h; return 1;
+}
+// FXAA from va (the scene, w x h) into g_upsa; its view, or VK_NULL_HANDLE when it did not run
+static VkImageView ups_fxaa(VkImageView va, uint32_t w, uint32_t h) {
+    if (!g_fxaa && !g_fxaa_bad) {
+        VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_ups_fxaa, .pCode = vka_ups_fxaa};
+        VkShaderModule m = VK_NULL_HANDLE; VkResult e = vk.vkCreateShaderModule(V.dev, &mi, NULL, &m);
+        VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                                          .module = m, .pName = "main"}, .layout = g_nf.lay};
+        if (!e) e = vk.vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &ci, NULL, &g_fxaa);
+        if (m) vk.vkDestroyShaderModule(V.dev, m, NULL);
+        if (e) { g_fxaa = VK_NULL_HANDLE; g_fxaa_bad = 1; VRED("DM_VK_UPS_AA: FXAA pipeline: %d; none", e); }
+    }
+    if (!g_fxaa || !ups_aa_mid(w, h)) return VK_NULL_HANDLE;
+    float rc[4] = {1.0f / w, 1.0f / h, (float)w, (float)h};
+    uint32_t pc[18] = {0}; for (int i = 0; i < 4; i++) pc[i] = nf_bits(rc[i]); pc[4] = w; pc[5] = h;
+    { int sb = VKA_ENV("DM_VK_UPS_AA_SUB", 75); pc[6] = nf_bits(sb > 0 ? (float)sb / 100.0f : 0.75f); }
+    vka_gp_tag("upscaler 3D FXAA (DM_VK_UPS_AA)");
+    nf_pass(g_fxaa, va, VK_IMAGE_LAYOUT_GENERAL, g_upsa.view, VK_IMAGE_LAYOUT_GENERAL, pc, w, h);
+    vka_barrier(g_cb);
+    return g_upsa.view;
+}
 static VkPipeline g_upsp[4][2][2];   // [store: B10G11R11 floats, -, RGBA8, RGBA16F][sRGB output][perc]
 static signed char g_upsp_bad[4][2][2];
 static void ups_pre(vka_shader *const sh[VKA_NSTAGE], const p_set_rt *rt, int has_rt) {
@@ -3801,8 +3846,10 @@ static void ups_pre(vka_shader *const sh[VKA_NSTAGE], const p_set_rt *rt, int ha
     uint32_t pc[18] = {0}; for (int i = 0; i < 4; i++) pc[i] = nf_bits(vp[i]); pc[4] = out->w; pc[5] = out->h;
     { int sp = VKA_ENV("DM_VK_SGSR_SHARP", 200); pc[6] = nf_bits(sp > 0 ? (float)sp / 100.0f : 2.0f); }
     vka_barrier(g_cb);
+    VkImageView vin = va;   // (DM_VK_UPS_AA: the scene after FXAA, display-encoded scenes only)
+    if (VKA_ENV("DM_VK_UPS_AA", 0) && !srgb && store != 0) { VkImageView aa = ups_fxaa(va, a->w, a->h); if (aa) vin = aa; }
     vka_gp_tag("upscaler 3D SGSR 1 (DM_VK_UPS)");
-    nf_pass(*pp, va, VK_IMAGE_LAYOUT_GENERAL, g_ups.view, VK_IMAGE_LAYOUT_GENERAL, pc, out->w, out->h);
+    nf_pass(*pp, vin, VK_IMAGE_LAYOUT_GENERAL, g_ups.view, VK_IMAGE_LAYOUT_GENERAL, pc, out->w, out->h);
     vka_barrier(g_cb);
     g_ups.src = va;
     if (!(g_ups.ran++ & 1023) && g_ups.ran > 1) VLOG("DM_VK_UPS: %llu scale-ups, the draw's descriptor swapped %llu times", (unsigned long long)g_ups.ran, (unsigned long long)g_ups.hit);
