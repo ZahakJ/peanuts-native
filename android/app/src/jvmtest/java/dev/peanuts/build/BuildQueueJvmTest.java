@@ -20,7 +20,9 @@ import java.util.List;
  * <li>removing, Cancel all, the same game asked twice, a game that runs asked again;</li>
  * <li>the batch's places ("2 of 5") and a new batch once the queue ran empty;</li>
  * <li>a damaged file: what reads is kept, nothing throws;</li>
- * <li>Build all of 50 games: one write of the file, the same queue as 50 adds one by one, and the same file after a restart.</li>
+ * <li>Build all of 50 games: one write of the file, the same queue as 50 adds one by one, and the same file after a restart;</li>
+ * <li>Builds › Up next (PEANUTS: the Builds page): Move up, Move down and Build next change the order and the places, never the running game, and keep
+ *     after a restart.</li>
  * </ul>
  */
 public final class BuildQueueJvmTest {
@@ -64,8 +66,34 @@ public final class BuildQueueJvmTest {
         batches(root);
         damaged(root);
         buildAll(root);
+        order2(root);   // PEANUTS: Builds › Up next
+        interrupted(root);
+        night();   // PEANUTS: Settings › Library › Builds, Overnight
         System.out.println("ok");
     }
+
+    // PEANUTS begin: Overnight's hours (Settings › Library › Builds) and the alarm at their start
+    private static void night() {
+        check(BuildQueue.night(23) && BuildQueue.night(0) && BuildQueue.night(6), "23:00 to 7:00 is night");
+        check(!BuildQueue.night(7) && !BuildQueue.night(12) && !BuildQueue.night(22), "the day is not");
+        java.util.Calendar c = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
+        c.clear();
+        c.set(2026, java.util.Calendar.NOVEMBER, 29, 14, 30, 0);
+        same(8L * 3_600_000 + 30 * 60_000, BuildQueue.untilNight(c), "at 14:30 the night starts in eight and a half hours");
+        c.set(java.util.Calendar.HOUR_OF_DAY, 2);
+        same(0L, BuildQueue.untilNight(c), "at night: now");
+        c.set(java.util.Calendar.HOUR_OF_DAY, 7);
+        c.set(java.util.Calendar.MINUTE, 0);
+        same(16L * 3_600_000, BuildQueue.untilNight(c), "at 7:00 the next night is sixteen hours away");
+        same("23:00 to 7:00", BuildQueue.nightHours(), "the setting's words");
+        c.set(java.util.Calendar.HOUR_OF_DAY, 22);
+        c.set(java.util.Calendar.MINUTE, 54);
+        same(6L * 60_000, BuildQueue.startsIn(BuildQueue.WAIT_NIGHT, c), "Up next's time: a queue waiting for the night starts at 23:00");
+        same(-1L, BuildQueue.startsIn(BuildQueue.WAIT_CHARGER, c), "waiting for the charger: no time");
+        same(0L, BuildQueue.startsIn(null, c), "no wait: now");
+        check(BuildQueue.waitText(BuildQueue.WAIT_NIGHT).endsWith("starts at 23:00.") && !BuildQueue.waitText(BuildQueue.WAIT_CHARGER).isEmpty(), "both waits in words");
+    }
+    // PEANUTS end
 
     /** First in, first built; the next one only after the one before ended; each start saved */
     private static void order(File root) throws IOException {
@@ -104,6 +132,7 @@ public final class BuildQueueJvmTest {
         BuildQueue.Item one = q.add(odd, true, 42);
         BuildRequest plain = req(B, "Animal Crossing", root);
         plain.dlcs = new ArrayList<>(Arrays.asList(new File(root, "dlc 1.nsp"), new File(root, "dlc 2.nsp")));
+        plain.take = new FileChoice(65536, Arrays.asList("0100152000023001", "0100152000023002"));   // PEANUTS: what goes in (issue #867)
         BuildQueue.Item two = q.add(plain, false, 43);
         q.step(one.id, "import");
         BuildQueue r = new BuildQueue(f);
@@ -127,6 +156,11 @@ public final class BuildQueueJvmTest {
         same(plain.gameDir, y.request.gameDir, "the game folder");
         same(null, y.request.companionPackage, "no companion stays none");
         check(!y.buildAnyway && !y.request.deleteOldFirst, "no consent asked for is none");
+        check(x.request.take.all(), "nothing chosen: everything goes in");   // PEANUTS
+        same(plain.take.toString(), y.request.take.toString(), "the update and the DLC left out");
+        // PEANUTS: an app from before the choice reads the flag's own column: the two stay apart
+        String[] row = Files.readAllLines(f.toPath()).get(2).split("\t", -1);
+        check(row[8].equals("0 65536:0100152000023001,0100152000023002") && Files.readAllLines(f.toPath()).get(1).split("\t", -1)[8].equals("1"), "the choice stands behind the flag, only when there is one: " + row[8]);
         BuildQueue.Item n = r.add(req(C, "Kirby", root), false, 44);
         check(n.id > two.id, "ids go on after the file's: " + n.id);
         check(!new File(f.getPath() + ".part").exists(), "no half-written file left");
@@ -192,6 +226,26 @@ public final class BuildQueueJvmTest {
         one.start(only.id, now++);
         one.finish(only.id, false, BuildListener.OUT_OF_SPACE, "Not enough free space to import Link's Awakening", now++);
         same("The game is not ready. Link's Awakening stopped: Not enough free space to import Link's Awakening.", one.summary(), "a batch of one");
+    }
+
+    /** Stop interrupts the worker, which then writes the stopped game's end: the file is written all the same. It threw ClosedByInterruptException, the game
+     *  stayed "running" in the file, and after a restart it built again by itself */
+    private static void interrupted(File root) throws IOException {
+        File f = fresh(root, "interrupted");
+        BuildQueue q = new BuildQueue(f);
+        BuildQueue.Item a = q.add(req(A, "Mario Kart", root), false, now++);
+        q.start(a.id, now++);
+        Thread.currentThread().interrupt();
+        try {
+            q.finish(a.id, false, BuildListener.CANCELLED, "Build cancelled.", now++);
+            check(Thread.currentThread().isInterrupted(), "the interrupt is left for the worker's loop");
+        } finally {
+            Thread.interrupted();
+        }
+        same(null, q.saveFailed, "written on an interrupted thread");
+        BuildQueue r = new BuildQueue(f);
+        same(Arrays.asList(A), ids(r.stopped()), "stopped after a restart, not running");
+        check(r.next() == null, "nothing builds again by itself");
     }
 
     /** Remove, Cancel all, the daily limit's requeue */
@@ -348,5 +402,35 @@ public final class BuildQueueJvmTest {
         same(3, all.saves - before, "one write for the removal");
         before = all.saves;
         check(all.addAll(Arrays.asList(req(A, "Mario Kart", root)), Arrays.asList(false), now).get(0) == null && all.saves == before, "nothing added: nothing written");
+    }
+
+    /** Builds › Up next: Move up, Move down and Build next among the waiting games; the running one and the ends stay; the places follow; kept in the file */
+    private static void order2(File root) throws IOException {   // PEANUTS: Builds › Up next
+        File f = fresh(root, "order2");
+        BuildQueue q = new BuildQueue(f);
+        BuildQueue.Item a = q.add(req(A, "Mario Kart", root), false, now++), b = q.add(req(B, "Animal Crossing", root), false, now++),
+                c = q.add(req(C, "Kirby", root), false, now++), d = q.add(req(D, "Zelda", root), false, now++);
+        q.start(a.id, now++);
+        check(!q.move(a.id, -1) && !q.move(a.id, 1), "the running game does not move");
+        check(!q.move(b.id, -1), "the first waiting game has nobody before it");
+        check(!q.move(d.id, 1), "the last has nobody after it");
+        check(q.move(d.id, -1), "Zelda moves up");
+        same(Arrays.asList(B, D, C), ids(q.waiting()), "Zelda before Kirby");
+        same("3 of 4", q.placeText(q.get(d.id)), "its place follows");
+        same("4 of 4", q.placeText(q.get(c.id)), "and Kirby's");
+        check(q.move(b.id, 1), "Animal Crossing moves down");
+        same(Arrays.asList(D, B, C), ids(q.waiting()), "down one");
+        check(q.first(c.id), "Build next");
+        same(Arrays.asList(C, D, B), ids(q.waiting()), "Kirby builds next");
+        same(c.id, q.next().id, "it is next");
+        same("2 of 4", q.placeText(q.get(c.id)), "right after the running game");
+        check(!q.first(c.id), "next already");
+        same(a.id, q.running().id, "the running game stays");
+        BuildQueue again = new BuildQueue(f);
+        same(Arrays.asList(A, C, D, B), ids(again.items()), "the order is in the file (the running one comes back first)");
+        check(!again.damaged(), "read back cleanly");
+        q.finish(a.id, true, "", "ok", now++);
+        check(q.move(b.id, -1), "a game moves while nothing runs");
+        same(Arrays.asList(C, B, D), ids(q.waiting()), "up past Zelda");
     }
 }

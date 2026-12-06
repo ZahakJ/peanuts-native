@@ -1,40 +1,64 @@
 # Peanuts Native
 
-A second-screen companion layer for Banana Native, the sibling of Eden Duo, for Switch 1 games only: Banana Native's Switch 2
-profiles and their host gates are not carried (`peanuts/upstream-dropped.txt`, kept out on every sync). Upstream
-Banana Native ships several releases a day, so this fork is kept as a **thin overlay** that rebases cleanly.
+A second-screen companion layer built on Banana Native, the sibling of Eden Duo, for Switch 1 games only: Banana Native's Switch 2
+profiles and their host gates are not carried (`peanuts/scripts/dropped.py`).
 
-## Rules that keep upstream updates cheap
+Peanuts Native is no longer synced from Banana Native: it was detached on 2026-12-02 and is developed on its own from there. No
+`PEANUTS` markers or upstream edit rows are needed for new changes. The `PEANUTS` comments already in the code stay as notes of
+where Peanuts changed a file that came from Banana Native. Banana Native's credit and license terms stay as they are (README, NOTICE,
+LICENSE).
 
-1. **All new code lives in Peanuts-only places.** Upstream never touches them, so they never conflict:
+## Where the code lives
+
+1. **Peanuts code lives in Peanuts-only places:**
    - `android/app/src/main/java/dev/peanuts/` — launcher side: the `Presentation` on the second display, its view, the JNI bridge.
    - `dm/peanuts/` — host side: companion package loader, guest readers, tick, input injection (plain C).
    - `peanuts/` — companion packages, docs, tests, `scripts/`.
-2. **Hooks into upstream files are one-liners, each tagged `PEANUTS`.** A hook is a call-out to Peanuts code, never logic.
-   Allowed hook sites (keep this list current):
+   - `dm/third_party/mistel/` — Mistel's MIT library for `.mncf` cheat files (`io.github.davdxpx.mistel.mncf`), shipped like the other third-party code:
+     only the files of Mistel's `format/lib/java` the launcher needs, never edited here. `peanuts/scripts/mncf-vendor.sh` copies them with Mistel's LICENSE,
+     writes `MISTEL.sha256` (the commit and every file's hash) and the README, and `peanuts/tests/test_mncf_vendor.py` fails on any change to the copy.
+     Fixes go to Mistel first. `android/app/build.gradle` compiles it with the app (one marked `java.srcDirs` line), and `.gitattributes` marks the
+     folder `linguist-generated` (one marked line), so GitHub folds it away in a diff.
+2. **Hooks into files that came from Banana Native.** The places Peanuts code is called from in those files, as they stood at the detach:
    - `android/app/src/main/java/dev/nxnative/android/GameActivity.java` — create/destroy the companion `Presentation`; (2026-11-13) one line in
      `onCreate` that touches the last-3-played list for dynamic shortcuts (`dev.peanuts.launch.RecentGames`, `peanuts/docs/LAUNCHERS.md`); (2026-11-21) one line at the top of
      `fpsTick` and one in `onDestroy` for the total play time (`dev.peanuts.launch.PlayTime`; the game page's Played row is one line in `MainActivity`'s More card); and
      (2026-11-13) in `start()`'s env assembly, two lines adding `DM_ROMFS_OVERLAY`/`DM_CHEATS` for the enabled Mods (`dev.peanuts.mods.ModRuntime`,
-     `design/platform/DESIGN-MODS.md`); (2026-11-18) one line in `settingsEnv` after `ResScale.env`: `dev.peanuts.Companion.env(this, id, env)` adds `PN_COMPANION=off` when the title's Second screen is Off, which is the default on a device without a second display (`Companion.hasSecondDisplay`); internal shader-preparation mode (`dev.peanuts.build.ShaderCapture`) covers the game surface, isolates its save/environment, suppresses play-session hooks and input, and reports errors to Build.
+     `design/platform/DESIGN-MODS.md`), and (2026-11-28, #633) one adding the mods' `DM_AOC_OVERLAY_<index>` lines for the game's add-on content, and (2026-11-29, #331) one adding the SD card's `DM_SDCARD`/`DM_SDCARD_OVERLAY` lines; (2026-11-18) one line in `settingsEnv` after `ResScale.env`: `dev.peanuts.Companion.env(this, id, env)` adds `PN_COMPANION=off` when the title's Second screen is Off, which is the default on a device without a second display (`Companion.hasSecondDisplay`); internal shader-preparation mode (`dev.peanuts.build.ShaderCapture`) covers the game surface, isolates its save/environment, suppresses play-session hooks and input, and reports errors to Build.
+     `design/platform/DESIGN-MODS.md`), and (2026-11-28, #633) one adding the mods' `DM_AOC_OVERLAY_<index>` lines for the game's add-on content; (2026-11-29) two adding `DM_VK_SHLIB_MODS`, the same mods' own shaders (`ModRuntime.shadersEnv`, android/SHADERS.md "Shaders a mod brings"); (2026-11-18) one line in `settingsEnv` after `ResScale.env`: `dev.peanuts.Companion.env(this, id, env)` adds `PN_COMPANION=off` when the title's Second screen is Off, which is the default on a device without a second display (`Companion.hasSecondDisplay`); internal shader-preparation mode (`dev.peanuts.build.ShaderCapture`) covers the game surface, isolates its save/environment, suppresses play-session hooks and input, and reports errors to Build.
+     `design/platform/DESIGN-MODS.md`), and (2026-11-28, #633) one adding the mods' `DM_AOC_OVERLAY_<index>` lines for the game's add-on content; (2026-11-18) one line in `settingsEnv` after `ResScale.env`: `dev.peanuts.Companion.env(this, id, env)` adds `PN_COMPANION=off` when the title's Second screen is Off, which is the default on a device without a second display (`Companion.hasSecondDisplay`); (2026-11-24) one line after it: `dev.peanuts.shaders.HostWatch.env(this, id, env)` registers the Peanuts tab's Smoother next start backend (`ShaderWatch`) in the game's process and adds `PN_SHADERWATCH=1` when learning is on for the title; internal shader-preparation mode (`dev.peanuts.build.ShaderCapture`) covers the game surface, isolates its save/environment, suppresses play-session hooks and input, and reports errors to Build.
+     `design/platform/DESIGN-MODS.md`), and (2026-11-28, #633) one adding the mods' `DM_AOC_OVERLAY_<index>` lines for the game's add-on content; (2026-11-18) one line in `settingsEnv` after `ResScale.env`: `dev.peanuts.Companion.env(this, id, env)` adds `PN_COMPANION=off` when the title's Second screen is Off, which is the default on a device without a second display (`Companion.hasSecondDisplay`); internal shader-preparation mode (`dev.peanuts.build.ShaderCapture`) covers the game surface, isolates its save/environment, suppresses play-session hooks and input, and reports errors to Build.
+     (2026-11-30, Peanuts Local) three lines in `start()`: `dev.peanuts.local.LocalStart.hold` waits while a Local start's mods are read in the background; the Link Play line passes `LinkPlay.env` through `dev.peanuts.local.LocalStart.lines`, which gives a Local start's lines (`DM_COOP`, `DM_COOP_DISCOVERY`, `DM_UID`, `DM_COOP_MODS`, `DM_COOP_INTERNET`, `DM_COOP_ROOM`) in place of Link Play's and Link Play's own otherwise; and `LocalStart.complete` right before `env.addAll(user)` puts the start's mods value in (`ModsFingerprint`, from what the start runs) and takes the Wi-Fi lock. The two pause-on-return checks (`attach`, `onStart`) leave a local room running (`LocalStart.active`).
      (2026-11-17) `hostSetup` and the active existing `fpsTick` forward the current display's presentation deadline through a marked helper. The same tick applies `dev.peanuts.display.RunningDisplayMode` before reading the deadline; pause and destruction release its window-local request. Only the running effective 30 fps cap with requested FG off selects a same-resolution 60 Hz mode; pending restart preferences are ignored.
    - `android/app/src/main/cpp/nxlaunch.c` — JNI entry points forwarded to `dm/peanuts`; (2026-11-17) `Native.java`/`nxlaunch.c` weakly forward the active display's queue lead to `nxhost_presentation_deadline_set`, exported in `vk_android.h`. Nonpositive or unavailable deadlines become zero; older hosts ignore the hint.
    - `android/app/src/main/java/dev/nxnative/android/Lsfg.java` — (2026-11-17) `push` releases the Activity's display request before its native FG enable call; actual display switching is asynchronous.
    - `dm/gfx/vk_android/vk_android.h`, `vka_framegen.c`, `Native.java`, `nxlaunch.c` — (2026-11-17) expose initialized requested FG state independently of rendering warm-up. An unavailable interface leaves display selection unrestricted; external native changes use the existing Activity tick.
    - `android/host/CMakeLists.txt`, `android/app/src/main/cpp/CMakeLists.txt` — add the `dm/peanuts` sources.
+   - `dm/host/hle.c`, `dm/gfx/vk_android/vk_android.h`, `vka_present.c`: dispatch direct Vulkan imports and lend the current Android window to a guest VI surface. `scripts/pack_android.py`, `Pack` and `GameActivity` verify a profile's `guest_spirv` build, range and digest (the launcher keys on a `spirv:` shader-inputs value in the profile); other profiles keep the NVN library path.
    - `dm/gfx/vk_android/vka_present.c` — one call per presented frame (`peanuts_tick()`), beside `ovl_draw`; (2026-11-17) one weak declaration and one argument in `ovl_draw`'s `vko_place(...)`: `peanuts_ovl_corner(s, g_ocorner[s])` (the stats block's corner chosen in the launcher; the build tag steps aside from a top-left block).
    - `dm/host/hle_audren.c` — (2026-11-20, audio follows the game's pace) in `render_main`, a weak declaration of `pn_audio_follow` and two marked lines: the rendered frame goes through `pn_audio_follow` (`dm/peanuts/peanuts_audiosync.c`; the clock's next render moves by the frames it gave out), and a call that gives nothing out yet (the stretch filling its look-ahead) appends no block. `dm/peanuts/peanuts_audiovoice.c` takes over `nn::audio::SetVoicePlayState` with its own `HLE_FORCE` (calls the SDK's own first): if upstream ever takes that symbol over too, merge the two. `peanuts_tick` feeds the game's frames (`pn_as_frame`, `nvn_game_fps` weak). `PN_AUDIO_FOLLOW` 0 / 1 (automatic, default) / 2.
-   - `dm/host/hle_net.c` — (2026-11-24, issue #610) the socket Poll / Select waits (`efd_wait`, `sk_idle`, the co-op mixed poll's sleep) are native waits (`sk_sleep_ns`, `dm_thread_native_wait`), so a stop of all threads is not held up by a game thread that polls in a loop (FINAL FANTASY RESONANCE's HttpManagerThread kept its companion's load plan out). Tests: `t_net_eventfd.c` (two checks), `t_net_coop.c` (the stub). Upstream candidate. `peanuts/UPSTREAM-EDITS.md` "Socket waits are native waits".
-   - `dm/gfx/vk_android/vka_dev.c` `vka_gpu_floor` — (2026-11-23, #113/#257) one weak call into `dm/peanuts/peanuts_gpufloor.c`: the KGSL clock floor's beat on kernels that apply the constraint only to flagged commands (`PN_GPU_FLOOR_BEAT`). `peanuts/UPSTREAM-EDITS.md` Round 62.
-   - `dm/gfx/vk_android/vka_dev.c` `vka_cap_period_clamp`, `vka_perf.c` — (2026-11-24, 0.1.8 hardening) the active frame cap's period as the shortest, one function for the GPU floor's period and the ADPF target (`dm_fps_cap_get` / `nxhost_fps_limit_get`, weak). `peanuts/UPSTREAM-EDITS.md` "0.1.8 hardening".
-   - `dm/gfx/vk_android/vka_tex.c` `vka_tex_b2t_mirror`, `vka_dlss.c` `dpass`, `vka_fsr3.c` `pass` — (2026-11-24, 0.1.8 hardening) one `vka_dyn_invalidate()` each after a compute pass recorded between the game's dispatches, so the next dispatch pushes its descriptors again (`vka_draw.c` `push_same`). `peanuts/UPSTREAM-EDITS.md` "0.1.8 hardening".
+   - `dm/host/hle_net.c` — (2026-11-24, issue #610) the socket Poll / Select waits (`efd_wait`, `sk_idle`, the co-op mixed poll's sleep) are native waits (`sk_sleep_ns`, `dm_thread_native_wait`), so a stop of all threads is not held up by a game thread that polls in a loop (FINAL FANTASY RESONANCE's HttpManagerThread kept its companion's load plan out). Tests: `t_net_eventfd.c` (two checks), `t_net_coop.c` (the stub). Upstream candidate.
+   - `dm/host/loader.c` `force_lookup` — (2026-11-24, amiibo, GitHub issue #582; opt-in since 2026-11-26) one marked block under `#ifdef PN_AMIIBO` (the Android host defines it, `android/host/CMakeLists.txt`): `peanuts_amiibo_force(name)` first, which answers only in a game started with `PN_AMIIBO=1` (the player turned amiibo on for it: `dev.peanuts.amiibo.AmiiboSwitch`, off by default) with `dm/peanuts/peanuts_amiibo.c`'s nfc and nfp, the app's virtual amiibo stand. Its take-overs sit in a table of their own (section `pnamiibo`), so `hle_sdk16.c`'s block stays unchanged and every other game gets it; an upstream change inside that block reaches those games at once, and wants carrying over to `peanuts_amiibo.c` for the others (`peanuts/tests/test_amiibo_host.py` checks the two lists of symbols are the same). `peanuts/docs/AMIIBO.md`.
+   - `android/app/src/main/java/dev/nxnative/android/GameActivity.java`, `GameSettings.java` — (2026-11-26, amiibo as an opt-in, GitHub issue #582) one line in `settingsEnv` after `Companion.env`: `dev.peanuts.amiibo.AmiiboSwitch.env` adds `PN_AMIIBO=1` for a game amiibo is on for; one line in the Game options after Time of day (above Mods & Cheats): the game's own amiibo switch (`AmiiboSwitch.offered`: a game AmiiboAPI lists, one seen opening nfp, or one whose switch was set).
+   - `dm/gfx/vk_android/vka_pso.c` — (2026-11-24, Smoother next start) the prewarm list's counts for the Peanuts tab (`vka_pso_watch`, read through `dm/peanuts/peanuts_shaderwatch.c`) and, with `PN_SHADERWATCH=1`, the pipelines a game's runs used made first and before the game starts, also on Qualcomm's driver before 512.800 (`sw_*` in one `PEANUTS begin`/`end` block, the file format and merge in `dm/peanuts/peanuts_swhot.h`); one-line marked hooks in `pc_open_once`, `save_now`, `vka_pso_save`, `vka_pso_prepare_launch`, `nxhost_prewarm_progress`, `pw_note`, `pw_main`, `pw_start`, `gfx_obtain`, `cs_obtain` and the entry `gval` (`swh`). Rule 2's exception, as the startup prewarm beside it.
+   - `dm/gfx/vk_android/vka_pso.c` — (2026-11-24, Smoother next start) the prewarm list's counts for the Peanuts tab (`vka_pso_watch`, read through `dm/peanuts/peanuts_shaderwatch.c`) and, with `PN_SHADERWATCH=1`, the pipelines a game's runs used made first and before the game starts, also on Qualcomm's driver before 512.800 (`sw_*` in one `PEANUTS begin`/`end` block, the file format and merge in `dm/peanuts/peanuts_swhot.h`; transform feedback capture pipelines with their layout in `dm/peanuts/peanuts_swtf.h`, made ahead by `sw_tf_make` through `vka_tf.c` `vka_tf_learned`); one-line marked hooks in `pc_open_once`, `save_now`, `vka_pso_save`, `vka_pso_prepare_launch`, `nxhost_prewarm_progress`, `pw_note`, `pw_main`, `pw_start`, `gfx_obtain`, `cs_obtain` and the entry `gval` (`swh`). Rule 2's exception, as the startup prewarm beside it.
+   - Peanuts Local, host side (2026-11-30): `dm/peanuts/coop/`, Peanuts Co-op (local wireless over IP, the module CMake's co-op block compiles; its README), its folder as CMake's default (`android/host/CMakeLists.txt`) and as `COOP_DIR` (`dm/host/tests/Makefile`).
+   - Peanuts Local, host side (2026-11-30): `dm/peanuts/coop/`, Peanuts Co-op (local wireless over IP, the module CMake's co-op block compiles; its README), its folder as CMake's default (`android/host/CMakeLists.txt`) and as `COOP_DIR` (`dm/host/tests/Makefile`); upstream candidates in `dm/host/hle_net.c`, `hle_offline.c`, `hle_coop.c` / `hle_coop.h` (socket errors in Linux numbers, H6), `hle_offline.c`, `hle_misc.c` (the `nn::err` stand-ins on the big stack, H7), `hle_friends.c`, `hle_offline.c` (the play history key while a co-op node exists, H8), `hle_coop.c` (`DM_COOP_MODS`, H2), `hle_net.c`, `hle_offline.c`, `hle_coop.h` (Connect, GetPeerName and Ioctl on a co-op datagram socket; the private LDN calls and the accept filter go to the module), `hle_coop.c` (a red co-op line stays red; the trace logs changed answers), `hle_net.c` / `hle_offline.c` (nifm's local network mode with a co-op node: the request is available), and their tests (`dm/host/tests/t_net_coop.c`, `t_net_eventfd.c`, `t_coop_sec_hash.c`, the `Makefile`); one line in `android/host/CMakeLists.txt` compiles `dm/peanuts/peanuts_local.c` (the room up to the app, `Bridge.localRoom` / `localKick` through `dm/peanuts/peanuts_jni.c`; test `dm/host/tests/t_peanuts_local.c`); no device address in a run log: the co-op lines (`hle_coop.c`'s `c_log`) and the start lines (`android/app/src/main/cpp/nxlaunch.c`'s `log_env`; test `peanuts/tests/test_local_run_log.py`).
+   - `dm/gfx/vk_android/vka_dev.c` `vka_gpu_floor` — (2026-11-23, #113/#257) one weak call into `dm/peanuts/peanuts_gpufloor.c`: the KGSL clock floor's beat on kernels that apply the constraint only to flagged commands (`PN_GPU_FLOOR_BEAT`).
+   - `dm/gfx/vk_android/vka_dev.c` `vka_cap_period_clamp`, `vka_perf.c` — (2026-11-24, 0.1.8 hardening) the active frame cap's period as the shortest, one function for the GPU floor's period and the ADPF target (`dm_fps_cap_get` / `nxhost_fps_limit_get`, weak).
+   - `dm/gfx/vk_android/vka_tex.c` `vka_tex_b2t_mirror`, `vka_dlss.c` `dpass`, `vka_fsr3.c` `pass` — (2026-11-24, 0.1.8 hardening) one `vka_dyn_invalidate()` each after a compute pass recorded between the game's dispatches, so the next dispatch pushes its descriptors again (`vka_draw.c` `push_same`).
    - `dm/gfx/vk_android/vka_ovl.h` — (2026-11-24) two lines: the places `VKO_TOP_CENTER` (4) and `VKO_BOTTOM_CENTER` (6) and, in `vko_place`, `if (corner & VKO_CENTER) dx = (ew - bw) / 2;` (Overlay › Position's Top / Bottom center). `dm/host/tests/t_android_ovl.c` checks them in one `PEANUTS begin` / `end` block, through every turn.
-   - `dm/gfx/vk_android/vka_dev.c`, `vka_readiness.c` — (2026-11-17) call the Peanuts guest-buffer remap probe before trusting advertised placed-memory support; use the existing tested exported-alias path on failure. `peanuts/UPSTREAM-EDITS.md`, issue #47 follow-up.
-   - `android/app/build.gradle` — applicationId / label (`-PnxAppId=<suffix>`: a development build beside the app, with its own data); (2026-11-18) `androidBuildsOf` and its use in `buildsOf`: a profile's `android_builds <version> ...` row names the builds this app builds and plays when not all of the profile's (the launcher reads the others as a version it does not have; the host and the packer still know every build row).
+   - `dm/gfx/vk_android/vka_dev.c`, `vka_readiness.c` — (2026-11-17) call the Peanuts guest-buffer remap probe before trusting advertised placed-memory support; use the existing tested exported-alias path on failure.
+   - `android/app/build.gradle` — applicationId / label (`-PnxAppId=<suffix>`: a development build beside the app, with its own data); (2026-11-18) `androidBuildsOf` and its use in `buildsOf`: a profile's `android_builds <version> ...` row names the builds this app builds and plays when not all of the profile's (the launcher reads the others as a version it does not have; the host and the packer still know every build row). (2026-11-29, build kits) `-PnxKits=bundled|remote` and `NX_KITS`, the releases' signing key (`-PnxKitsKey`, `NX_KITS_KEY`), a remote `tools.zip` with each game's `game.tsv` only, and the `nxKits` task (one kit a game, no code in it, and the manifest, `peanuts/docs/BUILD-KITS.md`), block-marked.
    - `android/app/src/main/AndroidManifest.xml` — new Peanuts-owned activities/services/aliases, each its own marked block (already used for
      `CatalogActivity` and `GameHold`; 2026-11-13 added the `dev.peanuts.launch.LaunchActivity` alias, `peanuts/docs/LAUNCHERS.md`; 2026-11-18 the
      `dev.peanuts.build.BuildLogProvider` provider, `${applicationId}.buildlog`, read-only: Share build log's bundles; 2026-11-21 the Users and Miis
-     activities `dev.peanuts.mii.MiiEditor`, `dev.peanuts.users.PictureActivity` and `dev.peanuts.users.WhoPlaysActivity`, one line each, Rounds 46-48).
+     activities `dev.peanuts.mii.MiiEditor`, `dev.peanuts.users.PictureActivity` and `dev.peanuts.users.WhoPlaysActivity`, one line each, Rounds 46-48;
+     2026-11-29 the `dev.peanuts.build.KitsAhead` job service and `ACCESS_NETWORK_STATE`, build kits ready ahead; 2026-12-01 the
+     `dev.peanuts.ui.UpdatePage` activity, the app's update).
+   - `android/app/src/main/java/dev/nxnative/android/Updater.java` — (2026-12-01, app updates, `peanuts/docs/UPDATES.md`) `onStart`, `checkNow` and the sample
+     page's `popup` go to `dev.peanuts.ui.UpdatePage`; one block gives it the newest release and the notes' pictures; `open` hands a refused list to
+     `dev.peanuts.update.Updates.listAnswer`; the Peanuts release reads no `update.txt`, and a test build's may name a folder (`dir=`).
    - `android/app/src/main/java/dev/nxnative/android/AppStorage.java` — (2026-11-13) `pack()` prefers an existing pack already in the app's own storage,
      else a build folder's `<title ID>/pack` when the user set one (`PeanutsPrefs.buildPackDir`; Settings › Library › Build folder); (2026-11-13,
      code mods) the class and `pack()` made `public` so `dev.peanuts.build.ModdedBuild`/`Prepare` can ask for a modded variant's own pack folder by
@@ -44,7 +68,14 @@ Banana Native ships several releases a day, so this fork is kept as a **thin ove
      additive only; a normal job never sets either. `design/platform/DESIGN-MODS.md`.
    - `android/app/src/ondevice/java/dev/nxnative/android/PackService.java` — (2026-11-13, code mods) the "rewrite" step appends `Job.modArgs()`
      (split on `"\n"`) to `pack_android.py`'s argv when it is not empty — block-marked, a no-op for a normal job.
-     (2026-11-18, issue #120) the shaders step runs `dm/peanuts/reuse/shader_reuse.py` in place of `vk_android_build.py` (same argv; not for the simulated engine) and sets `PN_REUSE_DIR`; `android/app/build.gradle` puts `dm/peanuts/reuse/*.py` into `tools.zip`; `scripts/pack_android.py` `rewrite` keeps a module whose key moved with other builds' rows (`dm/peanuts/reuse/rewrite_reuse.py`) and records each module after the rewrite (`peanuts/docs/INCREMENTAL-BUILD.md`). (2026-11-19) `dm/gfx/tools/shader_split.py` `pooled` / `split_tables`: the scan results of unchanged plain files kept across builds (`dm/peanuts/reuse/split_reuse.py`; `peanuts/docs/INCREMENTAL-BUILD.md`, "The split"). `dm/tools/romfs.py` `walk` by the image's nodes (upstream candidate). `android/app/src/main/java/dev/nxnative/android/StorageScan.java`: Settings › Storage lists each game's build cache (`no_backup/reuse/<title ID>`, with the kept copy of its last shader library). `dm/tools/patch_nso.py` `in_forks` (upstream candidate) and `scripts/pack_android.py` `pn_rewrite_worker`, `PackService` `PN_REWRITE_J`: the phone's rewrite on its fast cores. (0.1.8) `rewrite_variants` runs a variant's rewrite through the same worker (a `# PEANUTS` line); a worker the system killed fails the build, as any other exit code. `PackService`: the full check of a build's kept shaders (`onStartCommand` with `ReuseCheck.EXTRA_CHECK`, `checkKept`, `step()` with `checking`, a job's start during it goes first). (2026-11-20, a review of #150) `PackService`: the check's stop sent again every 3 s, a check that cannot be made dropped and one that fails tried three times (`dev.peanuts.build.CheckDue`), one after an app update dropped, `full_check`'s exit code 3 its end, no check notification left by `onTimeout`, `capped` takes `PN_REWRITE_J`; `shader_split.py` `unsized` lets a `MemoryError` or an `ImportError` through, so the split never keeps a result its decoder lost. `android/app/src/jvmtest/java/dev/nxnative/android/StorageScanJvmTest.java`: the build caches row. `dm/tools/tests/test_split_versions.py` (new): upstream's targeted split of one version of a multi-version profile. `README.md`: the contributors' paragraph. `peanuts/UPSTREAM-EDITS.md` Round 26.
+     (2026-11-29, build kits) one line before the job's steps: `dev.peanuts.build.Kits.place` puts a remote APK's build kit over the game's folder of
+     the unpacked tools (`peanuts/docs/BUILD-KITS.md`); a bundled APK does nothing there.
+     (2026-11-29, the shaders a files mod brings) `MSG_MOD_SHADERS` / `MSG_MOD_SHADERS_STOP` and `modShaders`, block-marked beside the in-place upgrade it
+     shares its one-tool flag with: `dm/peanuts/mods/mod_shaders.py` for each mod asked (`dev.peanuts.mods.ModShaders`); `android/app/build.gradle` puts
+     `dm/peanuts/mods/*.py` into `tools.zip`; `MainActivity.launch` asks `dev.peanuts.build.ModShadersUi` after the shader upgrade (`launchModShaders`, in the
+     upgrade's block); `dm/gfx/vk_android/vka_shader.c` reads `DM_VK_SHLIB_MODS` and looks a missing key up there (`mod_libs_load`, `lib_find`, block-marked; the
+     lookups that take it are marked). android/SHADERS.md "Shaders a mod brings".
+     (2026-11-18, issue #120) the shaders step runs `dm/peanuts/reuse/shader_reuse.py` in place of `vk_android_build.py` (same argv; not for the simulated engine) and sets `PN_REUSE_DIR`; `android/app/build.gradle` puts `dm/peanuts/reuse/*.py` into `tools.zip`; `scripts/pack_android.py` `rewrite` keeps a module whose key moved with other builds' rows (`dm/peanuts/reuse/rewrite_reuse.py`) and records each module after the rewrite (`peanuts/docs/INCREMENTAL-BUILD.md`). (2026-11-19) `dm/gfx/tools/shader_split.py` `pooled` / `split_tables`: the scan results of unchanged plain files kept across builds (`dm/peanuts/reuse/split_reuse.py`; `peanuts/docs/INCREMENTAL-BUILD.md`, "The split"). `dm/tools/romfs.py` `walk` by the image's nodes (upstream candidate). `android/app/src/main/java/dev/nxnative/android/StorageScan.java`: Settings › Storage lists each game's build cache (`no_backup/reuse/<title ID>`, with the kept copy of its last shader library). `dm/tools/patch_nso.py` `in_forks` (upstream candidate) and `scripts/pack_android.py` `pn_rewrite_worker`, `PackService` `PN_REWRITE_J`: the phone's rewrite on its fast cores. (0.1.8) `rewrite_variants` runs a variant's rewrite through the same worker (a `# PEANUTS` line); a worker the system killed fails the build, as any other exit code. `PackService`: the full check of a build's kept shaders (`onStartCommand` with `ReuseCheck.EXTRA_CHECK`, `checkKept`, `step()` with `checking`, a job's start during it goes first). (2026-11-20, a review of #150) `PackService`: the check's stop sent again every 3 s, a check that cannot be made dropped and one that fails tried three times (`dev.peanuts.build.CheckDue`), one after an app update dropped, `full_check`'s exit code 3 its end, no check notification left by `onTimeout`, `capped` takes `PN_REWRITE_J`; `shader_split.py` `unsized` lets a `MemoryError` or an `ImportError` through, so the split never keeps a result its decoder lost. `android/app/src/jvmtest/java/dev/nxnative/android/StorageScanJvmTest.java`: the build caches row. `dm/tools/tests/test_split_versions.py` (new): upstream's targeted split of one version of a multi-version profile. `README.md`: the contributors' paragraph.
      (2026-11-17) shader-map validation and selection call `RuntimeShaderMap.missingRuntime`: a deficit containing only boot-generated shaders is prepared for Build’s internal capture, while missing file-based keys still stop.
    - `android/app/src/main/java/dev/nxnative/android/ExitWatch.java` — game exit notices and on-device pack retries use the same Android exit lookup by process name, PID and timestamp. `Job` saves the pack PID when its service marks a job running.
    - `android/app/src/ondevice/java/dev/nxnative/android/Ondevice.java` — (2026-11-18) the Prepare card's progress bar is `dev.peanuts.ui.Strip.card` (the app's one bar: 6 dp, rounded, as the building cover's strip), one line.
@@ -55,19 +86,18 @@ Banana Native ships several releases a day, so this fork is kept as a **thin ove
    - `scripts/pack_android.py` — (2026-11-13, code mods) `--modules`/`--mod-exefs`/`--mod-patches`, block-marked (too much logic for a one-line
      hook per rule 2's own exception): a modded variant build's module-list override, per-module source override and exefs_patches application
      before the rewrite, plus writing the variant's own `profile.bin` when its module list adds one past the shipped profile. None given (the
-     normal pack build): behaviour is byte-for-byte unchanged. `design/platform/DESIGN-MODS.md`, `peanuts/UPSTREAM-EDITS.md` Round 5.
+     normal pack build): behaviour is byte-for-byte unchanged. `design/platform/DESIGN-MODS.md`.
    - `android/app/src/main/java/dev/nxnative/android/Ui.java`, `PadFocus.java`, `MainActivity.java`, `GameSettings.java` — (2026-11-14, haptics
      and motion inside a game's page) one call into `dev.peanuts.ui.Feel` per widget kind: a row's tap, a switch, a button, a segmented choice, a
-     rail entry, a choice dialog's list and confirm button, the page's and a tab's entrance, Play. Additive only; `peanuts/UPSTREAM-EDITS.md` Round 7.
+     rail entry, a choice dialog's list and confirm button, the page's and a tab's entrance, Play. Additive only.
    - `android/app/src/main/java/dev/nxnative/android/Overlay.java` — (2026-11-17, SoC temperature) one `ITEMS` row (`soc`) and three lines in `tick()`: the flag, the `&& !soc` in the early return, and one call into `dev.peanuts.overlay.SocTemp.append(s)` (the line; `SocZones` reads `/sys/class/thermal`). Additive only. (2026-11-17, label / value table) two more `ITEMS` rows (`graph`, `driver`), `&& !dev.peanuts.overlay.Hud.extra(ctx)` in the early return, and `return dev.peanuts.overlay.Hud.table(...)` in place of `return s;` (Hud hands `s` back when the style is "classic").
    - `android/app/src/main/java/dev/nxnative/android/Overlay.java` — (2026-11-24, the pill) one `PEANUTS begin` / `end` block in `Block.draw`: for slot 1, `dev.peanuts.overlay.Hud.margins(...)` gives the margins as locals over the inset fields (the pill floats 6 dp off the edges with a round background, a centred block is centred, a left one has its side margin on the left).
    - `android/app/src/main/java/dev/nxnative/android/MainActivity.java` (`overlayItems()`), `SidePanel.java` (the Overlay section) — (2026-11-17) one line each right after `Overlay.rows(...)`: `dev.peanuts.overlay.HudSettings.rows(<ctx>, box);` (the Style and Preset choices).
-   - Share build log (2026-11-18, `dev.peanuts.ui.BuildLogUi`, `peanuts/UPSTREAM-EDITS.md` Round 24): `MainActivity.java` Settings › Share log's listener is
+   - Share build log (2026-11-18, `dev.peanuts.ui.BuildLogUi`): `MainActivity.java` Settings › Share log's listener is
      `dev.peanuts.ui.BuildLogUi.shareLog(this, this::shareLog)` (the newest build instead, when a build log changed after the newest run), and one row after the
      game page's Share log; `ondevice/.../Ondevice.java` one line in the Panel's constructor after the Check for updates button (`BuildLogUi.card`: the
      button shows while the job has failed or is paused) and one button line in `manage()`.
-   - The Share log chooser everywhere (2026-11-21, `dev.peanuts.ui.BuildLogUi.shareLog`, words in `dev.peanuts.ui.LogChoice`, `peanuts/UPSTREAM-EDITS.md`
-     Round 42): every place that shares a log asks between the game's newest run and its build when it has both, and shares the one there is otherwise. Upstream
+   - The Share log chooser everywhere (2026-11-21, `dev.peanuts.ui.BuildLogUi.shareLog`, words in `dev.peanuts.ui.LogChoice`): every place that shares a log asks between the game's newest run and its build when it has both, and shares the one there is otherwise. Upstream
      lines: `MainActivity.java` the game page's two rows Share log and Share build log become one **Share log…** row (`BuildLogUi.shareLog(this, g.titleId,
      g.name, null, () -> shareLog(g.titleId))`; Settings › Share log keeps its line); `ExitWatch.java` the "Game stopped" notice's Share log
      (`BuildLogUi.shareLog(a, title, name, log, () -> a.shareLog(log, digest))`); `ondevice/.../Ondevice.java` the Manage sheet's button (Share log,
@@ -78,49 +108,63 @@ Banana Native ships several releases a day, so this fork is kept as a **thin ove
    - `android/app/src/main/java/dev/nxnative/android/GameActivity.java` — (2026-11-24, the pill) the build tag's two `Prefs.overlayItem(this, "tag")` reads (`onCreate`, `fpsTick`) are `dev.peanuts.overlay.Hud.tagOn(this)`, each marked.
    - `android/app/src/main/java/dev/nxnative/android/GameActivity.java` — (2026-11-24) two lines in `fpsTick()`: `&& !dev.peanuts.ui.GameScreen.hidesOverlay(this)` on the overlay's `on` (the overlay over the game hides while the second screen shows the stats page, Overlay › With bottom stats, on by default) and `dev.peanuts.ui.GameScreen.buildTag(tag.getText())` (the stats page names the build at its bottom right).
    - `android/app/src/main/java/dev/nxnative/android/GameActivity.java` — (2026-11-24) one line in `onCreate` and one in `onDestroy` hand `dev.peanuts.ui.GameControls` its host (`peanutsControls()`, one `PEANUTS begin`/`end` block before `titleId()`: the same console mode and frame rate cap calls as `SidePanel`'s rows) for the stats page's pop-ups.
+   - `android/app/src/main/java/dev/nxnative/android/GameActivity.java` — (2026-11-29, pop-ups) one line in `fourFingerTap()`: the toast is `dev.peanuts.ui.Popups.info(this, ..., "second-screen")`, a pop-up over the game (`dev.peanuts.ui.Popups` and its queue `PopupQueue`; Settings › App › Pop-ups; `peanuts/tests/test_popups.py`).
    - `android/app/src/main/cpp/nxlaunch.c` — (2026-11-17, overlay graph in realtime) in `Java_dev_nxnative_android_Native_overlaySet`, one line before `nxhost_overlay_set`: `if (peanuts_ovl_block) peanuts_ovl_block(...)` (JNI entry points forwarded to `dm/peanuts`), with `#pragma weak peanuts_ovl_block` and its prototype beside the other weak host symbols. `android/host/CMakeLists.txt`: one line compiling `dm/peanuts/peanuts_graph.c`; `android/host/libnxhost.map`: one line exporting `peanuts_ovl_block` (the host exports only `nxhost_*` and `Java_*`). `dm/peanuts/peanuts.c`: `pn_graph_frame();` in `peanuts_tick`.
    - `android/app/src/main/java/dev/nxnative/android/MainActivity.java` — (2026-11-17, the GPU driver page) Settings' GPU driver row and the
      Readiness check's "Pick a GPU driver" open `dev.peanuts.ui.DriverActivity` instead of `GpuDriver.dialog`, two lines; the page itself and its
      manifest entry are Peanuts-owned. The Game settings row and the system-driver launch warning also open the page with a title ID.
-     The activity result refreshes the game settings. Installs still go through `GpuDriver.install`. `peanuts/UPSTREAM-EDITS.md` Round 22.
+     The activity result refreshes the game settings. Installs still go through `GpuDriver.install`.
    - `android/app/src/main/java/dev/nxnative/android/MainActivity.java` — (2026-11-21, Back keeps your place) one line each in `onCreate` (after the
      first `build()`), `onSaveInstanceState`, `openAdvanced` (before `build()`) and `closeAdvanced` (after it), and two in `onConfigurationChanged`
      around its `build()`: `dev.peanuts.ui.PagePlace` takes the page's scroll position and focused row and puts them back once the page is built
-     again. Home keeps its own (`dev.peanuts.ui.Library`). `peanuts/UPSTREAM-EDITS.md` Round 41.
+     again. Home keeps its own (`dev.peanuts.ui.Library`).
    - `android/app/src/main/java/dev/nxnative/android/MainActivity.java` — (2026-11-21, Settings in ten sections) one line at the end of `buildSettings()`:
      `dev.peanuts.ui.SettingsPage.lay(this, content)` moves the rows upstream built, by their titles, into the sections of `dev.peanuts.ui.SettingsSections`
      and shows one, with a sidebar of them on a window 600 dp wide or more, tiles of them on a tablet and a drawer on a phone. The rows, their listeners and
      `refreshSettings()` stay upstream's. And one line in `onBackPressed()`: `SettingsPage.onBack(this)` takes a tablet's Back from a section's page to
-     the tiles. `peanuts/UPSTREAM-EDITS.md` Round 44.
+     the tiles.
    - `android/app/src/main/java/dev/nxnative/android/PadFocus.java` — (2026-11-21, the controller's focus on buttons and tabs) `watch()` puts the focus
      frame on through `dev.peanuts.ui.FocusFrame.at`, which draws it where the view shows: a one-line, centred text (every button, Segmented tab and chip)
      scrolls far inside itself, and a view draws its foreground in those scrolled coordinates, so the frame was off screen there and About's Check for
-     updates showed no focus at all. The frame also counts as the view's focus look, so Android adds no grey highlight. `peanuts/UPSTREAM-EDITS.md` Round 44.
+     updates showed no focus at all. The frame also counts as the view's focus look, so Android adds no grey highlight.
    - `android/app/src/main/java/dev/nxnative/android/BananaBackgroundView.java` — (2026-11-21, Peanuts cracked) one line at the start of `drawBanana`:
      `dev.peanuts.ui.Crack.draw(...)` draws the first 900 ms of a pop as the app's peanut cracking open (PeanutArt) in a Peanuts build while the system's
-     animations are on; the burst stays upstream's otherwise, and so do the gone and grow-back phases. `peanuts/UPSTREAM-EDITS.md` Round 45.
+     animations are on; the burst stays upstream's otherwise, and so do the gone and grow-back phases.
+   - `android/app/src/main/java/dev/nxnative/android/BananaBackgroundView.java` — (2026-11-28, themes) three lines that hand the background to the
+     chosen theme (`dev.peanuts.ui.Backdrop`): the first line of `onDraw` (`Backdrop.draw`: the theme draws instead, Classic answers false), `running()`'s
+     `&& Backdrop.moves(this)` (a still theme draws no frames; reduced motion stops every moving one, Classic too) and the first line of `popAt`
+     (`Backdrop.taps(this, x, y)`: only Classic's peanuts crack; Winter's tap shakes a puff of snow loose). `AndroidManifest.xml`: one marked block of three providers (`dev.peanuts.ui.ThemeStart`, per process:
+     the launcher's, `:game`, `:readiness`) that put the theme on each activity before its views, and the `dev.peanuts.ui.ThemePage` activity line. The
+     colours need no Java hook: `src/peanuts/res/color` and `color-night` turn Banana's 15 `bn_*` colours into theme colour lists, and the overlay's copy
+     of `Theme.Banana` (`peanuts_theme_banana.xml`) carries Classic's values (`peanuts/tests/test_themes.py` keeps both equal to upstream's).
    - `android/app/src/main/java/dev/nxnative/android/GameActivity.java` — (2026-11-21, Who's playing?) the users line in `start()`'s env: the preselected
      user (`DM_USER`) is `dev.peanuts.users.WhoPlaysActivity.startUser(...)`, the user picked before the game started, else upstream's default.
-     `peanuts/UPSTREAM-EDITS.md` Round 48.
    - `android/app/src/main/java/dev/nxnative/android/MainActivity.java` — (2026-11-21, Who's playing?) `onCreate`'s `GameReturn.back` line: when no game
      comes back, `dev.peanuts.users.WhoPlaysActivity.appOpened(...)` asks who plays first (the app's icon, two users or more); and in the Peanuts block
      `headerButtons`, `dev.peanuts.users.ProfileButton` after Settings: the user playing now, with Profile and switching. Round 48.
    - `dm/host/hle_account.c` — (2026-11-21, the users' pictures) a marked block before `LoadProfileImage` (`user_image`: `DM_USER_IMAGES/<uid>.jpg`) and one
-     line in it; too much for a one-line hook, as `pack_android.py`'s, so block-marked. `peanuts/UPSTREAM-EDITS.md` Round 49.
+     line in it; too much for a one-line hook, as `pack_android.py`'s, so block-marked.
    - `android/app/src/main/java/dev/nxnative/android/MainActivity.java` — (2026-11-21, Home's first focus) `buildHome`'s header line (the rebrand's):
      `dev.peanuts.ui.Library.homeHeader` makes the build line plain text, so a controller's first focus is the first cover. Round 53.
+   - `android/app/src/main/java/dev/nxnative/android/MainActivity.java` — (2026-11-26, Home's views, igawa6/peanuts-native#839) one line in `buildHome`'s
+     Peanuts block: `trailing.addView(dev.peanuts.ui.Library.headerTools(this))`, the library's Find, Sort, View and Build all before Screens off, FAQ and
+     Settings (`dev.peanuts.ui.HomeViews`; on a phone held upright they are the dock's, `HomeDock`).
    - `android/app/src/main/java/dev/nxnative/android/SaveUi.java`, `SaveStore.java`, `MainActivity.java` (`gameTab`), `GameActivity.java` (`saveDir`) — (2026-11-23,
      saves for each user, #422) the Saves tab works on the save of the user picked on it: `UserSaves` (a Peanuts file in this package, as `ResScale`) draws
      the user cards above the rows and Copy to another user; SaveUi takes `UserSaves.save` for `Folders.save`, names the user in its dialogs and runs another
      user's backup or restore under the game's lock (`UserSaves.locked`); SaveStore records a backup's user in its manifest and keeps the device save, every
      user's, out of another user's save (its helpers in one marked block, so the class needs no other file); GameActivity finishes a stopped restore into any
-     user's save at the start (`UserSaveDirs.recoverUsers`; one it cannot finish is left and noted, it stops no start). `peanuts/UPSTREAM-EDITS.md` Round 60.
+     user's save at the start (`UserSaveDirs.recoverUsers`; one it cannot finish is left and noted, it stops no start).
    - `android/app/src/main/java/dev/nxnative/android/GameSettings.java` — (2026-11-23, a user's saves in Settings › Users) one line after `open`: `openOn(a, g, tab)`
      opens a game's page at a tab, so Show saves on a user's card opens the game's Saves tab with that user picked (`UserSaves.open`). Round 61.
    - `android/app/src/main/java/dev/nxnative/android/GameSettings.java` — (2026-11-23, Game page Part A) the page in areas (`dev.peanuts.ui.GamePage`):
      `build`'s first line hands the page to `GamePagePort.build` on a window 600 dp wide or more; its `wide` and sections lines build the narrow column with every section while the port
      takes upstream's rows off its tabs (`GamePagePort.harvesting`); `stepTab` asks `GamePagePort.step` after Mods & Cheats' own line; `openOn` (Round 61's
      line) tells the port the tab, so Settings › Users opens the area Saves. `GamePagePort.java` is Peanuts' own file in upstream's package.
+   - `android/app/src/main/java/dev/nxnative/android/MainActivity.java` — (2026-11-28, Build and Builds) one line in `build()` before `buildHome`: while
+     `dev.peanuts.ui.BuildsPage` is open it lays the Builds page in Home's place (and drops Home's boxes, as Settings does); one line in `fromIntent` hands a
+     build notification's extra to it. The game page's Files › Build again row (Peanuts' line in `gameTab`) is gone: the page's Build area is the place, and
+     upstream's Prepare again and Preparing rows show there. `GamePagePort` opens a game's page at Build, also for a game the scan found without a build.
    - `android/app/src/main/java/dev/nxnative/android/SidePanel.java`, `GameActivity.java`, `SaveStore.java` — (2026-11-24, the in-game menus, `InGamePanel`,
      `dev.peanuts.ingame`) the one side panel becomes two menus. SidePanel is the quick menu: `TAB_CONTROLS` not final (Cheats and Mods come before it);
      its constructor hands its sheet to `InGamePanel.frame` (a rail of the tabs at the left, a header with Back and the tab's name); `tabBar`'s first line
@@ -134,7 +178,10 @@ Banana Native ships several releases a day, so this fork is kept as a **thin ove
      (2026-11-24, one menu: Layout) SidePanel: `rows()` gives the panel's rows to a second panel, the one menu at the right or on the bottom screen
      (`InGamePanel.openRight`, `openBottom`); `open()` starts with `InGamePanel.instead` (one menu at the right: the swipe and the controls' button open it).
      (2026-11-24, the quick menu button) GameActivity: `dispatchKeyEvent` hands the player's own button to `InGamePanel.quickKey` (dev.peanuts.ui.QuickButton).
-     `peanuts/UPSTREAM-EDITS.md` "In-game menus".
+   - `android/app/src/main/java/dev/nxnative/android/InGamePanel.java`, `ModsPanel.java` — (2026-11-24, amiibo Part C, GitHub issue #582) InGamePanel:
+     `attach` starts `dev.peanuts.amiibo.AmiiboWatch` (one marked block; it starts nothing in a game amiibo is off for), and `backKey` and `menuKey` ask
+     `AmiiboWatch.key` first (the amiibo card or show has the controller while it is up). ModsPanel: the amiibo tab (`dev.peanuts.amiibo.AmiiboTab`) in
+     `opening`'s names, the tab to open on, its `build` line, its `host()` and the controller's X on it.
    - `GameActivity.java`, `MainActivity.java`, `SidePanel.java`, `Lsfg.java` — (2026-11-26, Smooth Experience
      and Developer view, `dev.peanuts.smooth`; `peanuts/tests/test_smooth_experience.py` lists every line) Smooth Experience (Settings › App › Extras, off by
      default, its parts right under it while it is on): `start()`'s first line puts up `dev.peanuts.ui.StartCover` (the game's cover and a breathing peanut in
@@ -144,18 +191,16 @@ Banana Native ships several releases a day, so this fork is kept as a **thin ove
      the start's tester toasts (a switch nothing reads, `DevView.startToast`; environment lines not taken), the ignored adb command's toast, and the
      in-game menu's tool words (`DevView.panel`, `DevView.frameGen`: SidePanel's two "DM_CTL is off" notes, the cap line, the frame generation state, Lsfg's
      two lines). Every toast a player needs shows either way.
+   - `android/app/src/main/java/dev/nxnative/android/FrontendLaunch.java` — (2026-11-24, the Frontend folder, GitHub issue #475) one line in `onCreate` after
+     the extra `title_id`: `dev.peanuts.launch.FrontendFolder.titleIdOf(this, i)` reads the title ID of an entry a frontend sends (`<name> [<title ID>].nutshell`,
+     by the extra `game` or the data's URI), so the entry starts as its title ID does, as a home screen shortcut; anything else goes on as before.
+     `peanuts/docs/LAUNCHERS.md` "Frontend folder".
 3. **Settings go through upstream's own mechanisms**: `env.txt` keys named `PN_*`, `settings.tsv` rows, `DM_CTL` lines. No new settings UI inside upstream classes.
-4. **Never reformat or "fix" upstream files.** A general fix belongs upstream as a PR to Banana Native (its AGENTS.md prefers general changes), then it arrives by rebase.
-5. **Branches:** `upstream/android` is Banana Native; `peanuts` is this overlay, always a linear set of commits on top of a Banana Native tag. History is rewritten on every update (rebase, never merge).
 
-## Updating to a new Banana Native release
+## Banana Native
 
-```sh
-peanuts/scripts/upstream-update.sh            # latest upstream/android
-peanuts/scripts/upstream-update.sh v0.3.1     # a tag
-```
-
-The script fetches, rebases `peanuts` onto the target, then checks that every `PEANUTS` hook marker is still present. If a hook moved, fix the one-liner and re-run; nothing else should conflict.
+Peanuts Native was synced from Banana Native until 2026-12-02 and is not synced any more. The upstream sync scripts, the hunk-marker
+check and the upstream edit list are gone with it.
 
 ## Status
 
@@ -226,8 +271,8 @@ The script fetches, rebases `peanuts` onto the target, then checks that every `P
   and id space, `BuildService`/`BuildPipeline` untouched) run it from the Mods section's "Build with mods"/"Rebuild with mods" button, which replaces
   the old static "not available from this sheet yet" chip; `GameSheet` offers "Play with mods" once a variant pack exists (`dev.peanuts.ui.Upstream
   .game()`, a throwaway `Game` pointed at the variant pack, never added to the library list). An added `subsdk9`-named module (or one whose bytes
-  contain an "exlaunch" marker) gets a plain-worded, non-blocking warning (`ModdedBuild.exlaunchWarning`) that its runtime hooks will not take
-  effect — the host's main is read-only once rewritten and `svcSetProcessMemoryPermission` is unimplemented; no static hook extraction attempted.
+  contain an "exlaunch" marker) gets a plain-worded, non-blocking note (`ModdedBuild.exlaunchWarning`): the host installs its runtime hooks
+  (memfd-backed modules, real `svcMapProcessMemory` views, `dm/host/hle_hooks.c`), except one on code the rewriter changed, which the log names.
   Tests: `peanuts/tests/test_modded_build.py` (javac/java, 10 cases), `peanuts/tests/test_gen_runtime_profile_mods.py` (5 cases, against the real
   Pokémon Brilliant Diamond profile, 0100000011D90000), `dm/tools/tests/test_pack_android_mods.py` (7 cases) — all passing alongside the existing
   mods/IPS suites (87 tests total). The whole `android/app/src/main` + `src/ondevice` + `src/peanuts` source set javac-compiles clean against
@@ -240,15 +285,15 @@ The script fetches, rebases `peanuts` onto the target, then checks that every `P
 
    - `android/app/src/main/java/dev/nxnative/android/MainActivity.java` (`startWithDriver`), `FrontendLaunch.java` — (2026-11-18, Swap screens, GitHub issue #131)
      `dev.peanuts.Screens.startGame(...)` starts the game on the external display when Swap screens is on. It falls back to the current display if the external one is unavailable. A game on another display (so also the app started there) leaves the built-in display to its
-     companion (`CompanionScreen`, an activity: Android takes no Presentation on the default display). `AndroidManifest.xml`: the `CompanionScreen` activity (process `:game`). `peanuts/UPSTREAM-EDITS.md` Round 23.
+     companion (`CompanionScreen`, an activity: Android takes no Presentation on the default display). `AndroidManifest.xml`: the `CompanionScreen` activity (process `:game`).
    - `android/app/src/main/java/dev/nxnative/android/GameActivity.java` (`onTopResumedActivityChanged`) — (2026-11-20, GitHub issue #183)
      `dev.peanuts.Companion.gameOnTop(this)` each time the game is the top activity again: a game that Recents moved to another display goes back to its
-     own, and the companion opens again where it belongs (`ScreenPlace`). `peanuts/UPSTREAM-EDITS.md` Round 31.
+     own, and the companion opens again where it belongs (`ScreenPlace`).
    - `android/app/src/main/java/dev/nxnative/android/GameActivity.java` (`onCreate`, `onConfigurationChanged`) — (2026-11-22, TV and monitors, GitHub issue #358)
      `dev.peanuts.TvPicture.fit(this)`: on a TV or monitor the game's surface is at most 1080 lines high and the window asks for the TV's game mode. Which display
      is which: `dev.peanuts.Screens` and `ScreenRole` (the bottom screen, the companion and Screens off use only the device's own screens). By default the
      system decides what a TV shows; Play on the TV (Settings › TV and monitors) starts a game there, and the screen it left is black unless the system turned
-     it off. `peanuts/UPSTREAM-EDITS.md` Round 59.
+     it off.
 - 2026-11-18 (Share build log, issue #124's "no log attached"): one `.zip` per game with everything its build left. `dev.peanuts.build.BuildLog` is the
   game's own build log, `<app files>/build-logs/<title ID>.log` (to `.1.log` at 2 MB), which `BuildService`, `ModBuildService` and `Prepare` write as
   they go: the inputs with sizes, the folders and free space, the memory, the import's milestones, Prepare's choice of job, the progress every 5 % and
@@ -280,18 +325,21 @@ The script fetches, rebases `peanuts` onto the target, then checks that every `P
 
    - `android/app/src/main/java/dev/nxnative/android/MainActivity.java` — (2026-11-17, the launcher on a second display) one line in `buildHome`
      after the header: `dev.peanuts.ui.BottomScreen.home(...)` gets Home's header (it steps aside while the second display shows the launcher's
-     page) and how Settings opens (X). `peanuts/UPSTREAM-EDITS.md` Round 20.
+     page) and how Settings opens (X).
    - `android/app/src/main/java/dev/nxnative/android/BananaBackgroundView.java` — (2026-11-17, the same) one line each in `onDraw` and `popAt`
      after the drift `wx, wy`: `dev.peanuts.ui.BackgroundFlow.drift(...)` replaces it while the second display shows the launcher, so both screens
-     draw one field and a tap pops the banana where it is drawn. The drawing stays upstream's. `peanuts/UPSTREAM-EDITS.md` Round 20.
+     draw one field and a tap pops the banana where it is drawn. The drawing stays upstream's.
    - `android/app/src/main/java/dev/nxnative/android/MainActivity.java` — (2026-11-21, the bottom screen's peanuts pop) one line in `onCreate` after
      `bananas.setOnPop(...)`: `dev.peanuts.ui.BottomScreen.onPop(this, ...)` counts a peanut popped on the second display as the top screen's
-     (`Prefs.addBananaPopped`, Settings' line while it shows). `peanuts/UPSTREAM-EDITS.md` Round 43.
+     (`Prefs.addBananaPopped`, Settings' line while it shows).
+   - `android/app/src/main/java/dev/nxnative/android/NxApp.java` — (2026-11-29, build kits) one line in `onCreate`: `dev.peanuts.build.Kits.attach(this)`, so every
+     process reads a fix release's game index. `Profile.java` — (2026-11-29, build kits) `all()` parses `kitIndex(BuildConfig.NX_PROFILES)`, which calls
+     `dev.peanuts.build.Kits.index` by name (Profile keeps compiling alone in its JVM tests): a fix release's rows of the APK's games, block-marked.
    - `android/app/src/main/java/dev/nxnative/android/NxApp.java` — (2026-11-17, the same) one line in `onCreate`: `dev.peanuts.ui.AppScreens.install(this)`
      lets the app's pages in other processes (Readiness check, Graphics self-test) tell the launcher they are in front, so the second display keeps
-     its page. `peanuts/UPSTREAM-EDITS.md` Round 20.
-- 2026-11-19 (Yaz0 in C, issue #120): `_nxyaz0` (`dm/peanuts/pack_worker/nxyaz0.c`, a module of the phone's `lib-dynload` like `_nxaes`, and of the Linux builder's `peanuts/.build/pymod`) decodes `shader_split.py`'s Yaz0 with the Python loop's bytes; where the loop stops on a damaged stream it hands that stream back, so the error reads as before. Mario Kart 8 Deluxe 4.0.1's direct split on a PC: 374 s → 30 s, the full scan 544 s → 148 s; on the AYN Thor 8:09 → 16 s; outputs byte for byte the same. `build.gradle` refuses a stage without it. `dm/games/0100152000022000/README.md`: the note's line on it. `peanuts/UPSTREAM-EDITS.md` Round 31; test `test_split_yaz0.py`.
-- 2026-11-22 (issue #120, the review round before dev 0.1.7): rebased onto dev 0.1.7. The phone's rewrite in the worker keeps #177's second pass (`pn_rewrite_worker`: `DM_IN_PROCESS=1`, a `rerun_env` run again in a new worker); the rewriter's equivalent is 0.1.7's file (`patch_nso.py.54b9ce16465e`); the kept copies go under the 4 GB cap when they are made, the split's results first to go (`shader_reuse.py room`); `PN_REUSE=0` writes nothing; the records hash their own rules' source; Settings › Storage deletes a game's build caches only while no build or full check holds their lock (`StorageScan.reuseLock`). `peanuts/UPSTREAM-EDITS.md` Round 33.
+     its page.
+- 2026-11-19 (Yaz0 in C, issue #120): `_nxyaz0` (`dm/peanuts/pack_worker/nxyaz0.c`, a module of the phone's `lib-dynload` like `_nxaes`, and of the Linux builder's `peanuts/.build/pymod`) decodes `shader_split.py`'s Yaz0 with the Python loop's bytes; where the loop stops on a damaged stream it hands that stream back, so the error reads as before. Mario Kart 8 Deluxe 4.0.1's direct split on a PC: 374 s → 30 s, the full scan 544 s → 148 s; on the AYN Thor 8:09 → 16 s; outputs byte for byte the same. `build.gradle` refuses a stage without it. `dm/games/0100152000022000/README.md`: the note's line on it. test `test_split_yaz0.py`.
+- 2026-11-22 (issue #120, the review round before dev 0.1.7): rebased onto dev 0.1.7. The phone's rewrite in the worker keeps #177's second pass (`pn_rewrite_worker`: `DM_IN_PROCESS=1`, a `rerun_env` run again in a new worker); the rewriter's equivalent is 0.1.7's file (`patch_nso.py.54b9ce16465e`); the kept copies go under the 4 GB cap when they are made, the split's results first to go (`shader_reuse.py room`); `PN_REUSE=0` writes nothing; the records hash their own rules' source; Settings › Storage deletes a game's build caches only while no build or full check holds their lock (`StorageScan.reuseLock`).
 - 2026-11-23 (issue #120, igawa6's review of #150): a dropped full check takes the records of the kept shaders and the kept copy of the library with it (`CheckDue.drop`, `shader_reuse.py drop_check`), so the next build of the game translates every shader; a sample shader the new library lacks or cannot read fails the check; the check's own folder counts under the 4 GB cap, the check asks `room()` before it writes and is dropped without room, and a build keeps no shader whose check could not fit beside the game's copies; a Next Level Games archive's kept split result covers every file its reader opens; a kept or restored module's pack gets the `build_src.sha256` a rewrite writes now (`patch_nso.py`'s own lines, `rewrite_reuse.py write_build_src`); the shader record (format 3) names the translation options (`XLATE_DEBUG` / `XLATE_REDUCED`). No upstream file touched.
 - 2026-11-17 (the launcher on the second display, `dev.peanuts.ui.BottomScreen` / `BottomPanel`): while Home, Settings or a game's page is in front, the
   second display (the Thor's Screen-2, or any presentation display) shows a page of the launcher instead of Android's own: the cover the D-pad is on
@@ -308,7 +356,7 @@ The script fetches, rebases `peanuts` onto the target, then checks that every `P
   up, also from a shortcut or a frontend; without one the second display is Android's, or the game's live stats (`dev.peanuts.ui.StatsView`) or cover with Settings › Library ›
   **Games without a companion** (`PeanutsPrefs.bottomScreenInGames`, `bottomScreenGamesPage`). Seen on the emulator (Android 13, a 1240x1080 and a 1920x1080 second display, hot-plugged both ways):
   the logo page, Settings by X and back, the cards of a game to build and of one marked Not Supported Yet, the setting off. Not yet run on the Thor.
-- 2026-11-19 (GitHub issue #170, Breath of the Wild's blocky Sheikah glow): the Android replay's view of a pass's own target follows the draw's sampler. A sampler that pins one level (mip filter, minimum and maximum LOD the same whole number) samples that level alone; any other keeps the levels below the attachment, as before. The glow chain's upsample reads level n + 1 while rendering level n, and the old cut clamped that read to level n - 1. nxnative's `fb_pinned_level` rule (its PR 1073) in `vka_tex.c`, an upstream candidate; `DM_VK_FB_PIN=0` turns it off, live. Test: `dm/tools/tests/test_vka_fb_pinned_level.py`. `peanuts/UPSTREAM-EDITS.md` Round 30.
+- 2026-11-19 (GitHub issue #170, Breath of the Wild's blocky Sheikah glow): the Android replay's view of a pass's own target follows the draw's sampler. A sampler that pins one level (mip filter, minimum and maximum LOD the same whole number) samples that level alone; any other keeps the levels below the attachment, as before. The glow chain's upsample reads level n + 1 while rendering level n, and the old cut clamped that read to level n - 1. nxnative's `fb_pinned_level` rule (its PR 1073) in `vka_tex.c`, an upstream candidate; `DM_VK_FB_PIN=0` turns it off, live. Test: `dm/tools/tests/test_vka_fb_pinned_level.py`.
 - 2026-11-19 (issue #149, compressed game files): `.nsz` and `.xcz` build like `.nsp` and `.xci`. The importer rebuilds each NCZ to the original NCA
   below its NCA reader (`dm/peanuts/import/nx_ncz.c`, a store under `nx_nca.c`): a block NCZ is read in place, a solid one unpacked once into a temporary
   file beside the `.nup` (unlinked as soon as it is open); each is checked against its name and its CNMT record before the writer starts, and the
@@ -317,25 +365,24 @@ The script fetches, rebases `peanuts` onto the target, then checks that every `P
   (`dev.peanuts.build.Compressed`). The desktop builder takes them too (`peanuts_build.py`, `nximport_cli check`). Thor, ACNH 3.0.3 with Happy Home
   Paradise compressed with nsz 5.0.0: the `.nup` of the NSPs, of a solid set, of a block set and of a mixed set are one file (SHA-256 the same, 11.05
   GiB); import 30.8 s from the NSPs, 41.7 s from blocks, 64.3 s from solid; peak memory 321 to 403 MiB. A Build in the test app from the solid set ran
-  to Ready in 8 min 4 s; Stop while unpacking left nothing behind. UPSTREAM-EDITS Round 29; HOOKS.md "Compressed dumps".
+  to Ready in 8 min 4 s; Stop while unpacking left nothing behind. HOOKS.md "Compressed dumps".
 - 2026-11-21 (Tomodachi Life: Living the Dream's boot crash in the font engine, the open crash of PR #86): a `nn::fontll::ScalableFontEngine` is used by one
   thread at a time, as a Horizon core keeps it. NintendoWare Font keeps one engine per core and takes no lock; the job worker `AppJobThreadPool0` and the `Scene Prepare
   Thread`, both pinned to core 0, ran in engine 0 at once on the host, and one's `SetFont` cleared the font pointers the other was reading. A call never
   runs beside another now, and between two threads of one core the engine stays with its last user until that one blocks, unless the other has the higher
   priority. `dm/host/hle_fontll.c` (new), `hle_thread.c` (`dm_core_excl_release` at SVCs and native waits), `hle_sdk16.c` (Initialize, LoadFont);
-  `t_peanuts_fontll` (`make GAME=<id> peanuts-fontll`). UPSTREAM-EDITS Round 52; `docs/reference/threads.md` "Two threads of one core in a font engine".
+  `t_peanuts_fontll` (`make GAME=<id> peanuts-fontll`). `docs/reference/threads.md` "Two threads of one core in a font engine".
 - 2026-11-21 (GitHub issue #329, Tomodachi Life: Living the Dream's time stood still): the time service's steady clock is the host's real-time clock, not the
   monotonic one, which on Android stops in deep sleep and starts again at 0 at every boot under the same source ID. Sleep came out as the user setting the
   clock forward, and the game shifted every timestamp in its save by it, so no time passed while the phone slept. One reading gives both clocks now; the
   user clock is that reading plus the custom time's offset, so a custom time is the only user change. New source ID `dmhost-steady-02`: a save from before
-  warns once. `hle_time.c`; `t_peanuts_time` (`make GAME=<id> peanuts-time`). UPSTREAM-EDITS Round 51; `docs/reference/services.md` "The steady clock runs
+  warns once. `hle_time.c`; `t_peanuts_time` (`make GAME=<id> peanuts-time`). `docs/reference/services.md` "The steady clock runs
   through sleep and restarts".
 - 2026-11-21 (GitHub issues #262 and #20, the Mali black screen): on an Arm GPU the start-up notice for a missing placed memory map no longer says
   "Pick System": Arm's own driver has no placed maps, so it asks for a PanVK build that has them, and says when the picked driver did not load (Android's
   driver ran under its name). `dev.peanuts.ui.MaliDriver`; one hunk in `GameActivity.readinessDecide`. Settings › GPU driver lists faux123's PanVK
   (placed maps from v1.1.5 on G57 and G77, by its notes), and every PanVK file counts as a Mali build. FAQ "Can a Mali or other non-Adreno device use a
   custom driver?". Seen on the emulator (the driver page and faux123's package import); the Mali notice itself only in the JVM test, no Mali device here.
-  UPSTREAM-EDITS Round 40.
 - 2026-11-20 (GitHub issue #44, Import pack… before the first build): a game's sheet has **Import pack…** under Build while the game is not built
   (upstream's Import pack… is on a built game's Storage tab, so a fresh install had nowhere to import a pack made on a PC or exported from another
   phone). `dev.peanuts.pack.PackImport` runs upstream's own steps (`PackZip.titleOf`, `stage`, `swapIn`, `BuildCheck`) through reflection
@@ -363,9 +410,9 @@ The script fetches, rebases `peanuts` onto the target, then checks that every `P
   before the page's own first-row focus. The row is found again by its words and which of the rows with those words it was, else by its place
   (`PlacePick`). A window made again starts in touch mode, showing no focus: the row is then the page's default focus, so the controller's first
   press lands on it, unless the page was scrolled since. Home keeps its own place (`Library`). Thor: Back from Advanced, and from the Readiness check
-  with the launcher's process ended behind it, land on the same row at the same position. UPSTREAM-EDITS Round 41; test
+  with the launcher's process ended behind it, land on the same row at the same position. test
   `peanuts/tests/test_page_place.py`.
-- 2026-11-21 (the Share log chooser everywhere, UPSTREAM-EDITS Round 42): every place that shares a log asks between the game's newest run and its
+- 2026-11-21 (the Share log chooser everywhere): every place that shares a log asks between the game's newest run and its
   build when it has both, each with when it happened and how it ended (`dev.peanuts.ui.LogChoice`); with one log it is shared at once. The game page's
   two rows are one **Share log…**. When both logs in Settings › Share log are of one game, its name is the sheet's title and the lines carry only when
   and how. Emulator (test app, a run log, a failed build log and an exit record of Link's Awakening): Settings › Share log, the game page's Share log…
@@ -375,7 +422,7 @@ The script fetches, rebases `peanuts` onto the target, then checks that every `P
   took every touch and nothing looked for a tap on the background. `BottomPanel.dispatchTouchEvent` now looks at each touch without taking it; a press
   where no card, button, bar or dimming scrim is, that moves no more than the touch slop and lifts before a long press (`BackgroundTap`, the same rule as
   `MainActivity.bananaTaps`), pops the peanut there, with a light tick, and `BottomScreen.popped` counts it through MainActivity's own counter. The start
-  page is not a background. The pop's look and the counter are upstream's, unchanged. UPSTREAM-EDITS Round 43; test
+  page is not a background. The pop's look and the counter are upstream's, unchanged. test
   `peanuts/tests/test_bottom_screen_peanuts.py`.
 - 2026-11-21 (Settings in ten sections): Settings shows one of ten sections at a time, Library,
   Console, Graphics, Controls, Screens, Users, App, Help, Developer and About, instead of one long page whose Library card mixed folders, keys, haptics,
@@ -386,8 +433,7 @@ The script fetches, rebases `peanuts` onto the target, then checks that every `P
   show the Peanuts icons (`android/app/src/peanuts/res/drawable/pi_*.xml`, the kernel in the accent). Console's icon is a console with its two
   controllers; Screens' is two screens on a device with a second screen, one screen on any other. The rows of Screens and Console mode show what they
   are set to (`SettingsSections.BY_VALUE`): the second screen on, left to Android or showing the cover, where the game plays after a swap, a turning or a
-  sideways phone, a sun or a moon, a TV or the console; the icon changes with the value. The section that shows is kept while the app runs. `nav to=settings section=` of the control interface picks a section. UPSTREAM-EDITS
-  Round 44; test `peanuts/tests/test_settings_sections.py`.
+  sideways phone, a sun or a moon, a TV or the console; the icon changes with the value. The section that shows is kept while the app runs. `nav to=settings section=` of the control interface picks a section. test `peanuts/tests/test_settings_sections.py`.
 - 2026-11-21 (Settings on the second display): while Settings shows, the launcher's page on the second display explains what the focus is on. A
   section's entry: the section, its line and its rows with their values now. A row: its icon, what it does (`dev.peanuts.ui.SettingsHelp`), its value now
   and its app default; a switch row shows Off | On there, and a tap flips the switch on the top screen. A row tapped on the top screen is explained too, and
@@ -403,15 +449,15 @@ The script fetches, rebases `peanuts` onto the target, then checks that every `P
 - 2026-11-21 (About and Peanuts cracked): Settings › About has a Segmented of Overview (the badge, name, version and build tag, what the app is, Check for
   updates, GitHub, Questions and answers, and Peanuts cracked: the app's own peanut cracked open, its halves opening and closing slowly, over the count),
   Games (the game catalog, `peanuts/games.json`, which `games_catalog.py` also writes as the raw resource `peanuts_games.json`: All, New in the version,
-  With a companion), Credits (the makers, the contributors with davdxpx first) and Licenses (Built on, In this app, each opening its page). On the second
+  With a companion), Credits (the makers, up to ten contributors and Everyone on GitHub) and Licenses (Built on, In this app, each opening its page). On the second
   display About shows the big peanut, the count and the next milestone. Peanuts cracked replaces "Bananas Popped": upstream's tap counter, all time, plus
   25 for a build of a game version not built before and 1 for every 1,000 shaders it prepared (Import again of that version adds nothing), 5 for every hour
   played (a run's time from its start to its process's end, at most 6 h), 10 for a game's first start and 5 for the first own Mii (`dev.peanuts.ui.Cracked`,
   `CrackedCount`). A tapped background peanut cracks open (`Crack`) instead of bursting. `PrepareCover`'s peanut is `PeanutArt` now, shared by all three.
-  UPSTREAM-EDITS Round 45; test `peanuts/tests/test_peanuts_cracked.py`.
+  test `peanuts/tests/test_peanuts_cracked.py`.
 - 2026-11-22 (the review of PR #336): the steady and the user clock read the real-time clock once a run and advance it with `CLOCK_BOOTTIME`, so a correction of
   the phone's clock (network or carrier time) can no longer make a span within a run negative; it reaches the game at its next start. `hle_time.c` `host_rt_ns`;
-  `t_peanuts_time` case 8. UPSTREAM-EDITS Round 54.
+  `t_peanuts_time` case 8.
 - 2026-11-22 (igawa6's notes on the Settings pull requests #312 and #315, for after 0.1.7): Share log reads what it asks about off the main
   thread. A tap read the launcher's list, the game's work folders, `job.json` (up to 1 MB), a log's tail and `last-exit.txt`, and asked Android for the
   running processes, all before the sheet showed, which on an SD card or a USB drive can stall the screen. `BuildLogUi` now reads all of that on a worker
@@ -438,15 +484,19 @@ The script fetches, rebases `peanuts` onto the target, then checks that every `P
   prepares its shaders. 0.1.7 measured each run itself, from `last-exit.txt` to the process's end in Android's exit records; that is gone, and with it
   the file read and the binder calls. On the first look after an update from 0.1.7 the ledger so far counts as counted (`seenAtFirstLook`), so no hour
   counts twice. Tests `peanuts/tests/test_peanuts_cracked.py` (the rule on the JVM, the wiring).
-- 2026-11-24 (the overlay's pill): Overlay › Style is Table (the default), Pill or Classic. The pill (`Hud.pill`) is one line, plain: white values, grey units,
-  warm light icons (`IconSpan`, drawn in code) on its own background (`PillBg`: a dark peanut brown with a top sheen, a thin
-  rim in the shell's #D9A066 and a soft inner glow); yellow and red only mark a problem (the fps number in the frame time's colour, TEMP, BAT and RAM
-  by their levels), and the pill's bars on pace are light grey (`HistogramSpan(chars, true)`, the host's `pn_graph_plain` through `Bridge.graphPlain`; the table keeps green, igawa6 landing #538). Its histogram is 6 chars of the newest 20 frames (the
+- 2026-11-24 (the overlay's pill; its look since 2026-11-30, #1201, is the in-game menu's): Overlay › Style is Table (the default), Pill or Classic. The pill (`Hud.pill`)
+  is one line in `dev.peanuts.ingame.Look`'s colours: `TEXT` values, `QUIET` labels, the menu's two-tone icons (`IconSpan`, drawn in code; a yellow kernel), the
+  system sans, on the panel's grey with its hairline (`PillBg`, flat). The frame rate comes first, in a segment of its own (`ChipSpan`: "59 FPS", medium, on a
+  15 % tint of its colour, in that colour: `Look.YELLOW` while the game keeps its pace, `Look.BAD` orange and red when the frame time is slow); the segment makes
+  the line taller, so the pill's text has room. Yellow means on pace only: the pill's warnings (1% low, TEMP, BAT and RAM by their levels, `Hud.alert`) are orange
+  and red, and its bars are light grey on pace and orange when slow (`HistogramSpan(chars, true)`, the host's `pn_graph_plain` through `Bridge.graphPlain`; the table
+  keeps green, yellow and red, igawa6 landing #538). Its histogram is 6 chars of the newest 20 frames (the
   host splits the box into as many columns, `Bridge.graphBars` / `pn_graph_bars`; the table keeps 48). Its 100 % is 1.5 times the overlay's 8 sp (`PILL_BASE`; Table and Classic keep 8 sp). A pill wider than 75 % of the game's window is made
   smaller from the next tick (`Hud.fitTo`, from the width the view laid out against the GameActivity window's; a `[overlay] pill fit` log line when it changes):
-  no cut at the edge, room for the build tag. Everything is one size; the fps number is bold, and a thin line (`IconSpan.SEP`)
-  splits the frames' group (graph, 1%L) from the phone's (temperature, battery, RAM), whose values are a dimmer white. Presets (`HudSettings.pillItems`): Minimal the fps; Normal the
-  fps, the graph and the temperature; Full adds the throttle dot, 1%L, the battery and RAM; Custom the item switches (1%L with the graph). TEMP, BAT and RAM also show
+  no cut at the edge, room for the build tag. Everything is one size; items are set apart by room, not lines: an en space between items, an em space between the
+  frames' group (graph, 1% low) and the phone's (temperature, battery, RAM). The pill has no throttle dot: `Overlay.level()` reads red on a capped CPU clock,
+  not on heat, and the bottom screen stats page shows the throttle. Presets (`HudSettings.pillItems`): Minimal the FPS; Normal the FPS and the temperature; Full
+  adds the graph, 1% low, the battery and RAM; Custom the item switches (1% low with the graph). TEMP, BAT and RAM also show
   when they turn yellow or red (BAT and RAM only while their switch is on: `Overlay.tick` reads nothing else). Before the player picks one, the pill uses Normal and
   sits at the top centre; Table and Classic keep Full and the top right. Position has six places (`Hud.CORNERS` / `CORNER_IDS`, the host's `VKO_TOP_CENTER` and
   `VKO_BOTTOM_CENTER`; `pn_graph_corner` accepts 4 and 6, a bottom place is bit 2). The pill floats 6 dp off the edges with round ends, and a centred or left block
@@ -455,6 +505,15 @@ The script fetches, rebases `peanuts` onto the target, then checks that every `P
   Tests: `t_android_ovl`, `t_peanuts_graph`, `dm/tools/tests/test_android_hud.py` (`test_pill`).
 - 2026-11-26 (Switch 1 only, owner): the 19 Switch 2 profiles (`dm/games/04*`) and the host gates only they used (`dkb_wide.c`, `mkw_wide.c`,
   `oot_wide.c`, `mtf_size.c`, `pkp_aspect.c`, their tests and `OBS_*` rows) are removed; `nxGames` (the default APK's games) is
-  `peanuts/release-titles.txt` with Breath of the Wild first. `upstream-update.sh` keeps them out on every sync (`peanuts/upstream-dropped.txt`,
-  [UPSTREAM.md](peanuts/docs/UPSTREAM.md#38-dropped-upstream-content-switch-2)). Tests that read those profiles use Switch 1 profiles or
+  `peanuts/release-titles.txt` with Breath of the Wild first. `peanuts/scripts/dropped.py` lists them. Tests that read those profiles use Switch 1 profiles or
   `peanuts/tests/fixtures/profiles/`. The shared Switch 2 support in the host and the app (NVN2, Program-n, `Edition.java`) stays.
+- 2026-11-24 (GitHub issue #561, a damaged game file at the import): the importer checks every plain NCA against its own hash layers as it writes the `.nup`
+  (`dm/peanuts/import/nx_verify.c`: the fs header's SHA-256, a RomFS's IVFC levels, an ExeFS's hash table, each data block as it is read), its size against
+  the CNMT and its header, and a container that ends early. A damaged or cut-off file stops the import with its name and role ("the update v393216"), and the
+  card says so without Retry (`dev.peanuts.build.Compressed.failure`, beside the cut-off file's words of #697, `FILE_DAMAGED`). A `.nup` imported before this check: the shader split's FlatBuffers readers
+  check their offsets, and an index outside its file ends the split with "the game file is damaged" (`PrepareText` `CAUSE_DAMAGED`, no Retry). Tests:
+  `dm/peanuts/import/tests/verify_test.c`, `peanuts/tests/test_damaged_game_files.py`, `PrepareTextJvmTest`.
+  On an AYN Thor (2026-11-25): Z-A base + 2.0.2 + DLC imports in about a second more (11.6/12.7 s against 10.9/11.7 s, the same `.nup`), and a copy of
+  2.0.2 with one byte changed stops with its name, where upstream main wrote a `.nup` from it. Numbers: `dm/peanuts/import/HOOKS.md`.
+  2026-11-28: a compressed RomFS's hash levels are sized for its decompressed data, the hashes past its stored data zeros; only a level's blocks that hold
+  hashes in use are checked now (a good Echoes of Wisdom base was refused as damaged at level 5). Round 64's follow-up.

@@ -51,7 +51,7 @@ differ: no reformatting, no renames, no comment edits.
 
 | Eden Duo file | Why it stays out |
 |---|---|
-| `mod_guest_bridge.cpp` | Guest calls through BRK traps. The rewritten game has no trap handling here, and Eden Duo itself turns the bridge off under NCE. Its members are stubs in `pnrt_stubs.cpp`; `ScanRange` and `ScanPattern` are copied from it (unchanged between v1.3.5.1 and v1.4.0) |
+| `mod_guest_bridge.cpp` | Guest calls through BRK traps. The rewritten game has no trap handling here, and Eden Duo itself turns the bridge off under NCE. Its members are stubs in `pnrt_stubs.cpp`; `ScanRange` and `ScanPattern` are copied from it (unchanged between v1.3.5.1 and v1.4.0), with two fixes marked PNRT: `ScanPattern`'s cache key also holds the mask, index and offset, and a match starting exactly at a 1 MiB chunk seam is counted once |
 | `mod_re_tools.cpp`, `mod_console.cpp` | Developer tools, compiled out by `EDEN_DSMOD_BUILD_DEV_TOOLS=0` as in Eden Duo's release build |
 | `duo_core.cmake`, `modules/README.md` | Build glue and notes of the emulator |
 
@@ -105,7 +105,7 @@ One line per hunk. "Hunk" is a hunk of `diff -U0` against the v1.4.0 file.
 | `mods/mod_runtime.h` | 4 | (1) `friend struct PnRtAccess` for the C API. (2, 3) `MaskUnvisited` takes an optional pixel rectangle. (4) the per-area memo of the last map composite (`MapCompositeMemo`) and the map counters |
 | `mods/map_overview.h` | 3 | (1) `<array>`. (2, 3) `CompositeMapOverview` takes an optional pixel rectangle and limits its pass to it |
 | `mods/mod_map.cpp` | 19 | The incremental map composite of 2026-11-14 (Metroid Dread's map on the CPU path: a whole rebuild per fade step took seconds on a handheld). (1) `<chrono>`. (2, 3, 4) `MaskUnvisited` works on the given rectangle only. (5) the pulse image is taken from the area's newest composite instead of being stamped again: the memo is looked up by the area's name and its `size_key` must equal the size asked for (until R8 the lookup used the name with the size, which is never a key, so it never hit). (6, 7) the base raster is timed and counted. (8, 9) the composite is timed; the copy of the pre-fog image moves into the non-incremental branch. (10) the incremental build: a reveal-only change copies the last composite and recomputes the pixel box of the cells that changed or are still fading. (11) `MaskUnvisited` is called with that box. (12, 13) breakable tiles and (14, 15) the magnet overlay are clipped to the box. (16, 17) the pulse image's key is kept for the memo. (18) the overview composite is limited to the box. (19) the finished composite is stored in the memo, counted and timed. `MapRasterStamp`'s fade term is Eden Duo's (a step every fourth tick) |
-| `shim/video_core/dsmod/aux_routing.h` | 8 | Eden Duo's header with the `UiSink` hooks: (1) head comment, (2) the `UiSink` struct, (3) `SetUiSink`, `UiSerial` and the member, (4, 5, 7, 8) a forward to the host's callbacks at the end of `PublishUi`, `PublishUiWith`, `PublishUiPartialRects` and `ClearUi`, (6) `PublishUiPartialRects` sets the accumulated dirty box aside for the length of the call, so the sink is handed the box of that publish (nothing consumes the accumulated box on this host, which made every partial publish cover the whole page) and `TakeUi` still gets the union |
+| `shim/video_core/dsmod/aux_routing.h` | 10 | Eden Duo's header with the `UiSink` hooks: (1) head comment, (2) the `UiSink` struct, (3) `SetUiSink`, `UiSerial` and the member, (4, 5) `PublishUi` keeps its tile diff's changed box (the whole page on a resize or with the diff off) in a variable declared before the branch, (6, 7, 9, 10) a forward to the host's callbacks at the end of `PublishUi` (only that changed box, through `publish_ui_partial` when the host has it), `PublishUiWith`, `PublishUiPartialRects` and `ClearUi`, (8) `PublishUiPartialRects` sets the accumulated dirty box aside for the length of the call, so the sink is handed the box of that publish (nothing consumes the accumulated box on this host, which made every partial publish cover the whole page) and `TakeUi` still gets the union |
 
 The 2026-11-14 map work was entered without marks on 29 of its hunks; R8 marked them. Two comment
 lines that work had reworded in `mod_map.cpp` ("FOG (cheap, per reveal/fade state) ..." and the
@@ -322,7 +322,7 @@ marker" stopped being true on 2026-11-14 (made true again in R8).*
 |---|---|
 | common/common_types.h | u8..u64, s8..s64, f32/f64, u128, VAddr |
 | common/logging.h | LOG_* macros -> `Common::Log::FmtLogMessage` over `std::vformat`; one sink function pointer (`SetSink`, default stderr + `__android_log_print` on Android); `Level`/`Class` enums; enum formatter |
-| fmt/format.h, fmt/ranges.h | `fmt::format` = `std::format` (only `fmt::format` is used: 40 sites, literal format strings) |
+| fmt/format.h | `fmt::format` = `std::format` (only `fmt::format` is used: 40 sites, literal format strings) |
 | common/settings.h | `Settings::values.disabled_addons` (empty map), `IsNceEnabled()` = true (so the runtime disables the BRK guest bridge exactly as under Eden NCE) |
 | common/hex_util.h | HexToString / HexStringToVector |
 | common/cityhash.h | `CityHash64` as FNV-1a + finaliser (content hash only; not CityHash-compatible, nothing persisted depends on it) |

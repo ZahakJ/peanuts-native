@@ -64,6 +64,10 @@ public final class GamePage {
         public Boolean recommended;   // null: no recommendation for this device
         public LinearLayout performance, saves, storage;   // upstream's page with every section, its Saves and Storage tabs (when their area shows)
         public java.util.function.Consumer<Meta> meta;
+        /** The game's build (its Build area and, for a game without a build, the page's yellow button); scanned: a game without a build, not in upstream's
+         *  list: its page has Build, Files and Help only */
+        public GameSheet sheet;
+        public boolean scanned;
     }
 
     /** The game's icon, version and publisher, once read (any may be null) */
@@ -76,8 +80,12 @@ public final class GamePage {
     private static boolean entering;   // another area (or the tiles) shows: it enters, and the focus starts at its top
     private static Activity owner;
     private static Facts facts;
+
+    /** The page's own "make it again", for a result that comes back after a picker (GamePictures); null while no game page shows */
+    static Runnable again() { Facts f = facts; return f == null ? null : f.again; }
     private static LinearLayout pane;  // the right side (the page's column)
-    private static View play, paneLast, panelView, modsBody;
+    private static View play, paneLast, panelView, modsBody, buildBody;
+    private static String playLabel = "Play";   // what Y does on the page: Play, or a game without a build's Build / Add to queue / Add keys
     private static Got got;
     private static Object explained;   // what the second screen explains now (a row, an area's key, "play", "game")
     private static final android.os.Handler UI = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -101,8 +109,8 @@ public final class GamePage {
         return titleId.equals(areaFor) ? area : null;
     }
 
-    /** Whether the page needs upstream's Storage tab now (its rows are in Files and Help) */
-    public static boolean storageWanted(String area) { return GameAreas.FILES.equals(area) || GameAreas.HELP.equals(area); }
+    /** Whether the page needs upstream's Storage tab now (its rows are in Files and Help, and its Prepare rows in Build) */
+    public static boolean storageWanted(String area) { return GameAreas.FILES.equals(area) || GameAreas.HELP.equals(area) || GameAreas.BUILD.equals(area); }   // Build: upstream's Prepare rows
 
     /** GameSettings.openOn (GamePagePort.at): the page opens at this area (null: the tiles) */
     public static void openAt(String key) { pending = key; }
@@ -122,6 +130,7 @@ public final class GamePage {
     /** MainActivity.onBackPressed (through SettingsPage.onBack): an area goes back to the tiles; true when it did */
     public static boolean onBack(Activity a) {
         if (a != owner || pane == null || !pane.isAttachedToWindow() || area == null || facts == null) return false;
+        if (GameAreas.AMIIBO.equals(area) && dev.peanuts.amiibo.AmiiboPage.back()) return true;   // an amiibo's page, or a search: back to the pictures
         cameFrom = area;
         leaveArea(null);
         area = null;
@@ -143,6 +152,7 @@ public final class GamePage {
 
     private static void leaveArea(String next) {
         if (GameAreas.MODS.equals(area) && !GameAreas.MODS.equals(next)) dev.peanuts.mods.CheatsPage.leaveArea();
+        if (GameAreas.AMIIBO.equals(area) && !GameAreas.AMIIBO.equals(next)) dev.peanuts.amiibo.AmiiboPage.leave();
     }
 
     // ---- The page ----
@@ -155,6 +165,7 @@ public final class GamePage {
         if (pending != null) { area = pending; pending = null; entering = true; }
         tileLines.clear();
         modsBody = null;
+        buildBody = null;
         panelView = null;
         explained = null;
         shaderView = null;
@@ -238,10 +249,13 @@ public final class GamePage {
         if (played != null) PUi.add(col, PUi.small(a, played), 6);
         head.addView(col, PUi.weight());
         PUi.add(p, head, 8);
+        View pb = f.play == null ? primaryButton(a, f) : null;
         if (f.play != null) {
             Button b = playButton(a, f);
             PUi.add(p, b, 14, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, PUi.dp(a, 48)));
             play = b;
+        } else if (pb != null) {
+            PUi.add(p, pb, 14);
         } else if (f.missing != null) {
             PUi.add(p, PUi.small(a, f.missing), 12);
         }
@@ -249,17 +263,48 @@ public final class GamePage {
         cover(a, f, cover, version, publisher, facts);
     }
 
+    /**
+     * The yellow button of a game without a build (its Build area's primary: Build, Add to queue with its place, or the setup step first), with the line under
+     * it; null when the page has none (a built game's is Play; a game that builds now has its progress in the area). Y presses it, as Y plays a built game
+     */
+    private static View primaryButton(Activity a, Facts f) {
+        GameSheet.Primary pr = f.sheet == null ? null : f.sheet.primary();
+        if (pr == null) return null;
+        LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        Button b = PUi.button(a, pr.label, PUi.Kind.PRIMARY, Feel.heavy(v -> pr.run.run()));
+        b.setCompoundDrawablesRelativeWithIntrinsicBounds(PUi.icon(a, pr.icon, R.color.bn_on_banana), null, null, null);
+        b.setCompoundDrawablePadding(PUi.dp(a, 4));
+        b.setGravity(Gravity.CENTER);
+        b.setEnabled(pr.enabled);
+        box.addView(b, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, PUi.dp(a, 48)));
+        if (pr.line != null && !pr.line.isEmpty()) {
+            TextView l = PUi.small(a, pr.line);
+            l.setGravity(Gravity.CENTER);
+            l.setMaxLines(3);
+            PUi.add(box, l, 6);
+        }
+        play = b;
+        playLabel = pr.label;
+        return box;
+    }
+
     private static Button playButton(Activity a, Facts f) {
-        Button b = PUi.button(a, "Play", PUi.Kind.PRIMARY, Feel.launch(v -> f.play.run()));
+        playLabel = "Play";
+        Button b = PUi.button(a, "Play", PUi.Kind.PRIMARY, Feel.launch(v -> { dev.peanuts.local.LocalStart.clear(a); f.play.run(); }));   // a plain start: no Local start armed
         b.setCompoundDrawablesRelativeWithIntrinsicBounds(PUi.icon(a, R.drawable.ic_play, R.color.bn_on_banana), null, null, null);
         b.setCompoundDrawablePadding(PUi.dp(a, 4));
         b.setGravity(Gravity.CENTER);
         return b;
     }
 
+    /** The page's cover carries this tag: Home's cover flies into it when the page opens (FlipCovers.toPage) */
+    static final String COVER_TAG = "peanuts.gamecover";
+
     /** The cover's view: rounded, the tint until the icon is read */
     private static ImageView coverView(Context a) {
         ImageView cover = new ImageView(a);
+        cover.setTag(COVER_TAG);
         cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
         cover.setBackground(PUi.round(PUi.col(a, R.color.bn_tint), PUi.dp(a, 16), 0, 0));
         cover.setOutlineProvider(new ViewOutlineProvider() {
@@ -315,12 +360,17 @@ public final class GamePage {
         }
         if (got != null && got.shader != null) PUi.add(side, shaderLine(a, got.shader), 12);   // the optional shader update: one line, not a card over the tiles
         side.addView(new View(a), new LinearLayout.LayoutParams(1, 0, 1));
+        View pb = f.play == null ? primaryButton(a, f) : null;
         if (f.play != null) {
             Button b = playButton(a, f);
             LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, PUi.dp(a, 48));
             bp.topMargin = PUi.dp(a, 12);
             side.addView(b, bp);
             play = b;
+        } else if (pb != null) {
+            LinearLayout.LayoutParams bp = PUi.fill();
+            bp.topMargin = PUi.dp(a, 12);
+            side.addView(pb, bp);
         } else if (f.missing != null) {
             TextView m = PUi.small(a, f.missing);
             m.setMaxLines(6);
@@ -343,6 +393,44 @@ public final class GamePage {
         frame.requestApplyInsets();
     }
 
+    /**
+     * A phone's Build area: the page's yellow button in a bar at the bottom, where the thumb is (as Home's dock), over the page's end; the page scrolls under it
+     * with room for it. Gone when the area has no button (a game that builds now, a built game)
+     */
+    private static void dock(Activity a, LinearLayout pane, Facts f) {
+        if (f.play != null || f.sheet == null || f.sheet.primary() == null) return;
+        LinearLayout content = pane.getParent() instanceof LinearLayout ? (LinearLayout) pane.getParent() : null;
+        if (content == null || !(content.getParent() instanceof ScrollView) || !(content.getParent().getParent() instanceof FrameLayout)) return;
+        ScrollView scroll = (ScrollView) content.getParent();
+        FrameLayout frame = (FrameLayout) scroll.getParent();
+        View pb = primaryButton(a, f);
+        if (pb == null) return;
+        LinearLayout bar = new LinearLayout(a);
+        bar.setOrientation(LinearLayout.VERTICAL);
+        int p16 = PUi.dp(a, 16);
+        bar.setPadding(p16, PUi.dp(a, 10), p16, PUi.dp(a, 14));
+        bar.setBackground(PUi.round(PUi.col(a, R.color.bn_bg), 0, 0, 0));
+        bar.setElevation(PUi.dp(a, 6));
+        bar.addView(pb, PUi.fill());
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        frame.addView(bar, lp);
+        View.OnAttachStateChangeListener gone = new View.OnAttachStateChangeListener() {   // the page drawn again (another area, Back): the bar goes with it
+            @Override public void onViewAttachedToWindow(View v) {}
+            @Override public void onViewDetachedFromWindow(View v) { if (bar.getParent() == frame) frame.removeView(bar); }
+        };
+        pane.addOnAttachStateChangeListener(gone);
+        bar.setOnApplyWindowInsetsListener((v, in) -> {   // above the system's own bar at the bottom
+            Insets i = in.getInsets(WindowInsets.Type.systemBars());
+            v.setPadding(p16, PUi.dp(a, 10), p16, PUi.dp(a, 14) + i.bottom);
+            return in;
+        });
+        bar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {   // the page's end scrolls out from under it
+            int h = b - t;
+            if (content.getPaddingBottom() < h) content.setPadding(content.getPaddingLeft(), content.getPaddingTop(), content.getPaddingRight(), h + PUi.dp(a, 12));
+        });
+        frame.requestApplyInsets();
+    }
+
     private static TextView chip(Context c) {
         TextView t = PUi.chip(c, "");
         t.setSingleLine(true);
@@ -359,8 +447,9 @@ public final class GamePage {
             if (b != null) a.runOnUiThread(() -> { if (cover.getDrawable() == null) cover.setImageBitmap(b); });
         }, "peanuts-game-cover").start();
         if (f.meta == null) return;
+        boolean chosen = GamePictures.ownCover(a, f.titleId);   // the player's cover (Game options › Pictures) wins over the game's own, whichever is read first
         f.meta.accept((icon, v, p) -> a.runOnUiThread(() -> {
-            if (icon != null && cover.getDrawable() == null) cover.setImageBitmap(icon);
+            if (icon != null && !chosen && cover.getDrawable() == null) cover.setImageBitmap(icon);
             boolean any = false;
             if (v != null && !v.isEmpty()) { version.setText(v); version.setVisibility(View.VISIBLE); any = true; }
             if (p != null && !p.isEmpty()) { publisher.setText(p); publisher.setVisibility(View.VISIBLE); any = true; }
@@ -534,14 +623,17 @@ public final class GamePage {
         int right = Math.min(a.getResources().getConfiguration().screenWidthDp, 1040) - 40 - (wide ? PANEL_DP + GAP_DP : 0);   // the page's right side, in dp
         int cols = right >= 700 ? 3 : 2;
         boolean upright = !wide;   // a phone: icon over name over two lines
+        List<View> tiles = new ArrayList<>();
+        for (String key : shown) if (!key.equals(GameAreas.ADVANCED)) tiles.add(tile(a, GameAreas.area(key), got.line(key), false, upright));
+        View local = localTile(a, f, upright);   // Peanuts Local: after the areas, for a game with local wireless
+        if (local != null) tiles.add(local);
         LinearLayout row = null;
         int n = 0;
-        for (String key : shown) {
-            if (key.equals(GameAreas.ADVANCED)) continue;
+        for (View t : tiles) {
             if (n % cols == 0) { row = PUi.row(a); row.setBaselineAligned(false); PUi.add(p, row, n == 0 ? (wide ? 4 : 16) : 8); }
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1);
             if (n % cols > 0) lp.setMarginStart(PUi.dp(a, 8));
-            row.addView(tile(a, GameAreas.area(key), got.line(key), false, upright), lp);
+            row.addView(t, lp);
             n++;
         }
         for (int k = n % cols; row != null && k > 0 && k < cols; k++) {   // the last row's empty places keep the tiles' width
@@ -596,6 +688,38 @@ public final class GamePage {
         return null;
     }
 
+    // ---- Peanuts Local: the tile that opens Play together (dev.peanuts.local.PlayTogether) ----
+
+    private static final GameAreas.Area LOCAL = new GameAreas.Area("local", dev.peanuts.local.LocalText.TILE, "users", dev.peanuts.local.LocalText.TILE_TEXT);
+    private static View localTile;   // on the page now, null: none
+
+    /**
+     * Peanuts Local's tile for a game with local wireless (PlayTogether.offered): A or a tap opens Play together. Null without local wireless, without Play
+     * (a game not ready), or while its pack is read; the page lays again once the read says yes (Home's card usually read it before the page opened)
+     */
+    private static View localTile(Activity a, Facts f, boolean upright) {
+        localTile = null;
+        if (f.play == null || f.gameDir == null || f.packDir == null) return null;
+        Runnable again = f.again;
+        Boolean on = dev.peanuts.local.PlayTogether.offered(f.titleId, f.packDir, () -> {
+            if (facts == f && area == null && pane != null && pane.isAttachedToWindow() && again != null
+                    && Boolean.TRUE.equals(dev.peanuts.local.PlayTogether.offered(f.titleId, f.packDir, () -> { }))) again.run();
+        });
+        if (!Boolean.TRUE.equals(on)) return null;
+        View t = tile(a, LOCAL, dev.peanuts.local.LocalText.TILE_LINE, false, upright);
+        t.setOnClickListener(Feel.row(v -> dev.peanuts.local.PlayTogether.open(a, f.titleId, f.name, f.gameDir, f.packDir, f.play)));
+        localTile = t;
+        return t;
+    }
+
+    private static void explainLocal() {
+        Facts f = facts;
+        if (f == null) return;
+        BottomScreen.Explain e = start("local", LOCAL.icon, LOCAL.label, f.name, LOCAL.line);
+        e.keys = keys(new String[] {"A", "Open"}, playKeyIf(), new String[] {"B", "Home"});
+        show(e);
+    }
+
     /** A tile of 36 dp with a Peanuts icon (as a settings row's) */
     private static TextView rowTile(Context c, String icon) {
         TextView t = PUi.text(c, "", 17, R.color.bn_text, 400);
@@ -645,6 +769,9 @@ public final class GamePage {
                 modsBody = body;   // its rows explain themselves on the second screen (CheatsPage)
                 dev.peanuts.mods.CheatsPage.area(a, body, f.titleId, f.name, f.gameDir, f.packDir, f.again);
                 return;
+            case GameAreas.AMIIBO:
+                dev.peanuts.amiibo.AmiiboPage.area(a, body, f.titleId, f.name, wide);
+                return;
             case GameAreas.COMPANION:
                 if (got.companion != null) {   // in a card, as it sat in the Game tab's
                     LinearLayout card = PUi.add(body, PUi.listCard(a), 4);
@@ -657,13 +784,25 @@ public final class GamePage {
             case GameAreas.GRAPHICS:
                 if (got.recommend != null) PUi.add(body, detach(got.recommend), 4);
                 break;
+            case GameAreas.BUILD:
+                buildBody = body;   // its cards and rows explain themselves on the second screen (GameSheet.explain)
+                if (f.sheet != null) f.sheet.area(body, f.again);
+                break;   // then upstream's own Prepare rows (Prepare again, Preparing), in a group of their own
             case GameAreas.FILES:
+                if (f.scanned && f.sheet != null) { f.sheet.filesArea(body); return; }
                 for (View v : got.gameFiles) PUi.add(body, detach(v), body.getChildCount() == 0 ? 4 : 6);
+                break;
+            case GameAreas.HELP:
+                if (f.scanned && f.sheet != null) { f.sheet.helpArea(body); return; }
+                break;
+            case GameAreas.OPTIONS:
+                GamePictures.rows(a, body, f.titleId, f.again);   // Cover and Banner, at the top
                 break;
             default:
                 break;
         }
         groups(a, body, got, key);
+        if (key.equals(GameAreas.BUILD) && !wide) dock(a, p, f);
         if (key.equals(GameAreas.HELP) && got.details != null) PUi.add(body, detach(got.details), 12);
         if (key.equals(GameAreas.ADVANCED) && got.reset != null) PUi.add(body, detach(got.reset), 20, PUi.wrap());
         if (key.equals(GameAreas.FILES) && got.remove != null) PUi.add(body, detach(got.remove), 20, PUi.wrap());
@@ -739,10 +878,13 @@ public final class GamePage {
         }
 
         boolean has(String key) {
+            if (f.scanned) return key.equals(GameAreas.BUILD) || key.equals(GameAreas.FILES) || key.equals(GameAreas.HELP);   // the rest come with the first build
             switch (key) {
+                case GameAreas.BUILD: return f.sheet != null || rows.containsKey(key);
                 case GameAreas.MODS: return f.missing == null;   // its row was on the Game tab: a game with a profile (Mods & Cheats, Part D)
                 case GameAreas.SAVES: case GameAreas.FILES: case GameAreas.HELP: return true;
                 case GameAreas.COMPANION: return companion != null;
+                case GameAreas.AMIIBO: return dev.peanuts.amiibo.AmiiboStand.usesAmiibo(a, f.titleId);   // AmiiboAPI lists the game, or it looked for one
                 case GameAreas.GRAPHICS: return recommend != null || rows.containsKey(key);
                 default: return rows.containsKey(key);
             }
@@ -896,8 +1038,9 @@ public final class GamePage {
                 TextView val = value(v);
                 android.widget.Switch sw = toggle(v);
                 String icon = GameAreas.icon(p, t, val == null ? null : val.getText(), sw == null ? null : sw.isChecked());
+                if (icon == null && area.equals(GameAreas.COMPANION) && String.valueOf(tileText(v)).startsWith("⚠")) icon = "warning";   // the pack's notice: its title is a sentence
                 if (icon != null && ((LinearLayout) v).getChildAt(0) instanceof TextView) Icons.tile((TextView) ((LinearLayout) v).getChildAt(0), icon);
-                if (area.equals(GameAreas.COMPANION) && t.equals("Companion")) {   // the catalog read: the tile says it
+                if (area.equals(GameAreas.COMPANION) && t.equals("Dual-screen companion")) {   // the catalog read: the tile says it
                     values.put("Companion", val == null ? "" : String.valueOf(val.getText()));
                     TextView tl = tileLines.get(GameAreas.COMPANION);
                     if (tl != null) { CharSequence l = line(GameAreas.COMPANION); tl.setText(l); tl.setVisibility(l == null || l.length() == 0 ? View.GONE : View.VISIBLE); }
@@ -914,6 +1057,8 @@ public final class GamePage {
                     return GameAreas.line(Boolean.TRUE.equals(f.recommended) ? "Recommended" : null, sv("Resolution"), sv("Upscaler"), sv("Frame rate cap"));
                 case GameAreas.MODS:
                     return dev.peanuts.mods.CheatsPage.tileLine(a, f.titleId, f.name, f.gameDir, f.packDir);
+                case GameAreas.AMIIBO:
+                    return dev.peanuts.amiibo.AmiiboPage.tileLine(a, f.titleId);
                 case GameAreas.SAVES:
                     return f.savesLine != null ? f.savesLine : "Back up, restore and import";
                 case GameAreas.OPTIONS: {
@@ -929,10 +1074,12 @@ public final class GamePage {
                 }
                 case GameAreas.COMPANION:
                     return sv("Companion");
+                case GameAreas.BUILD:
+                    return f.sheet != null ? f.sheet.tileLine() : f.built ? "Rebuild, import again" : "Not built yet";
                 case GameAreas.FILES:
-                    return f.built ? "Built" : "Not built yet";
+                    return f.scanned ? "Import pack, home screen shortcut" : "Pack, folders and shortcut";
                 case GameAreas.HELP:
-                    return "Share log, title ID and folders";
+                    return f.scanned ? "Build log and title ID" : "Share log, title ID and folders";
                 case GameAreas.ADVANCED: {   // Advanced switches' line says how many are set ("3 set"; none: "Search every switch; ...")
                     String v = values.getOrDefault("Advanced switches", "");
                     int i = 0;
@@ -963,8 +1110,10 @@ public final class GamePage {
             explainArea(GameAreas.MODS);
             return true;
         }
-        if (now == play) { explainPlay(); return true; }
+        if (buildBody != null && isIn(now, buildBody) && facts != null && facts.sheet != null && facts.sheet.explain(now)) return true;
+        if (now == play) { if (facts != null && facts.play == null && facts.sheet != null) facts.sheet.explainPrimary(); else explainPlay(); return true; }
         if (now == shaderView) { explainShader(); return true; }
+        if (localTile != null && isIn(now, localTile)) { explainLocal(); return true; }   // Peanuts Local
         for (View v = now; v != null && v != pane; v = v.getParent() instanceof View ? (View) v.getParent() : null) {
             if (v.getTag() instanceof Tile) { explainArea(((Tile) v.getTag()).key); return true; }
             String[] place = g.placeOf.get(v);
@@ -995,7 +1144,7 @@ public final class GamePage {
         return out;
     }
 
-    private static String[] playKeyIf() { return play != null && !GameAreas.MODS.equals(area) ? PLAY : null; }
+    private static String[] playKeyIf() { return play != null && !GameAreas.MODS.equals(area) ? ("Play".equals(playLabel) ? PLAY : new String[] {"Y", playLabel}) : null; }
 
     /** The game: what is set in each of its areas */
     private static void explainGame() {

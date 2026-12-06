@@ -20,7 +20,9 @@ overridden. "Overlay" = covered by `android/app/src/peanuts/res/...` (same resou
 | `res/drawable/ic_banana_mono.xml` | Monochrome (themed-icon) banana silhouette, alpha-only | Overlay with a peanut silhouette, same name |
 | `res/drawable/ic_banana_happy.xml` | Banana + face: launcher header badge (`Ui.badge`), empty game list (`MainActivity.java:428`), *and* layered into `ic_launcher_foreground.xml` for the adaptive icon | Overlay with icon-1 ("two in one shell": cream shell, two stacked screen-kernels; the SVG's 108-unit paths written as pathData), same name. `ic_launcher_background` stays `#1E5B3A`. Legacy PNGs (`mipmap-*dpi/ic_launcher*.png`, rendered from icon-1.svg with rsvg-convert) are in the overlay too; with minSdk 33 the adaptive XML is what shows. |
 | `res/drawable/ic_banana_happy_mono.xml` | Happy banana monochrome silhouette (face cut out), layered into `ic_launcher_monochrome.xml` | Overlay with the shell silhouette, the two screens cut out (even-odd), same name |
-| `res/drawable/ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml`, `mipmap-anydpi-v26/ic_launcher*.xml`, `res/values/colors.xml` (`ic_launcher_background`) | Reference the four drawables above and the background color by name only — no brand text/art of their own | **No override needed.** Overriding the four `ic_banana*` drawables is sufficient; these files keep working unchanged and pick up the peanut automatically. |
+| `res/drawable/ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml` | Layer the happy banana (and its mono version) with the variant's badge for the adaptive icon | Overlay with the same two layers, the peanut inset 4 % (a little smaller than in the header), so it keeps room to the round mask's top and bottom |
+| `mipmap-anydpi-v26/ic_launcher*.xml`, `res/values/colors.xml` (`ic_launcher_background`) | Reference the drawables above and the background color by name only — no brand text/art of their own | **No override needed.** |
+| `src/variant-test/res/drawable/ic_launcher_badge.xml`, `ic_launcher_badge_mono.xml` | The test app's red-orange "T" dot at the icon's lower right, layered by `ic_launcher_foreground.xml` and `ic_launcher_monochrome.xml`. `build.gradle` adds `src/variant-test/res` to every build that is not a play or live one, `-PnxApp=peanuts` too | Overlay with empty badges (as `src/variant-play`'s), same names: Peanuts Native shows the clean peanut. `peanuts/tests/test_launcher_badge.py` |
 | `android/images/logo.svg` | Marketing/README logo (not packaged into the APK) | Reference only, used to match style/colour (`#1E5B3A` background, tan/brown palette) for the new peanut art. Not part of the APK build; no override needed unless you also want the standalone SVG rebranded (not done — out of scope of "launcher" per the task). |
 
 ## Background pattern
@@ -53,7 +55,7 @@ paths in code. Overriding the `ic_banana` drawable resource (above) is sufficien
 
 ## Counts
 
-- Overridable via resource overlay (drawables): **4** (`ic_banana`, `ic_banana_mono`, `ic_banana_happy`, `ic_banana_happy_mono`)
+- Overridable via resource overlay (drawables): **6** (`ic_banana`, `ic_banana_mono`, `ic_banana_happy`, `ic_banana_happy_mono`, `ic_launcher_badge`, `ic_launcher_badge_mono`)
 - Already handled by existing build flags (no action): **1** (`app_name` resValue)
 - String resources to override: **0** (none exist)
 - Java literals needing a hook: **6** (listed above, see `HOOKS.md`)

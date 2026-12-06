@@ -44,7 +44,7 @@ class OutputsThatWent(unittest.TestCase):
     def test_wired(self):
         s = PACK_SERVICE.read_text(encoding='utf-8')
         work = s[s.index('private void work()'):s.index('private void finished(')]   # finished(Thread w) since #150 (PEANUTS, 0.1.8)
-        self.assertLess(work.index('dropMissing(j, "before it goes on")'), work.index('while ((i = j.next()) >= 0)'), 'checked before the steps run')
+        self.assertLess(work.index('dropMissing(j, "before it goes on")'), work.index('while ((i = nextStep(j)) >= 0)'), 'checked before the steps run')   # PEANUTS: nextStep (the rewrite beside, #120)
         self.assertIn('j.codeModules(Outputs.codeModules(j.pack()))', work, 'the rewrite records the modules it wrote')
         pack = s[s.index('case "pack": {'):s.index('default:\n                return "unknown step "')]
         self.assertLess(pack.index('dropMissing(j, "before the pack step")'), pack.index('"--keep-code"'), 'the pack step goes back instead of stopping')
@@ -56,6 +56,20 @@ class OutputsThatWent(unittest.TestCase):
         fake = (SRC.parent / 'FakeEngine.java').read_text(encoding='utf-8')
         self.assertIn('".android.key"', fake, 'the simulated rewrite writes the key the check looks for')
 
+
+
+class GuestVulkanHasNoShaderSteps(unittest.TestCase):
+    """#1388: a guest Vulkan game (Hades) has no NVN shaders and its profile no shader_groups, so shader_split.py stopped on it in every phone build. The phone
+    skips the split and the shaders as scripts/pack_android.py does (verified_guest_bank), and a done job does not ask for a library it never makes"""
+    def test_wired(self):
+        s = PACK_SERVICE.read_text(encoding='utf-8')
+        step = s[s.index('private String step(Job j, int i)'):s.index('case "split":')]
+        self.assertIn('(s.equals("split") || s.equals("shaders")) && Pack.guestVulkan(j.titleId())', step, 'both steps skipped before the split runs')
+        self.assertIn('return null;', step[step.index('Pack.guestVulkan'):])
+        job = (SRC.parent / 'Job.java').read_text(encoding='utf-8')
+        self.assertIn('present[SHADERS] = Pack.guestVulkan(titleId()) || Outputs.libraryComplete(', job, 'no library to look for, or the pack step loops')
+        pack = (REPO / 'scripts/pack_android.py').read_text(encoding='utf-8')
+        self.assertIn('shaders = None if guest_vk or a.no_shaders else pack_shaders(', pack, 'the pack step takes no library for it either')
 
 
 class ShaderResultsInAppStorage(unittest.TestCase):

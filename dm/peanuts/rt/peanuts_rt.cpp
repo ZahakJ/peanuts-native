@@ -78,11 +78,9 @@ struct PnRtAccess {
 } // namespace Core::Mods
 
 struct PnRt {
-    PnRtConfig config{};
     PnRtMemory memory{};
     PnRtPad pad{};
     PnRtHaptics haptics{};
-    PnRtRomfs romfs{}; // R6: the host's RomFS callbacks (copied; the VFS keeps its own copy too)
     Core::System system;
     std::optional<Core::Mods::ModRuntime> runtime;
     std::string last_error;
@@ -119,9 +117,12 @@ void RefreshStatus(PnRt& rt) {
         std::snprintf(line, sizeof(line), "no runtime");
     } else {
         const auto& r = *rt.runtime;
+        // A host with a UI sink never calls pn_rt_frame (the pages reach it as they are published), so count the published
+        // pages too; a host that polls pn_rt_frame takes at most one per published page, so the larger count serves both.
+        const u64 frames = std::max<u64>(rt.frames_taken, rt.system.gpu.DSModAux().UiSerial());
         std::snprintf(line, sizeof(line), "%s page=%s tick=%llu frames=%llu module=%s err=%s", Core::Mods::PnRtAccess::Name(r).c_str(),
                       Core::Mods::PnRtAccess::PageId(r).c_str(), static_cast<unsigned long long>(Core::Mods::PnRtAccess::Ticks(r)),
-                      static_cast<unsigned long long>(rt.frames_taken), Core::Mods::PnRtAccess::Module(r).c_str(),
+                      static_cast<unsigned long long>(frames), Core::Mods::PnRtAccess::Module(r).c_str(),
                       rt.last_error.empty() ? "-" : rt.last_error.c_str());
     }
     std::scoped_lock lock{rt.status_mutex};
@@ -187,9 +188,7 @@ PnRt* pn_rt_create(const PnRtConfig* config) {
     if (config == nullptr || config->package_dir == nullptr) {
         return nullptr;
     }
-    if (config->log != nullptr) {
-        Common::Log::SetSink(config->log);
-    }
+    Common::Log::SetSink(config->log); // NULL = stderr: a runtime created before with a sink does not keep it
     Common::Log::SetMinLevel(static_cast<Common::Log::Level>(std::clamp(config->log_level, 0, 5)));
     // Eden's launch gate, where Eden reads it: core.cpp skips discovery and the runtime, and the loader's SelectLoadPlanPackage
     // selects no plan. Here both happen below this line (Discover, PeanutsHelper::Install), so one check serves.
@@ -204,7 +203,6 @@ PnRt* pn_rt_create(const PnRtConfig* config) {
             : Settings::Language::EnglishAmerican);
 
     auto rt = std::make_unique<PnRt>();
-    rt->config = *config;
     rt->memory = config->memory;
     rt->pad = config->pad;
     rt->haptics = config->haptics;
@@ -215,18 +213,17 @@ PnRt* pn_rt_create(const PnRtConfig* config) {
     sys.input.pad.SetSink({&rt->pad, &PadButton, &PadStick});
     PnShim::SetPadReader(config->pad);
     sys.fs_controller.load_root = FileSys::MakeSyntheticDir("load", {config->package_dir});
-    rt->romfs = config->romfs;
     if (config->romfs_dir != nullptr) {
         sys.romfs_root = FileSys::OpenHostDirectory(config->romfs_dir);
         if (!sys.romfs_root) {
             LOG_WARNING(Core, "peanuts_rt: romfs_dir '{}' is not a directory", config->romfs_dir);
         }
     }
-    // R6: a RomFS served by host callbacks (a .nup container) when there is no directory.
-    if (!sys.romfs_root && rt->romfs.open != nullptr && rt->romfs.read != nullptr) {
-        sys.romfs_root = FileSys::OpenProviderDirectory(rt->romfs);
+    // R6: a RomFS served by host callbacks (a .nup container) when there is no directory. The VFS keeps its own copy of them.
+    if (!sys.romfs_root && config->romfs.open != nullptr && config->romfs.read != nullptr) {
+        sys.romfs_root = FileSys::OpenProviderDirectory(config->romfs);
         LOG_INFO(Core, "peanuts_rt: game romfs served by the host's provider callbacks{}",
-                 rt->romfs.list != nullptr ? "" : " (no directory listing)");
+                 config->romfs.list != nullptr ? "" : " (no directory listing)");
     }
     // The mods' folders over the game's RomFS, as the game reads them ("romfs:"); "base:" keeps the game's own files
     sys.romfs_base_root = sys.romfs_root;
@@ -471,12 +468,14 @@ size_t pn_rt_status(PnRt* rt, char* buf, size_t n) {
     if (buf == nullptr || n == 0) {
         return 0;
     }
+    int len;
     if (rt == nullptr) {
-        return static_cast<size_t>(std::snprintf(buf, n, "no runtime"));
+        len = std::snprintf(buf, n, "no runtime");
+    } else {
+        // The line the tick thread left (RefreshStatus): nothing of the runtime is read here
+        std::scoped_lock lock{rt->status_mutex};
+        len = std::snprintf(buf, n, "%s", rt->status.c_str());
     }
-    // The line the tick thread left (RefreshStatus): nothing of the runtime is read here
-    std::scoped_lock lock{rt->status_mutex};
-    const int len = std::snprintf(buf, n, "%s", rt->status.c_str());
     return len < 0 ? 0 : std::min(static_cast<size_t>(len), n - 1);
 }
 

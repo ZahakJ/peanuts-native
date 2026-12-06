@@ -1,6 +1,7 @@
 package dev.peanuts.build;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -22,6 +23,7 @@ import java.util.Locale;
  *     {@link #MAX_TRIES} starts it is stopped, so a build that ends the app each time does not loop through the night.</li>
  * </ul>
  * The file: a header line, then one line an item, tab-separated, with tabs, line breaks and backslashes escaped. It is written beside itself and moved into place.
+ * What goes in from the files (FileChoice) stands behind the delete-the-old-one flag, "0 65536:...", only when it is not everything: an app without it reads the flag alone.
  */
 public final class BuildQueue {
     public static final String WAITING = "waiting", RUNNING = "running", READY = "ready", STOPPED = "stopped";
@@ -29,6 +31,9 @@ public final class BuildQueue {
     public static final int MAX_TRIES = 3;
     /** What the queue waits for before its next game (BuildService.waitTurn): it goes on by itself once that has passed */
     public static final String WAIT_HEAT = "heat", WAIT_BATTERY = "battery", WAIT_GAME = "game", WAIT_MODS = "mods", WAIT_PACK = "pack";
+    /** The player's own waits (Settings › Library › Builds): Only while charging, and Overnight (a new build starts from NIGHT_FROM to NIGHT_TO o'clock) */
+    public static final String WAIT_CHARGER = "charger", WAIT_NIGHT = "night";
+    public static final int NIGHT_FROM = 23, NIGHT_TO = 7;   // shortcut: fixed hours, no setting for them; a picker if players ask for other hours
     static final String FILE = "build-queue.tsv";
     private static final String MAGIC = "peanuts-build-queue";
     private static final int FORMAT = 1;
@@ -302,6 +307,33 @@ public final class BuildQueue {
         return n;
     }
 
+    /**
+     * A waiting item one place earlier (delta -1) or later (+1) among the waiting ones (Builds › Up next: Move up, Move down); its place in the batch
+     * ("3 of 5") follows. False when it does not wait or has no waiting neighbour that way
+     */
+    public synchronized boolean move(int id, int delta) {
+        Item it = get(id);
+        if (it == null || !it.waiting() || delta == 0) return false;
+        int at = items.indexOf(it);
+        int to = -1;
+        for (int k = at + Integer.signum(delta); k >= 0 && k < items.size(); k += Integer.signum(delta)) if (items.get(k).waiting()) { to = k; break; }
+        if (to < 0) return false;
+        items.set(at, items.get(to));
+        items.set(to, it);
+        save();
+        return true;
+    }
+
+    /** A waiting item before every other waiting one: it builds after the game that builds now (Build next). False when it does not wait or is first already */
+    public synchronized boolean first(int id) {
+        Item it = get(id);
+        if (it == null || !it.waiting() || next() == it) return false;
+        items.remove(it);
+        items.add(items.indexOf(next()), it);
+        save();
+        return true;
+    }
+
     /** Every waiting item leaves (Cancel all); returns how many */
     public synchronized int removeWaiting() {
         int before = items.size();
@@ -383,7 +415,9 @@ public final class BuildQueue {
             r.buildDestination = textOrNull(f[14]);
             r.companionPackage = textOrNull(f[15]);
             r.replaceNup = file(f[16]);
-            r.deleteOldFirst = "1".equals(f[8]);
+            String[] flag = f[8].split(" ", 2);
+            r.deleteOldFirst = "1".equals(flag[0]);
+            if (flag.length > 1) r.take = FileChoice.parse(flag[1]);
             for (int k = 20; k < f.length; k++) if (!f[k].isEmpty()) r.dlcs.add(new File(text(f[k])));
             if (r.titleId.isEmpty()) return null;
             Item i = new Item(Integer.parseInt(f[0]), Integer.parseInt(f[1]), r, "1".equals(f[7]));
@@ -407,7 +441,7 @@ public final class BuildQueue {
         BuildRequest r = i.request;
         StringBuilder s = new StringBuilder();
         s.append(i.id).append('\t').append(i.batch).append('\t').append(i.state).append('\t').append(i.added).append('\t').append(i.started).append('\t').append(i.ended)
-                .append('\t').append(i.tries).append('\t').append(i.buildAnyway ? 1 : 0).append('\t').append(r.deleteOldFirst ? 1 : 0);
+                .append('\t').append(i.tries).append('\t').append(i.buildAnyway ? 1 : 0).append('\t').append(r.deleteOldFirst ? 1 : 0).append(r.take.all() ? "" : " " + r.take);
         for (String v : new String[] {r.titleId, r.name, path(r.base), path(r.update), path(r.gameDir), r.buildDestination, r.companionPackage, path(r.replaceNup), i.code, i.message, i.step})
             s.append('\t').append(esc(v));
         for (File d : r.dlcs) if (d != null) s.append('\t').append(esc(d.getPath()));
@@ -425,9 +459,12 @@ public final class BuildQueue {
         try {
             File dir = file.getAbsoluteFile().getParentFile();
             if (dir != null && !dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
-            Files.write(tmp.toPath(), s.toString().getBytes(StandardCharsets.UTF_8));
+            // a FileOutputStream, not Files.write: on Android that writes through a channel, which throws on a thread a Stop interrupted
+            // (ClosedByInterruptException), and the stopped game's end was never written
+            try (FileOutputStream o = new FileOutputStream(tmp)) { o.write(s.toString().getBytes(StandardCharsets.UTF_8)); }
             try { Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE); }
             catch (IOException | UnsupportedOperationException e) { Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING); }
+            saveFailed = null;   // the last save's: a write that works again stops the service's log from repeating an old failure
         } catch (IOException | RuntimeException e) {
             saveFailed = String.valueOf(e);
         }
@@ -478,7 +515,32 @@ public final class BuildQueue {
         if (WAIT_GAME.equals(reason)) return "A game is running. The next build starts when you close it.";
         if (WAIT_MODS.equals(reason)) return "A build with mods is running. The next build starts when it has finished.";
         if (WAIT_PACK.equals(reason)) return "Import pack is working on the next game. Its build starts when the import has finished.";
+        if (WAIT_CHARGER.equals(reason)) return "Only while charging is on. The next build starts when the phone charges.";
+        if (WAIT_NIGHT.equals(reason)) return "Overnight is on. The next build starts at " + NIGHT_FROM + ":00.";
         return "";
+    }
+
+    /** "23:00 to 7:00": Overnight's hours */
+    public static String nightHours() { return NIGHT_FROM + ":00 to " + NIGHT_TO + ":00"; }
+
+    /** Whether Overnight lets a new build start at this hour of the day (0 to 23) */
+    public static boolean night(int hour) { return hour >= NIGHT_FROM || hour < NIGHT_TO; }
+
+    /** The ms from now until Overnight's hours begin, 0 within them (an alarm wakes the queue's wait then): now in the phone's own time zone */
+    public static long untilNight(java.util.Calendar now) {
+        if (night(now.get(java.util.Calendar.HOUR_OF_DAY))) return 0;
+        java.util.Calendar at = (java.util.Calendar) now.clone();
+        at.set(java.util.Calendar.HOUR_OF_DAY, NIGHT_FROM);
+        at.set(java.util.Calendar.MINUTE, 0);
+        at.set(java.util.Calendar.SECOND, 0);
+        at.set(java.util.Calendar.MILLISECOND, 0);
+        return Math.max(0, at.getTimeInMillis() - now.getTimeInMillis());   // before NIGHT_FROM on the same day: night() covers the hours after midnight
+    }
+
+    /** The ms until a queue that waits for this reason goes on, for Up next's "All done at about": the night's start; -1 while it waits for the charger (when is the player's); 0 for the short waits */
+    public static long startsIn(String reason, java.util.Calendar now) {
+        if (WAIT_CHARGER.equals(reason) || WAIT_BATTERY.equals(reason)) return -1;
+        return WAIT_NIGHT.equals(reason) ? untilNight(now) : 0;
     }
 
     private static String firstLine(String m) { return m == null ? "" : m.split("\n")[0].trim(); }

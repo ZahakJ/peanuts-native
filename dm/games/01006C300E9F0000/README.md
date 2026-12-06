@@ -4,6 +4,8 @@ Update 1.0.4 (v262144) over the base game, SDK 7.3.2. Square Enix, Unreal Engine
 
 Status: brought up on the Mac through the opening movie, the title (name entry, system settings), the prologue movie (skipped with +) and into free play at Cobblestone Tor (the hero, Gemma, the villagers, the HUD and the minimap), at 30 fps with sound and saves; no red line, about 2.1 GB resident (1.1 GB of it Metal allocations), 1.5 GB mapped in the guest. Playable on an iPhone.
 
+On the release list from 0.1.10 (`peanuts/release-titles.txt`, so in the default APK), with no readiness row. <!-- PEANUTS: on the 0.1.10 release list -->
+
 ## What it needs
 
 | Setting | Where | Why |
@@ -20,6 +22,7 @@ Status: brought up on the Mac through the opening movie, the title (name entry, 
 - Unreal steps the game by the time that really passed. On the Mac (M4 Pro) the field holds 60 fps (frame time p95 17 ms, GPU 6.6 ms p50 / 9.7 ms p95) at normal speed, with sound intact.
 - The game's dynamic resolution budgets are for 30 fps (`r.DynamicResolution.*TimeBudget` 28–35 ms in `SwitchEngine.ini`), so it does not lower the resolution to reach 60: where a frame needs more than 16.7 ms, frames are dropped instead.
 - `DM_FPS_TARGET=30` (`Documents/env.txt` on the iPhone) keeps the game's 30 and saves power.
+- <!-- PEANUTS --> **Android: caps from 20 to 120 fps** (`present_interval display`, `fps_limit 60`, `fps_limit_max 120`; 90 and 120 experimental). On 1.0.4 six FPSLocker Warehouse rows take over from the by-name write: `t.MaxFPS` follows the cap, `r.VSync` goes off, and the four `r.DynamicResolution.*TimeBudget` values scale with the cap. With the rows off, the six slots read as expected on the device (`r.VSync` 1, budgets 33 / 30 / 35 / 28 ms). Measured on the AYN Thor (Snapdragon 8 Gen 2), Android 13, Turnip 27.0.0-R2, 2026-11-30, from Continue to a short walk at Cobblestone Tor: 20.0 fps at 20, 29.9 at 30, 39.5 at 40, 45.0 at 45. At 60, 90 and 120 the field stayed GPU-bound at 48-49 fps (89-90 and 118.5 at the title at 90 and 120), and the scaled budgets did not lift it. Game speed held at every cap: the walk ended at the same spot. The panel ran at 118.5 to 120 Hz, so 90 and 120 were shown. Game owned runs uncapped with display pacing (62 fps at the title) rather than at the game's own 30.
 
 ## Memory
 

@@ -104,6 +104,7 @@ public final class GameScreen extends Presentation {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        Themes.apply(getContext());   // the chosen theme: a presentation's context starts from the display's, not the game's
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);   // the game keeps the controller
         getWindow().setDecorFitsSystemWindows(false);
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(PUi.col(getContext(), R.color.bn_bg)));

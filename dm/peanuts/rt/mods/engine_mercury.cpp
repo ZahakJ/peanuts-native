@@ -44,6 +44,10 @@ std::vector<u8> InflateGzip(std::span<const u8> in) {
     zs.avail_in = static_cast<uInt>(in.size());
     for (int status = Z_OK; status != Z_STREAM_END;) {
         if (used == out.size()) {
+            if (out.size() >= (64u << 20)) { // PNRT: 64 MiB at most, as Yaz0 (MaxWholeRead): a gzip bomb
+                inflateEnd(&zs);              // grew the buffer until memory ran out
+                return {};
+            }
             out.resize(out.size() * 2);
         }
         zs.next_out = out.data() + used;
@@ -101,6 +105,8 @@ bool ModRuntime::DecodeBctex(std::span<const u8> file, Image& out) {
         return false;
     }
     const size_t xtx_at = static_cast<size_t>(xtx - raw.begin());
+    if (raw.size() - xtx_at < 8) // PNRT: a DFvN in the last bytes has no header size to read
+        return false;
     size_t at = xtx_at + read32(xtx_at + 4); // past the XTX header
     u32 width{}, height{}, format{}, block_height = 16;
     std::span<const u8> pixels;
@@ -108,15 +114,21 @@ bool ModRuntime::DecodeBctex(std::span<const u8> file, Image& out) {
         const u64 data_size = read64(at + 8);
         const s64 data_offset = static_cast<s64>(read64(at + 16));
         const u32 type = read32(at + 24);
-        const size_t data_at = static_cast<size_t>(static_cast<s64>(at) + data_offset);
-        if (data_at + data_size > raw.size()) {
+        // PNRT: the data lies past the block's start and inside the file, checked without a sum
+        // that wraps: a zero or negative offset walked back (a zero size and offset looped for
+        // good) and a huge size passed the check and made a span past the buffer
+        if (data_offset <= 0 || static_cast<u64>(data_offset) > raw.size() - at) {
+            break;
+        }
+        const size_t data_at = at + static_cast<size_t>(data_offset);
+        if (data_size > raw.size() - data_at) {
             break;
         }
         if (type == BlockTexture && data_size >= 0x70) {
             width = read32(data_at + 12);
             height = read32(data_at + 16);
             format = read32(data_at + 28);
-            block_height = 1u << read32(data_at + 40 + 17 * 4);
+            block_height = 1u << std::min<u32>(read32(data_at + 40 + 17 * 4), 5); // PNRT: GOB heights 1..32; a larger shift made 8 * block_height 0 (a divide by zero)
         } else if (type == BlockData) {
             pixels = std::span<const u8>(raw.data() + data_at, static_cast<size_t>(data_size));
         }
@@ -125,6 +137,9 @@ bool ModRuntime::DecodeBctex(std::span<const u8> file, Image& out) {
     if (width == 0 || height == 0 || pixels.empty()) {
         LOG_WARNING(Core, "DSMod: bctex walk found {}x{} and {} pixel bytes", width, height,
                     pixels.size());
+        return false;
+    }
+    if (width > 16384 || height > 16384) { // PNRT: the largest Switch texture; larger, the u32 size math wrapped
         return false;
     }
     static constexpr u32 FormatBc1 = 0x42, FormatBc3 = 0x44;
@@ -275,6 +290,8 @@ std::optional<s64> ModRuntime::FindPlayerNode(const PlayerFind& spec) const {
                     player_last_x.clear();
                     player_last_y.clear();
                     player_score.clear();
+                    player_hit_move.clear(); // PNRT: as the "node went away" reset below; kept, the
+                    player_hit_still.clear(); // next search's candidates inherited old counts
                     player_collected = false;
                     player_scan_cursor = 0;
                     player_samples = 0;
@@ -330,8 +347,9 @@ std::optional<s64> ModRuntime::FindPlayerNode(const PlayerFind& spec) const {
                 if (word != vtable) {
                     continue;
                 }
-                const u32 pos = at + static_cast<u32>(spec.pos_offset);
-                if (pos + 8 > 0x1000) {
+                // PNRT: signed, so a negative pos_offset from the manifest cannot wrap past the check
+                const s64 pos = static_cast<s64>(at) + spec.pos_offset;
+                if (pos < 0 || pos + 8 > 0x1000) {
                     continue; // coordinates spill into the next page; skip rather than fault
                 }
                 f32 x{}, y{};

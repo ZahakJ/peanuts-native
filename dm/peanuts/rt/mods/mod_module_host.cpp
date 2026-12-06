@@ -155,9 +155,11 @@ void ModRuntime::ShutdownGameModule() {
         for (const auto& [key, used] : module_asset_used) {
             image_cache.erase(key);
         }
-    }
-    module_asset_used.clear();
-    module_asset_bytes = 0;
+        // PNRT: cleared under the lock too, as every other access to them is: the shutdown after a
+        // module's exception does not stop the redraw worker, whose GetModuleImage reads them
+        module_asset_used.clear();
+        module_asset_bytes = 0;
+    } // PNRT: (the two lines moved into the lock above)
     {
         // The last-known-good/cross-fade store holds shared_ptr<const Image> directly (that is
         // the point of it -- surviving the image_cache eviction above), so it needs its own

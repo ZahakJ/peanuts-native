@@ -43,7 +43,10 @@ class ModCheats(unittest.TestCase):
         src = cls.tmp / 'src/dev/nxnative/android'; src.mkdir(parents=True)
         (src / 'ModCheatsTest.java').write_text(RUNNER, encoding='utf-8')
         cls.out = cls.tmp / 'out'
-        subprocess.run(["javac", "-nowarn", "-encoding", "UTF-8", "-d", str(cls.out), str(PKG / "Cheats.java"), str(PKG / "Json.java"), str(PKG / "ModCheats.java"), *[str(MODS / f) for f in ("CheatFile.java", "CheatImport.java", "CheatSources.java", "CheatValues.java")], str(src / "ModCheatsTest.java")], check=True)
+        mistel = sorted((REPO / 'dm/third_party/mistel/java').rglob('*.java'))   # Mistel's library: the check data beside each source (CheatSources)
+        subprocess.run(["javac", "-nowarn", "-encoding", "UTF-8", "-d", str(cls.out), *map(str, mistel), str(PKG / "Cheats.java"), str(PKG / "Json.java"), str(PKG / "ModCheats.java"),
+                        *[str(MODS / f) for f in ("CheatFile.java", "CheatImport.java", "CheatSources.java", "CheatValues.java", "MncfBuild.java", "MncfConvert.java", "MncfMain.java", "MncfWords.java")],
+                        str(src / "ModCheatsTest.java")], check=True)
 
     @classmethod
     def tearDownClass(cls):

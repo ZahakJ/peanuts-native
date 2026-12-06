@@ -22,6 +22,7 @@ import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
+import android.util.TypedValue;
 import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -43,6 +44,7 @@ import java.util.Set;
 
 import dev.nxnative.android.R;
 import dev.peanuts.Bridge;
+import dev.peanuts.ingame.Look;
 import dev.peanuts.PeanutsPrefs;
 import dev.peanuts.overlay.FrameStats;
 import dev.peanuts.overlay.Hud;
@@ -57,22 +59,22 @@ import dev.peanuts.overlay.SocTemp;
  *     headroom, THROTTLING when the system cuts the clocks, GPU-BOUND when the game is behind with a full GPU; a tap on the console mode pill or on the frame
  *     rate opens a centred pop-up to set the console mode or the frame rate cap (GameControls), as the in-game panel does;</li>
  * <li>the frame rate against the game's target, and ON PACE: the share of the newest frames within 15 % of the target (GameStats.onPace);</li>
- * <li>a frame-time graph that scrolls once a display frame (Graph), with its scale, the target and the 1% low; a tap shows the last 30 s instead (the worst
- *     frame of each half second), another tap the last 2 s;</li>
+ * <li>a frame-time graph that scrolls once a display frame (Graph), with its scale, the target and the 1% low; first the last 30 s (the worst
+ *     frame of each half second, calm beside the game), a tap the live last 2 s;</li>
  * <li>up to eight tiles, four a row at most: the frame time, the 1% low, the GPU's load and clock with the game's GPU memory (VRAM), the main CPU cluster's
  *     clock and its cap (DeviceStats, sysfs; a tile hides where its files do not read), the SoC's temperature, the power in watts with the battery's level and
  *     time left (its current, voltage and charge counter; the level's fall an hour where the current does not read), the game's RAM (its CPU side and its GPU
  *     memory; the label the phone's RAM in use over its whole RAM, the meter the game's share, the rest in use faint behind it, the free part empty) and the
  *     run's clock. The meters mark the run's peak, and TEMP names it when it is above now.</li>
  * </ul>
- * What shows is the player's (StatsConfig: the presets Simple, Normal and Full, or items picked by hand), from the gear's sheet, kept for every game
+ * What shows is the player's (StatsConfig: the preset Simple or Full; a stored Normal or hand-picked set reads as Full), from the gear's sheet, kept for every game
  * (PeanutsPrefs.statsShown). Frame times come from the host (Bridge.frameTimes, on whether or not the overlay is); the numbers update 4 times a second and roll to
  * a new value (Num), GPU and CPU once a second, the rest every 2 s; nothing is read while the page is not shown.
  * <p>
  * Burn-in guard (the AYN Thor's bottom screen is AMOLED, and this page stays still for hours), each switchable in the sheet (PeanutsPrefs.statsGuard), all on by
- * default: a black page (its pixels are off; the page takes the dark theme's colours then), the pixel shifter (the page goes round a circle of 8 pixels, a pixel
- * every 30 s: GameStats.orbit), dimmer fixed labels, a dim after 10 minutes without a touch and black after 30 but for a small moving dot. A touch brings it back
- * (and does nothing else). The build tag always shows small at the bottom right (GameScreen.buildTag), whatever the overlay over the game shows.
+ * default: a black page (its pixels are off), the pixel shifter (the page goes round a circle of 8 pixels, a pixel
+ * every 30 s: GameStats.orbit), a dim after 10 minutes without a touch. A touch brings it back
+ * (and does nothing else). The build tag (GameScreen.buildTag) does not show on this page: it sat on the edge of Simple's cards.
  */
 public final class StatsView extends FrameLayout {
     private static final long TICK_MS = 250;
@@ -105,7 +107,7 @@ public final class StatsView extends FrameLayout {
     private Num fps, pace, frame, gpu, soc, watts;
     private Meter mGpu, mCpu, mSoc, mBat, mRam;
     private Graph graph;
-    private TextView buildTag;   // the build tag, always (buildTag(CharSequence))
+    private TextView buildTag;   // never made: this page shows no build tag (buildTag(CharSequence) keeps its text)
     private CharSequence buildTagText;
     private FrameLayout popup;
     private boolean bento;            // Simple's cards (build): its tiles name their reading in their own header, so the labels under the numbers change
@@ -113,7 +115,7 @@ public final class StatsView extends FrameLayout {
     // the tiles' icons by item (tileView, bentoTile): the battery's and the SoC's take their meter's state colour (iconTint); green, orange and red are states only,
     // so the GPU is teal, not the overlay's green
     private final Map<String, ImageView> tileIcons = new HashMap<>();       // the bento's ON PACE gauge, in the pace's colour
-    private TextView infoLine;        // the bento's driver and state line, under the console mode   // the console mode or frame rate cap pop-up (openControl), null when closed
+    private TextView infoLine;        // the bento's driver and state line, beside the console mode pill   // the console mode or frame rate cap pop-up (openControl), null when closed
     private final Map<String, View> tiles = new HashMap<>();
     private boolean bigTiles;   // Simple's larger tiles (tileView)
 
@@ -145,17 +147,19 @@ public final class StatsView extends FrameLayout {
     private void build() {
         Context base = getContext();
         shown = StatsConfig.parse(PeanutsPrefs.statsShown(base));
+        if (!StatsConfig.match(shown).equals(StatsConfig.SIMPLE)) shown = StatsConfig.preset(StatsConfig.FULL);   // two presets, Simple and Full: a stored Normal or hand-picked set reads as Full
         black = PeanutsPrefs.statsGuard(base, StatsConfig.BLACK);
         shift = PeanutsPrefs.statsGuard(base, StatsConfig.SHIFT);
-        dimLabels = PeanutsPrefs.statsGuard(base, StatsConfig.DIM_LABELS);
+        dimLabels = false;   // no longer an option: the labels are the quiet grey already
         autoDim = PeanutsPrefs.statsGuard(base, StatsConfig.AUTO_DIM);
-        autoOff = PeanutsPrefs.statsGuard(base, StatsConfig.AUTO_OFF);
-        dark = night || black;
+        autoOff = false;   // no longer an option: idle only dims. Black after 30 min without a touch hid the stats in a long session played on the controller
+        dark = true;   // always dark, as the top screen's game menu (dev.peanuts.ingame.Look), whatever the app's theme
         Context c = base;
-        if (dark && !night) {   // a black page takes the dark theme's colours whatever the app's theme: cream text on black
+        if (!night) {   // the dark theme's colours whatever the app's theme
             Configuration cf = new Configuration(base.getResources().getConfiguration());
             cf.uiMode = (cf.uiMode & ~Configuration.UI_MODE_NIGHT_MASK) | Configuration.UI_MODE_NIGHT_YES;
             c = base.createConfigurationContext(cf);
+            Themes.apply(c);   // bn_* read theme attributes (Themes): this night context needs the chosen theme's colours too, else they resolve to magenta
         }
         boolean was = running;
         if (graph != null) graph.live(false);
@@ -174,22 +178,23 @@ public final class StatsView extends FrameLayout {
         warnYellow = dark ? 0xFFFF9F1A : 0xFFB25E00;
         warnRed = dark ? 0xFFFF5A4E : 0xFFC62828;
         good = dark ? 0xFF4CAF50 : 0xFF2E7D32;
-        text = PUi.col(c, R.color.bn_text);
-        text2 = PUi.col(c, R.color.bn_text_2);
-        int cardBg = black ? 0xFF120E0A : PUi.col(c, R.color.bn_card);
-        tileBg = black ? 0xFF0B0806 : PUi.col(c, R.color.bn_bg);
-        track = black ? 0xFF241B10 : PUi.col(c, R.color.bn_tint);
+        // the top screen's game menu's neutral greys (dev.peanuts.ingame.Look), so the two screens read as one: the page the rail's (black: black), the cards the panel's
+        text = Look.TEXT;
+        text2 = Look.QUIET;
+        int cardBg = 0xFF202124;
+        tileBg = Look.ROW;   // the graph and Full's tiles a step lighter than their card, as the panel's controls
+        track = Look.CHIP;   // pills and meters: a step above the tiles (the game menu's version chip)
         labelCol = dimLabels ? blend(text2, cardBg, 0.35f) : text2;   // the words that never change, a step quieter than the numbers
-        // the overlay's group colours where they do not clash here: the CPU's blue was the frame times' too (indigo now); the SoC and the battery shared one orange,
-        // the warning's (pink and teal now), so a hot SoC's meter did not change colour
-        cFps = tone(FrameStats.LABEL_FPS); cGpu = tone(0xFF4DD0C4); cCpu = tone(0xFF8C9EFF); cSoc = tone(0xFFFF8FB1); cBat = tone(0xFF4DD0C4); cMem = tone(FrameStats.LABEL_MEM);
-        setBackgroundColor(black ? Color.BLACK : Color.TRANSPARENT);   // black: over GameScreen's banana pattern too
+        // the meters in the top screen panel's yellow (its sliders); orange and red mean a warning (warnYellow, warnRed); the 1% low line
+        // keeps the frame times' blue
+        cFps = tone(FrameStats.LABEL_FPS); cGpu = cCpu = cSoc = cBat = cMem = Look.YELLOW;   // the top screen panel's sliders
+        setBackgroundColor(black ? Color.BLACK : Look.RAIL);   // the top screen side panel's rail; over GameScreen's banana pattern too
 
         Configuration cf = c.getResources().getConfiguration();
         boolean wide = cf.screenWidthDp >= 600 && cf.screenWidthDp >= cf.screenHeightDp * 1.25f;
         boolean simple = StatsConfig.match(shown).equals(StatsConfig.SIMPLE);
-        // Simple on a wide screen (the Thor's bottom one): cards side by side ("bento"), the frame rate's beside the game's (a medium cover, its name, the console
-        // mode), the four large tiles a row of cards under them, the page filled; on a narrow screen (a phone held upright) one card, stacked, the cover above
+        // Simple on a wide screen (the Thor's bottom one): cards ("bento"), the game's on top (as Full's header), under it the frame rate's and the four large tiles 2 x 2 cards beside it;
+        // the game's card (a medium cover, its name, the console mode) the top third, the page filled; on a narrow screen (a phone held upright) one card, stacked, the cover above
         boolean side = simple && cf.screenWidthDp >= 480, stacked = simple && !side;
         bento = side;
         bigTiles = simple;
@@ -200,21 +205,21 @@ public final class StatsView extends FrameLayout {
         content.setClipToPadding(false);
 
         card = PUi.card(c);
-        if (black) card.setBackground(PUi.round(cardBg, PUi.dp(c, 20), 0xFF221A12, PUi.dp(c, 1)));
+        card.setBackground(PUi.round(cardBg, PUi.dp(c, 20), Look.RAIL_EDGE, PUi.dp(c, 1)));
 
         // the parts: the cover, the name, the pills, the gear
         // the side cover: as large as the card leaves it, at most 192 dp: under the card's height (with its name and pill below) and beside the right column's
         // 260 dp (the frame rate and the 2 x 2 tiles); the Thor's bottom screen (538 x 468 dp) gives the 192
-        int innerW = Math.min(wide ? 640 : 560, cf.screenWidthDp - 2 * (wide ? 24 : 16)) - 36;
-        // the bento's game card is about 62 % of the width, its cover about 42 % of that card, at most 140 dp (the Thor: about 128)
-        int coverDp = side ? Math.max(72, Math.min(140, Math.round(innerW * 0.62f * 0.42f))) : stacked ? 96 : 52;
+        // the bento's game card a third of the page with an 88 dp cover (the rest: the frame rate and the tiles, no empty room in them), Full's header a small cover
+        int coverDp = side ? 88 : stacked ? 96 : 44;
         tile = PUi.tile(c, "?", coverDp);
-        name = PUi.text(c, "", stacked ? 20 : 17, R.color.bn_text, 800);
-        if (simple) name.setMaxLines(side ? 3 : 2); else name.setSingleLine(true);   // the bento's game card has room for a long name in full
+        name = PUi.text(c, "", stacked ? 20 : 17, R.color.bn_text, 500);
+        name.setTextColor(text);
+        if (simple) name.setMaxLines(2); else name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout pills = PUi.row(c);
         live = dot(c, good);
-        LinearLayout livePill = pill(c, live, "LIVE");
+        LinearLayout livePill = pill(c, live, "Live");
         modeText = (TextView) livePill.getChildAt(1);
         livePill.setOnClickListener(v -> openControl(v, true));
         pills.addView(livePill);
@@ -229,23 +234,28 @@ public final class StatsView extends FrameLayout {
         pills.addView(thrPill, gapLeft(c, 6));
         if (!shown.contains(StatsConfig.PILLS)) { drvPill.setVisibility(View.GONE); thrPill.setVisibility(View.GONE); }
         ImageView gear = PUi.iconButton(c, R.drawable.ic_settings, "Stats settings", PUi.Kind.QUIET, v -> { Haptics.play(v, Haptics.Word.TICK); openSheet(true); });
+        android.graphics.drawable.Drawable gs = Look.icon(c, "settings", Look.Ink.MENU);   // the top screen menu's solid icon (pis_settings), else the gear in its grey
+        if (gs != null) gear.setImageDrawable(gs); else gear.setColorFilter(text);
         gear.setAlpha(0.8f);
 
         // the frame rate and its target; ON PACE beside it (on the right, or next to it in Simple)
         LinearLayout big = PUi.row(c);
         big.setGravity(simple ? Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL : Gravity.BOTTOM);
-        TextView fpsView = PUi.text(c, "--", side ? 64 : stacked ? 100 : 52, R.color.bn_accent, 700);
-        fpsView.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        TextView fpsView = PUi.text(c, "--", side ? 72 : stacked ? 100 : 52, R.color.bn_accent, 500);   // Simple: 72 sp, so "120" and FPS fit the Thor's 160 dp card
+        fpsView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, side ? 72 : stacked ? 100 : 52);   // dp, not sp: the number keeps its size with a larger system font
+        fpsView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));   // medium, as the top screen panel
         fpsView.setIncludeFontPadding(false);
         fps = new Num(fpsView, v -> String.format(Locale.ROOT, "%.0f", v), "--", 2f);
         big.addView(fpsView);
         fpsView.setOnClickListener(v -> openControl(v, false));
+        fpsView.setOnLongClickListener(v -> { explain(v, "fps"); return true; });
         // the cap in effect (or the target and "FPS") in a pill, as the header's: it reads as a button (the frame rate cap's pop-up), with a caret while a game runs
         LinearLayout capPill = pill(c, null, null);
         capPill.setGravity(Gravity.CENTER_VERTICAL);
         capPill.setPadding(PUi.dp(c, 10), PUi.dp(c, 4), PUi.dp(c, 10), PUi.dp(c, 4));
-        target = PUi.text(c, "", 15, R.color.bn_text_2, 600);
-        target.setTypeface(Typeface.MONOSPACE);
+        target = PUi.text(c, "", 15, R.color.bn_text_2, 400);
+        target.setTextColor(text2);
+        target.setTypeface(Typeface.DEFAULT);
         target.setTextColor(labelCol);
         target.setIncludeFontPadding(false);
         capPill.addView(target);
@@ -257,10 +267,11 @@ public final class StatsView extends FrameLayout {
         capPill.addView(capCaret, gapLeft(c, 6));
         capPill.setOnClickListener(v -> openControl(v, false));
         // Simple: the pill on a line of its own under the frame rate, centred (beside a 100 sp number it was squeezed to a letter a line)
-        TextView paceView = PUi.text(c, "", 20, R.color.bn_text, 700);
-        paceView.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        TextView paceView = PUi.text(c, "", 20, R.color.bn_text, 500);
+        paceView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));   // medium, as the top screen panel
         paceView.setIncludeFontPadding(false);
         pace = new Num(paceView, v -> Math.round(v) + "%", "\u2014", 3f);
+        paceView.setOnLongClickListener(v -> { explain(v, "pace"); return true; });
         View fpsBlock = big;
         if (side) {   // the bento's frame rate card: the cap pill on top, the number with a small "FPS" beside it, ON PACE under it with its gauge
             LinearLayout col = column(c);
@@ -275,7 +286,7 @@ public final class StatsView extends FrameLayout {
             col.addView(big, PUi.wrap());
             col.addView(new View(c), new LinearLayout.LayoutParams(1, 0, 1f));
             LinearLayout paceRow = PUi.row(c);
-            android.graphics.drawable.Drawable g = Icons.get(c, "gauge", Icons.Ink.NORMAL);
+            android.graphics.drawable.Drawable g = Icons.get(c, "gauge", Icons.Ink.MENU);
             if (g != null) {
                 paceIcon = new ImageView(c);
                 paceIcon.setImageDrawable(g.mutate());
@@ -283,7 +294,7 @@ public final class StatsView extends FrameLayout {
             }
             paceView.setTextSize(18);
             paceRow.addView(paceView, paceRow.getChildCount() > 0 ? gapLeft(c, 6) : PUi.wrap());
-            paceRow.addView(label(c, "ON PACE"), gapLeft(c, 6));
+            paceRow.addView(label(c, "On pace"), gapLeft(c, 6));
             col.addView(paceRow, PUi.wrap());
             fpsBlock = col;
         } else if (simple) {
@@ -292,20 +303,22 @@ public final class StatsView extends FrameLayout {
             col.addView(big);
             PUi.add(col, capPill, 8, PUi.wrap());
             fpsBlock = col;
-        } else {
-            LinearLayout.LayoutParams tl = gapLeft(c, 8);
-            tl.bottomMargin = PUi.dp(c, 4);
-            big.addView(capPill, tl);
+        } else {   // Full: the number with the cap pill under it, at the graph's left
+            LinearLayout col = column(c);
+            col.addView(big, PUi.wrap());
+            PUi.add(col, capPill, 6, PUi.wrap());
+            fpsBlock = col;
         }
-        if (!simple) big.addView(PUi.spacer(c));
+        View paceBox = null;   // Full: under the graph, with the frame time and the 1% low
         if (shown.contains(StatsConfig.PACE)) {
             LinearLayout pc = column(c);
-            pc.setGravity(Gravity.END);
+            pc.setGravity(simple ? Gravity.END : Gravity.START);
+            if (!simple) paceView.setTextSize(16);
             pc.addView(paceView, PUi.wrap());
-            PUi.add(pc, label(c, "ON PACE"), 3, PUi.wrap());   // wrap: a match_parent child in a wrap_content column is cut to its sibling's width
-            LinearLayout.LayoutParams pl = simple ? gapLeft(c, 20) : PUi.wrap();
-            pl.bottomMargin = PUi.dp(c, simple ? 12 : 4);
-            big.addView(pc, pl);
+            PUi.add(pc, label(c, "On pace"), 3, PUi.wrap());   // wrap: a match_parent child in a wrap_content column is cut to its sibling's width
+            LinearLayout.LayoutParams pl = gapLeft(c, 20);
+            pl.bottomMargin = PUi.dp(c, 12);
+            if (simple) big.addView(pc, pl); else paceBox = pc;
         }
 
         // PEANUTS(plus): under the frame rate (the GAME's frames a second), one line: the frames the panel showed a second, the judder of their time on screen, the
@@ -316,50 +329,45 @@ public final class StatsView extends FrameLayout {
         honest.setTextColor(labelCol);
         { LinearLayout fb = column(c); fb.addView(fpsBlock, PUi.wrap()); PUi.add(fb, honest, 4, PUi.wrap()); fpsBlock = fb; }
 
-        // the graph, its legend and its span; a tap switches 2 s / 30 s
+        // the graph, flat on the card, and its span alone under it (no legend, no scale); a tap switches 30 s / 2 s
         graph = new Graph(c);
+        graph.longView = !PeanutsPrefs.statsGraphLive(c);   // the sheet's GRAPH: where it opens
         LinearLayout gbox = null;
         if (shown.contains(StatsConfig.GRAPH)) {
             gbox = column(c);
-            gbox.setBackground(PUi.round(tileBg, PUi.dp(c, 10), 0, 0));
-            gbox.setPadding(PUi.dp(c, 6), PUi.dp(c, 6), PUi.dp(c, 6), PUi.dp(c, 4));
             gbox.addView(graph, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, PUi.dp(c, 66)));
-            LinearLayout legend = PUi.row(c);
-            TextView key = PUi.text(c, legendText(), 11, R.color.bn_text_2, 500);
-            key.setTypeface(Typeface.MONOSPACE);
-            key.setSingleLine(true);
-            legend.addView(key, PUi.wrap());
-            legend.addView(PUi.spacer(c));
-            graphNote = PUi.text(c, "", 11, R.color.bn_text_2, 500);
-            graphNote.setTypeface(Typeface.MONOSPACE);
+            graphNote = PUi.text(c, "", 11, R.color.bn_text_2, 400);
             graphNote.setSingleLine(true);
             graphNote.setTextColor(labelCol);
-            legend.addView(graphNote, PUi.wrap());
-            PUi.add(gbox, legend, 3);
+            PUi.add(gbox, graphNote, 3, PUi.wrap());
             gbox.setOnClickListener(v -> { Haptics.play(v, Haptics.Word.TICK); graph.toggle(); frameStats(); });
-            gbox.setContentDescription("Frame-time graph. Tap for the last 30 seconds or the last 2.");
+            gbox.setContentDescription("Frame-time graph. Tap to switch between Live and Last 30 s.");
         } else graphNote = new TextView(c);   // not shown: the tick writes to a view that is not on the page
 
         // the tiles: every one made, the shown ones (StatsConfig.tiles) laid out in rows of four at most, or two (Simple's 2 x 2)
         mGpu = new Meter(c); mCpu = new Meter(c); mSoc = new Meter(c); mBat = new Meter(c); mRam = new Meter(c);
-        frame = new Num(tileView(c, StatsConfig.FRAME, "FRAME", cFps, null), v -> unit(String.format(Locale.ROOT, "%.1f", v), " ms"), "\u2014", 1f);
-        vLow = tileView(c, StatsConfig.LOW, "1% LOW", cFps, null);
+        frame = new Num(tileView(c, StatsConfig.FRAME, "Frame", cFps, null), v -> unit(String.format(Locale.ROOT, "%.1f", v), " ms"), "\u2014", 1f);
+        vLow = tileView(c, StatsConfig.LOW, "1% low", cFps, null);
         gpu = new Num(tileView(c, StatsConfig.GPU, "GPU", cGpu, mGpu), v -> {
             int mhz = device.gpuMhz();
             return unit(Math.round(v) + "%", mhz > 0 ? " " + mhz + "MHz" : "");
         }, "\u2014", 5f);
         vCpu = tileView(c, StatsConfig.CPU, "CPU", cCpu, mCpu);
-        soc = new Num(tileView(c, StatsConfig.SOC, "TEMP", cSoc, mSoc), v -> Math.round(v) + "\u00B0", "\u2014", 2f);
-        vBat = tileView(c, StatsConfig.BAT, "BATTERY", cBat, mBat);
+        soc = new Num(tileView(c, StatsConfig.SOC, "Temp", cSoc, mSoc), v -> Math.round(v) + "\u00B0", "\u2014", 2f);
+        vBat = tileView(c, StatsConfig.BAT, "Battery", cBat, mBat);
         watts = new Num(vBat, v -> unit((wasCharging ? "+" : "") + String.format(Locale.ROOT, "%.1f", v), "W"), "\u2014", 0.5f);
-        vRam = tileView(c, StatsConfig.RAM, "GAME RAM", cMem, mRam);
+        vRam = tileView(c, StatsConfig.RAM, "Game RAM", cMem, mRam);
         Meter none = new Meter(c);
-        vRun = tileView(c, StatsConfig.RUN, "THIS RUN", PUi.col(c, R.color.bn_banana), none);
+        vRun = tileView(c, StatsConfig.RUN, "This run", PUi.col(c, R.color.bn_banana), none);
         none.setVisibility(View.INVISIBLE);   // no meter, but its room: the clock lines up with its neighbours
         List<String> shownTiles = StatsConfig.tiles(shown, device.hasGpu(), device.cpuKHz() > 0);
+        List<String> gridTiles = new java.util.ArrayList<>(shownTiles);
+        if (!simple) { gridTiles.remove(StatsConfig.FRAME); gridTiles.remove(StatsConfig.LOW); }   // Full: those two are with the pace, under the graph
         LinearLayout grid = column(c);
         int gap = PUi.dp(c, simple ? 8 : 7);
-        for (List<String> row : simple ? StatsConfig.pairs(shownTiles) : StatsConfig.rows(shownTiles)) {
+        List<List<String>> gridRows = new java.util.ArrayList<>();   // Simple two a row; Full three (the hardware, small)
+        for (int i = 0; i < gridTiles.size(); i += simple ? 2 : 3) gridRows.add(gridTiles.subList(i, Math.min(gridTiles.size(), i + (simple ? 2 : 3))));
+        for (List<String> row : gridRows) {
             LinearLayout r = PUi.row(c);
             r.setGravity(Gravity.FILL_VERTICAL);
             for (int i = 0; i < row.size(); i++) {
@@ -367,7 +375,7 @@ public final class StatsView extends FrameLayout {
                 if (i > 0) lp.leftMargin = gap;
                 r.addView(tiles.get(row.get(i)), lp);
             }
-            if (simple && row.size() == 1) r.setWeightSum(2);   // an odd last tile keeps its half
+            if (row.size() < (simple ? 2 : 3)) r.setWeightSum(simple ? 2 : 3);   // a short last row keeps the tiles' width
             LinearLayout.LayoutParams rl = PUi.fill();
             if (grid.getChildCount() > 0) rl.topMargin = gap;
             grid.addView(r, rl);
@@ -388,45 +396,41 @@ public final class StatsView extends FrameLayout {
             gameCard.addView(tile);
             LinearLayout info = column(c);
             info.addView(name);
-            // the console mode pill larger here: the bento's one button for it, beside a 128 dp cover
-            modeText.setTextSize(14);
-            livePill.setPadding(PUi.dp(c, 12), PUi.dp(c, 7), PUi.dp(c, 14), PUi.dp(c, 7));
-            live.setLayoutParams(new LinearLayout.LayoutParams(PUi.dp(c, 8), PUi.dp(c, 8)));
-            live.setBackground(PUi.round(good, PUi.dp(c, 4), 0, 0));
-            ((LinearLayout.LayoutParams) modeText.getLayoutParams()).leftMargin = PUi.dp(c, 7);
-            PUi.add(info, pills, 10, PUi.wrap());
-            infoLine = label(c, "");   // the driver and the state (chips), as the pills Simple leaves out
+            pills.setGravity(Gravity.CENTER_VERTICAL);
+            infoLine = label(c, "");   // the driver and the state (chips), as the pills Simple leaves out, beside the console mode pill: one line
             infoLine.setSingleLine(true);
             infoLine.setEllipsize(TextUtils.TruncateAt.END);
-            PUi.add(info, infoLine, 8);
+            pills.addView(infoLine, gapLeft(c, 10));
+            PUi.add(info, pills, 4);
             LinearLayout.LayoutParams il = PUi.weight();
-            il.leftMargin = PUi.dp(c, 14);
+            il.leftMargin = PUi.dp(c, 12);
             gameCard.addView(info, il);
-            FrameLayout withGear = new FrameLayout(c);   // the gear in the game card's corner, over it
-            withGear.addView(gameCard, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            FrameLayout.LayoutParams gp = new FrameLayout.LayoutParams(PUi.dp(c, 36), PUi.dp(c, 36), Gravity.TOP | Gravity.END);
-            gp.topMargin = gp.rightMargin = PUi.dp(c, 4);
-            withGear.addView(gear, gp);
-            LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 62);
-            gl.leftMargin = gapB;
-            top.addView(withGear, gl);
-            bento.addView(top, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.8f));   // the tiles' row as tall as they need, the cards the rest
-            // the tiles: one row of cards (each tile's own background made a card's)
-            LinearLayout row = PUi.row(c);
+            gameCard.addView(gear, new LinearLayout.LayoutParams(PUi.dp(c, 36), PUi.dp(c, 36)));
+            View withGear = gameCard;
+            // the tiles: 2 x 2 cards beside the frame rate's (each tile's own background made a card's)
+            LinearLayout tileCol = column(c), row = null;
             for (int i = 0; i < shownTiles.size(); i++) {
                 View t = tiles.get(shownTiles.get(i));
                 if (t.getParent() != null) ((ViewGroup) t.getParent()).removeView(t);   // the grid above took them first
                 t.setBackground(bentoBack(c, black, cardBg));
                 bentoTile(c, shownTiles.get(i), (LinearLayout) t);
+                if (i % 2 == 0) {
+                    row = PUi.row(c);
+                    LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+                    if (i > 0) rl.topMargin = gapB;
+                    tileCol.addView(row, rl);
+                }
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1);
-                if (i > 0) lp.leftMargin = gapB;
+                if (i % 2 > 0) lp.leftMargin = gapB;
                 row.addView(t, lp);
             }
-            if (row.getChildCount() > 0) {
-                LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-                rl.topMargin = gapB;
-                bento.addView(row, rl);
-            }
+            LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 62);
+            gl.leftMargin = gapB;
+            top.addView(tileCol, gl);
+            bento.addView(withGear, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.5f));   // the game's card on top, a third of the page
+            LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+            tl.topMargin = gapB;
+            bento.addView(top, tl);
             box = bento;
         } else {
             LinearLayout top = PUi.row(c);
@@ -440,29 +444,47 @@ public final class StatsView extends FrameLayout {
             gl.gravity = Gravity.TOP;
             top.addView(gear, gl);
             card.addView(top);
-            PUi.add(card, fpsBlock, stacked ? 18 : 14);
-            if (gbox != null) PUi.add(card, gbox, 10);
-            if (grid.getChildCount() > 0) PUi.add(card, grid, stacked ? 18 : 9);
+            if (simple) {   // a phone held upright: one card, stacked
+                PUi.add(card, fpsBlock, 18);
+                if (gbox != null) PUi.add(card, gbox, 10);
+                if (grid.getChildCount() > 0) PUi.add(card, grid, 18);
+            } else {
+                // what says how the game runs together: the frame rate beside its graph, the pace, the frame time and the 1% low under the graph; then the
+                // hardware, small, under a hairline
+                LinearLayout mid = PUi.row(c);
+                LinearLayout.LayoutParams fl = PUi.wrap();
+                fl.gravity = Gravity.CENTER_VERTICAL;
+                mid.addView(fpsBlock, fl);
+                LinearLayout right = column(c);
+                if (gbox != null) {   // the card fills the page: the graph takes the height the rest leaves (at least its 66 dp)
+                    graph.setMinimumHeight(PUi.dp(c, 66));
+                    graph.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                    right.addView(gbox, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                }
+                LinearLayout paceLine = PUi.row(c);
+                for (View v : new View[] {paceBox, shown.contains(StatsConfig.FRAME) ? tiles.get(StatsConfig.FRAME) : null, shown.contains(StatsConfig.LOW) ? tiles.get(StatsConfig.LOW) : null})
+                    if (v != null) paceLine.addView(v, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                if (paceLine.getChildCount() > 0) PUi.add(right, paceLine, gbox != null ? 6 : 0);
+                LinearLayout.LayoutParams rp = PUi.weight();
+                rp.leftMargin = PUi.dp(c, 16);
+                rp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                mid.addView(right, rp);
+                LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+                ml.topMargin = PUi.dp(c, 14);
+                card.addView(mid, ml);
+                if (grid.getChildCount() > 0) {
+                    View hair = new View(c);
+                    hair.setBackgroundColor(Look.RAIL_EDGE);
+                    PUi.add(card, hair, 14, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, PUi.dp(c, 1)));
+                    PUi.add(card, grid, 10);
+                }
+            }
         }
 
-        // Simple fills the screen's height, its parts centred in the card; the others are as tall as their parts, centred on the screen
+        // every preset fills the page's height: Simple's parts centred in its card, Full's graph takes what the rest leaves
         if (simple && !side) card.setGravity(Gravity.CENTER_VERTICAL);
-        content.addView(new Capped(c, PUi.dp(c, wide ? 640 : 560), box, simple),
-                new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, simple ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
-        // the build tag: small, bottom right, in content's bottom padding (below the card, never over it; content draws outside its padding), a child of content so
-        // the pixel shifter moves it with the page
-        buildTag = new TextView(c);
-        buildTag.setTextSize(10);
-        buildTag.setTextColor(labelCol);
-        buildTag.setTypeface(Typeface.MONOSPACE);
-        buildTag.setSingleLine(true);
-        buildTag.setIncludeFontPadding(false);
-        buildTag.setPadding(PUi.dp(c, 4), 0, PUi.dp(c, 4), 0);
-        buildTag.setText(buildTagText);
-        buildTag.setVisibility(buildTagText == null ? View.GONE : View.VISIBLE);
-        FrameLayout.LayoutParams tagLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END);
-        tagLp.bottomMargin = -pad + PUi.dp(c, 2);   // the tag (about 12 dp) fits in the padding (16 or 24 dp) under the card
-        content.addView(buildTag, tagLp);
+        content.addView(new Capped(c, PUi.dp(c, wide ? 640 : 560), box, true),   // every preset fills the page's height
+                new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
         addView(content, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (dev.peanuts.ingame.BottomMenu.on(getContext())) content.addView(dev.peanuts.ingame.BottomMenu.grip(getContext()));   // the menu's grip: a swipe up opens it; it moves with the pixel shifter
         sheet = sheet(c);
@@ -470,7 +492,7 @@ public final class StatsView extends FrameLayout {
         addView(sheet, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         dim = new View(c);
         dim.setBackgroundColor(Color.BLACK);
-        dim.setAlpha(stage == 0 ? 0f : stage == 1 ? dimAlpha() : 1f);
+        dim.setAlpha(stage == 0 ? veil() : stage == 1 ? dimAlpha() : 1f);
         dim.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         addView(dim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         ember = new View(c);   // black after 30 min: a small dot that moves, so the page is seen to be there
@@ -552,11 +574,14 @@ public final class StatsView extends FrameLayout {
         stage = 0;
         graph.live(graphRuns());
         ember.setVisibility(View.GONE);
-        dim.animate().alpha(0f).setDuration(Motion.on() ? Motion.ENTER : 0).start();
+        dim.animate().alpha(veil()).setDuration(Motion.on() ? Motion.ENTER : 0).start();
         frameStats();   // the numbers it shows at once are now, not from when it went black
     }
 
-    private float dimAlpha() { return dark ? 0.65f : 0.55f; }
+    private float dimAlpha() { return Math.max(veil(), dark ? 0.65f : 0.55f); }
+
+    /** The sheet's brightness: the black veil over the lit page */
+    private float veil() { return 1f - PeanutsPrefs.statsBrightness(getContext()) / 100f; }
 
     /**
      * Whether the graph draws on its own (30 a second): while the page is shown and lit, and the GPU has room. With the GPU 85 % busy or more for two readings
@@ -629,7 +654,7 @@ public final class StatsView extends FrameLayout {
         // as on pace against its own median), else the median
         float tgt = aim > 0 ? 1000f / aim : med;
         fps.set(rate);
-        // the pill names the cap in effect while a game runs ("120 FPS", "GAME OWNED": what its pop-up changes), else the target the frames are measured against
+        // the pill names the cap in effect while a game runs ("120 FPS", "Game owned": what its pop-up changes), else the target the frames are measured against
         boolean named = h != null && cap != -1;
         target.setText(named ? capText(h) : aim > 0 ? "/" + aim : "");
         capUnit.setVisibility(named ? View.GONE : View.VISIBLE);
@@ -637,7 +662,7 @@ public final class StatsView extends FrameLayout {
         paceNow = fresh ? GameStats.onPace(frames, n, PACE_FRAMES, tgt) : Float.NaN;
         pace.set(paceNow * 100f);
         pace.view.setTextColor(Float.isNaN(paceNow) ? text2 : paceNow >= 0.9f ? good : paceNow >= 0.75f ? warnYellow : warnRed);
-        if (paceIcon != null) paceIcon.setColorFilter(pace.view.getCurrentTextColor());   // the bento's gauge in the pace's colour
+        if (paceIcon != null) { int pc = pace.view.getCurrentTextColor(); if (pc == warnYellow || pc == warnRed) paceIcon.setColorFilter(pc); else paceIcon.clearColorFilter(); }   // the bento's gauge: a warning's colour
         float ft = Float.isNaN(rate) ? Float.NaN : 1000f / rate;
         frame.set(ft);
         frame.view.setTextColor(Float.isNaN(ft) || Float.isNaN(tgt) ? text : warn(FrameStats.level(ft, tgt)));
@@ -646,12 +671,12 @@ public final class StatsView extends FrameLayout {
         vRun.setText(GameStats.clock(SystemClock.elapsedRealtime() - startedAt));
         graph.aim(tgt, Float.isNaN(low) ? Float.NaN : 1000f / low);
         honest(fresh, rate);
-        if (graph.longView) graphNote.setText(PUi.joined("last 30 s", "worst per ½ s"));
+        if (graph.longView) graphNote.setText("Last 30 s");
         else {
             int shownBars = Math.min(BARS, n);
             float span = 0f;
             for (int i = n - shownBars; i < n; i++) span += frames[i];
-            graphNote.setText(shownBars == 0 ? "waiting for frames" : PUi.joined(String.format(Locale.ROOT, "last %.1f s", span / 1000f), "ms"));
+            graphNote.setText(shownBars == 0 ? "Waiting for frames" : "Live");
         }
     }
 
@@ -693,10 +718,10 @@ public final class StatsView extends FrameLayout {
         float cap = device.cpuCap();
         vCpu.setText(cur <= 0 ? "—" : unit(String.format(Locale.ROOT, "%.1f", cur / 1e6f), max > 0 ? String.format(Locale.ROOT, "/%.1fGHz", max / 1e6f) : "GHz"));
         // the cap (scaling_max_freq) is information, not a warning: a performance mode sets it as well as heat (slowStats)
-        ((TextView) vCpu.getTag()).setText(!Float.isNaN(cap) && cap < 0.99f ? "CPU CAP " + Math.round(cap * 100) + "%" : "CPU");
+        ((TextView) vCpu.getTag()).setText(!Float.isNaN(cap) && cap < 0.99f ? "CPU cap " + Math.round(cap * 100) + "%" : "CPU");
         mCpu.set(cur > 0 && max > 0 ? (float) cur / max : 0f, cCpu);
         int mode = Bridge.opModeSafe();   // the in-game panel can change it while the game runs
-        modeText.setText((mode == 1 ? "DOCKED" : mode == 0 ? "HANDHELD" : "LIVE") + (GameControls.host() != null && GameControls.host().consoleMode() >= 0 ? " \u25BE" : ""));
+        modeText.setText((mode == 1 ? "Docked" : mode == 0 ? "Handheld" : "Live") + (GameControls.host() != null && GameControls.host().consoleMode() >= 0 ? " \u25BE" : ""));
         state();
         if (infoLine != null) infoLine.setText(cause >= 0 ? PUi.joined(driver.getText(), thrText.getText()) : driver.getText());   // PEANUTS: PUi.joined, not a middle dot (test_separators)
     }
@@ -719,7 +744,7 @@ public final class StatsView extends FrameLayout {
     private void slowStats() {
         Context c = getContext();
         String d = Hud.driverName();
-        driver.setText(d == null ? "" : d.toUpperCase(Locale.ROOT));
+        driver.setText(d == null ? "" : d);
         ((View) driver.getParent()).setVisibility(d == null || !shown.contains(StatsConfig.PILLS) ? View.GONE : View.VISIBLE);
 
         PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
@@ -739,7 +764,7 @@ public final class StatsView extends FrameLayout {
         mSoc.peak(socPeak == SocTemp.NONE ? -1f : socPeak / 100f);
         // the peak named when it is 3 degrees above now: a run that warmed and cooled again
         boolean peaked = t != SocTemp.NONE && socPeak >= t + 3;
-        ((TextView) soc.view.getTag()).setText(bento ? (peaked ? "\u25B2" + socPeak + "\u00B0 PEAK" : "NOW") : peaked ? "TEMP \u25B2" + socPeak + "\u00B0" : "TEMP");
+        ((TextView) soc.view.getTag()).setText(bento ? (peaked ? "\u25B2" + socPeak + "\u00B0 peak" : "Now") : peaked ? "Temp \u25B2" + socPeak + "\u00B0" : "Temp");
 
         battery(c);
         memory(c);
@@ -766,7 +791,7 @@ public final class StatsView extends FrameLayout {
             mv = b.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1);
             charging = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL || b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
         }
-        if (level < 0) { watts.set(Float.NaN); lab.setText("BATTERY"); mBat.set(0f, good); iconTint(StatsConfig.BAT, good); return; }
+        if (level < 0) { watts.set(Float.NaN); lab.setText("Battery"); mBat.set(0f, good); iconTint(StatsConfig.BAT, good); return; }
         BatteryManager bm = (BatteryManager) c.getSystemService(Context.BATTERY_SERVICE);
         float amps = bm == null ? Float.NaN : GameStats.amps(bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
         long charge = bm == null ? -1 : bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
@@ -776,14 +801,14 @@ public final class StatsView extends FrameLayout {
         wasCharging = charging;
         if (!Float.isNaN(amps)) ampsAvg = Float.isNaN(ampsAvg) ? amps : ampsAvg + (amps - ampsAvg) * 0.3f;   // about 6 s to settle
         float w = GameStats.watts(ampsAvg, mv);
-        mBat.set(level / 100f, level <= 15 ? warnRed : level <= 30 ? warnYellow : good);
+        mBat.set(level / 100f, level <= 15 ? warnRed : level <= 30 ? warnYellow : cBat);
         iconTint(StatsConfig.BAT, level <= 15 ? warnRed : level <= 30 ? warnYellow : good);
         int left = charging ? -1 : GameStats.minutesLeftAt(charge, ampsAvg);
         if (!charging && left < 0) left = GameStats.minutesLeft(level, GameStats.drainPerHour(batFrom, batFromAt, level, now));
         String until = charging || left < 0 ? "" : GameStats.shortDuration(left);
         if (Float.isNaN(w)) {   // no current on this phone: the level is the value, as before
             watts.clear(level + "%");
-            lab.setText(charging ? "CHARGING" : left < 0 ? "BATTERY" : PUi.joined("BAT", until));
+            lab.setText(charging ? "Charging" : left < 0 ? "Battery" : PUi.joined("Bat", until));
         } else {
             watts.set(w);
             lab.setText(charging ? level + "% ⚡︎" : PUi.joined(level + "%", until));
@@ -846,6 +871,43 @@ public final class StatsView extends FrameLayout {
         }
     }
 
+    // ---- the guide: what each number means, in the sheet and on a long press of its tile ----
+
+    private static final String[][] GUIDE = {
+            {"fps", "FPS", "Frames each second. The pill under it sets the frame rate cap.", "Frames each second. The pill sets the cap."},
+            {"pace", "On pace", "The share of the latest frames that came on time. 90 % or more feels smooth.", "Frames on time. 90 % or more feels smooth."},
+            {StatsConfig.FRAME, "Frame", "How long one frame takes. 16.7 ms is 60 FPS; lower is faster.", "Time per frame. 16.7 ms is 60 FPS."},
+            {StatsConfig.LOW, "1% low", "The frame rate of the slowest 1 % of frames. Close to the FPS means no stutter.", "Slowest 1 % of frames. Close to FPS: no stutter."},
+            {StatsConfig.GPU, "GPU", "How busy the graphics chip is, its clock, and the video memory the game uses (VRAM).", "Graphics chip load, clock and VRAM."},
+            {StatsConfig.CPU, "CPU", "The main cores' clock now and at most. CPU cap: how far the system lets them run.", "Main cores' clock. Cap: what the system allows."},
+            {StatsConfig.SOC, "Temp", "The chip's temperature. The ▲ number is the highest this run.", "Chip temperature; ▲ is this run's highest."},
+            {StatsConfig.BAT, "Power", "The battery's charge, or the power drawn in watts, and the time left.", "Charge or watts, and time left."},
+            {StatsConfig.RAM, "RAM", "The memory the game uses, and the phone's memory in use of all of it.", "Game memory, and the phone's in use."},
+            {StatsConfig.RUN, "Time", "How long this game has been running.", "How long this game has run."},
+    };
+
+    /** A tile's line of the guide in a pop-up, as the console mode's; a tap anywhere closes it */
+    private void explain(View from, String key) {
+        for (String[] g : GUIDE) if (g[0].equals(key) && popup == null) {
+            Haptics.play(from, Haptics.Word.TICK);
+            Context c = getContext();
+            FrameLayout scrim = new FrameLayout(c);
+            scrim.setBackgroundColor(0x99000000);
+            scrim.setOnClickListener(v -> closeControl());
+            LinearLayout box = column(c);
+            int p = PUi.dp(c, 16);
+            box.setPadding(p, p, p, p);
+            box.setBackground(PUi.round(0xFF202124, PUi.dp(c, 16), track, PUi.dp(c, 1)));
+            box.addView(section(c, g[1]));
+            TextView t = PUi.text(c, g[2], 15, R.color.bn_text, 400);
+            t.setTextColor(text);
+            PUi.add(box, t, 8);
+            scrim.addView(box, new FrameLayout.LayoutParams(Math.min(PUi.dp(c, 360), getWidth() - 2 * PUi.dp(c, 24)), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+            popup = scrim;
+            addView(scrim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+    }
+
     // ---- the console mode and frame rate cap pop-ups ----
 
     /** A centred pop-up over the page: Docked / Handheld ({@code mode}) or the frame rate caps (GameControls); a pick applies at once and closes it, a tap outside closes it */
@@ -862,57 +924,46 @@ public final class StatsView extends FrameLayout {
         LinearLayout box = column(c);
         int p = PUi.dp(c, 16);
         box.setPadding(p, p, p, p);
-        box.setBackground(PUi.round(black ? 0xFF1A140E : PUi.col(c, R.color.bn_card), PUi.dp(c, 16), track, PUi.dp(c, 1)));   // a hairline in the tiles' colour sets it off the page
+        box.setBackground(PUi.round(0xFF202124, PUi.dp(c, 16), track, PUi.dp(c, 1)));   // a hairline in the tiles' colour sets it off the page
         box.setClickable(true);   // a tap on the box is not a tap outside
-        box.addView(section(c, mode ? "CONSOLE MODE" : "FRAME RATE CAP"));
+        box.addView(section(c, mode ? "Console mode" : "Frame rate cap"));
         if (mode) {
             int cur = h.consoleMode();
-            LinearLayout row = PUi.row(c);
-            String[] names = {"Docked", "Handheld"};
-            for (int i = 0; i < 2; i++) {
-                int m = i;
-                row.addView(choice(c, names[i], m == cur, cur >= 0, v -> { h.consoleMode(m); modeText.setText((m == 0 ? "DOCKED" : "HANDHELD") + " \u25BE"); closeControl(); }), weighted(c, i));
-            }
-            PUi.add(box, row, 8);
+            PUi.add(box, choices(c, new String[] {"Docked", "Handheld"}, cur, new boolean[] {cur >= 0, cur >= 0},
+                    m -> { h.consoleMode(m); modeText.setText((m == 0 ? "Docked" : "Handheld") + " \u25BE"); closeControl(); }), 8);
             if (cur < 0) { TextView n = PUi.small(c, "This game's Resolution sets the mode (Game settings)."); n.setTextColor(labelCol); PUi.add(box, n, 8); }
         } else {
             int[] caps = h.caps();
-            int cur = h.cap();
-            LinearLayout row = null;
-            for (int i = 0; i < caps.length; i++) {
-                if (i % 3 == 0) { row = PUi.row(c); PUi.add(box, row, i == 0 ? 8 : 6); }
-                int v0 = caps[i];
-                row.addView(choice(c, h.capLabel(v0), v0 == cur, h.capOffered(v0), v -> {
-                    h.cap(v0);
-                    target.setText(capText(h));
-                    closeControl();
-                    // a pick the game takes only at its next start (to or from Game owned, a limited game's 120): the pop-up opens again with its note,
-                    // "Restart the game to apply 60 fps.", so the game running on at its old rate does not read as the pick not taken
-                    if (h.capRunning() != h.cap()) openControl(from, false);
-                }), weighted(c, i % 3));
-            }
-            for (int i = caps.length % 3; i != 0 && i < 3; i++) {   // the last row's empty places keep the widths; 1 px high: a bare View takes all the height it is offered
-                LinearLayout.LayoutParams lp = weighted(c, i);
-                lp.height = 1;
-                row.addView(new View(c), lp);
-            }
+            int cur = h.cap(), at = -1;
+            String[] labels = new String[caps.length];
+            boolean[] offered = new boolean[caps.length];
+            for (int i = 0; i < caps.length; i++) { labels[i] = h.capLabel(caps[i]); offered[i] = h.capOffered(caps[i]); if (caps[i] == cur) at = i; }
+            PUi.add(box, choices(c, labels, at, offered, i -> {
+                h.cap(caps[i]);
+                target.setText(capText(h));
+                closeControl();
+                // a pick the game takes only at its next start (to or from Game owned, a limited game's 120): the pop-up opens again with its note,
+                // "Restart the game to apply 60 fps.", so the game running on at its old rate does not read as the pick not taken
+                if (h.capRunning() != h.cap()) openControl(from, false);
+            }), 8);
             String note = h.capNote();
             if (note != null) { TextView n = PUi.small(c, note); n.setTextColor(labelCol); PUi.add(box, n, 8); }
         }
+        PanelPolish.apply(box);   // as the top screen panel's choices: up to 4 short ones one track, more a list with round marks
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(Math.min(PUi.dp(c, 360), getWidth() - 2 * PUi.dp(c, 24)), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         scrim.addView(box, lp);
         popup = scrim;
         addView(scrim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
-    /** The cap pill's text: the cap the game runs at ("120 FPS", "GAME OWNED"), and the picked one while it waits for a restart ("120 \u2192 90 FPS", "60 FPS \u2192 GAME") */
+    /** The cap pill's text: the cap the game runs at ("120 FPS", "Game owned"), and the picked one while it waits for a restart ("120 \u2192 90 FPS", "60 FPS → Game") */
     private static String capText(GameControls.Host h) {
-        if (h.heldForHeat()) return "30 FPS (HOT)";   // held for heat: its pop-up's line says until when
+        if (h.heldForHeat()) return "30 FPS (hot)";   // held for heat: its pop-up's line says until when
         int run = h.capRunning(), picked = h.cap();
-        String a = h.capLabel(run).toUpperCase(Locale.ROOT);
+        String a = h.capLabel(run).replace("fps", "FPS");
         if (picked == run || picked == -1) return a;
-        String b = h.capLabel(picked).toUpperCase(Locale.ROOT).replace("GAME OWNED", "GAME");
-        a = a.replace("GAME OWNED", "GAME");
+        String b = h.capLabel(picked).replace("fps", "FPS").replace("Game owned", "Game");
+        a = a.replace("Game owned", "Game");
         if (a.endsWith(" FPS") && b.endsWith(" FPS")) a = a.substring(0, a.length() - 4);   // one unit for both: "120 \u2192 90 FPS"
         return a + " \u2192 " + b;
     }
@@ -924,28 +975,29 @@ public final class StatsView extends FrameLayout {
         touchedAt = SystemClock.elapsedRealtime();
     }
 
-    /** One option of a pop-up, in the sheet's PRESET style; {@code enabled} false: greyed out, no tap */
-    private TextView choice(Context c, String label, boolean on, boolean enabled, View.OnClickListener l) {
-        TextView b = PUi.text(c, label, 13, on ? R.color.bn_on_banana : R.color.bn_text, 700);
-        b.setGravity(Gravity.CENTER);
-        b.setSingleLine(true);
-        b.setPadding(PUi.dp(c, 6), PUi.dp(c, 10), PUi.dp(c, 6), PUi.dp(c, 10));
-        b.setBackground(PUi.round(on ? PUi.col(c, R.color.bn_banana) : track, PUi.dp(c, 10), 0, 0));
-        if (!enabled) b.setAlpha(0.35f);
-        else b.setOnClickListener(v -> { Haptics.play(v, Haptics.Word.CLICK); l.onClick(v); });
-        return b;
-    }
-
-    private static LinearLayout.LayoutParams weighted(Context c, int i) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-        if (i > 0) lp.leftMargin = PUi.dp(c, 6);
-        return lp;
+    /** A pop-up's choices, PanelPolish styles them; {@code enabled} false: greyed out, no tap */
+    private android.widget.RadioGroup choices(Context c, String[] labels, int picked, boolean[] enabled, java.util.function.IntConsumer pick) {
+        android.widget.RadioGroup g = new android.widget.RadioGroup(c);
+        for (int i = 0; i < labels.length; i++) {
+            int k = i;
+            android.widget.RadioButton b = new android.widget.RadioButton(c);
+            b.setId(View.generateViewId());
+            b.setText(labels[i]);
+            b.setTextSize(15);
+            b.setTextColor(enabled[i] ? text : text2);
+            g.addView(b);
+            b.setChecked(i == picked);
+            b.setEnabled(enabled[i]);
+            b.setOnClickListener(v -> { Haptics.play(v, Haptics.Word.CLICK); pick.accept(k); });
+        }
+        return g;
     }
 
     // ---- the settings sheet ----
 
     private void openSheet(boolean on) {
         sheetOpen = on;
+        if (guideBack != null) guideBack.run();   // it opens on the settings, not on the guide left open
         sheet.setVisibility(on ? View.VISIBLE : View.GONE);
         touchedAt = SystemClock.elapsedRealtime();
     }
@@ -953,7 +1005,7 @@ public final class StatsView extends FrameLayout {
     /** Presets, the items shown and the burn-in guards; each change is kept at once (PeanutsPrefs) and the page made again behind the sheet */
     private View sheet(Context c) {
         FrameLayout f = new FrameLayout(c);
-        f.setBackgroundColor(blend(black ? Color.BLACK : PUi.col(c, R.color.bn_bg), Color.BLACK, 0.1f) & 0xF7FFFFFF);
+        f.setBackgroundColor(blend(black ? Color.BLACK : Look.RAIL, Color.BLACK, 0.1f) & 0xF7FFFFFF);
         f.setClickable(true);   // touches stop here, not on the card under it
         ScrollView sv = new ScrollView(c);
         sv.setFillViewport(true);
@@ -961,61 +1013,135 @@ public final class StatsView extends FrameLayout {
         LinearLayout col = column(c);
         int pad = PUi.dp(c, 16);
         col.setPadding(pad + PUi.dp(c, 2), pad, pad + PUi.dp(c, 2), pad);
-        LinearLayout head = PUi.row(c);
-        head.addView(PUi.text(c, "Bottom screen stats", 17, R.color.bn_text, 800), PUi.weight());
-        ImageView close = PUi.iconButton(c, R.drawable.ic_close, "Close", PUi.Kind.QUIET, v -> { Haptics.play(v, Haptics.Word.TICK); openSheet(false); });
-        close.setLayoutParams(new LinearLayout.LayoutParams(PUi.dp(c, 36), PUi.dp(c, 36)));
-        head.addView(close);
-        col.addView(head);
+        // as the top screen's side panel (SidePanel, PanelPolish): a boxed back button beside the title, the presets one track, a switch a row
+        col.addView(sheetHead(c, "Bottom Screen Stats", "Close", v -> openSheet(false)));
 
-        PUi.add(col, section(c, "PRESET"), 8);
-        LinearLayout seg = PUi.row(c);
+        PUi.add(col, section(c, "Preset"), 16);
+        android.widget.RadioGroup seg = new android.widget.RadioGroup(c);   // PanelPolish makes it one track, the picked one brown
         String now = StatsConfig.match(shown);
-        String[] names = {"Simple", "Normal", "Full", "Custom"};
-        String[] keys = {StatsConfig.SIMPLE, StatsConfig.NORMAL, StatsConfig.FULL, StatsConfig.CUSTOM};
+        String[] names = {"Simple", "Full"};   // two presets; what each shows is fixed (no picking items by hand)
+        String[] keys = {StatsConfig.SIMPLE, StatsConfig.FULL};
         for (int i = 0; i < keys.length; i++) {
             String k = keys[i];
-            boolean on = k.equals(now);
-            TextView b = PUi.text(c, names[i], 13, on ? R.color.bn_on_banana : R.color.bn_text, 700);
-            b.setGravity(Gravity.CENTER);
-            b.setPadding(0, PUi.dp(c, 8), 0, PUi.dp(c, 8));
-            b.setBackground(PUi.round(on ? PUi.col(c, R.color.bn_banana) : track, PUi.dp(c, 10), 0, 0));
-            if (k.equals(StatsConfig.CUSTOM)) { if (!on) b.setAlpha(0.45f); }   // Custom is what a change by hand makes, not a choice
-            else b.setOnClickListener(v -> { Haptics.play(v, Haptics.Word.CLICK); setShown(StatsConfig.preset(k)); });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-            if (i > 0) lp.leftMargin = PUi.dp(c, 6);
-            seg.addView(b, lp);
+            android.widget.RadioButton b = new android.widget.RadioButton(c);
+            b.setId(View.generateViewId());
+            b.setText(names[i]);
+            b.setTextSize(15);
+            seg.addView(b);
+            b.setChecked(k.equals(now));
+            b.setOnClickListener(v -> { Haptics.play(v, Haptics.Word.CLICK); setShown(StatsConfig.preset(k)); });
         }
-        PUi.add(col, seg, 6);
+        PUi.add(col, seg, 8);
 
-        PUi.add(col, section(c, "SHOWN"), 12);
-        LinearLayout grid = column(c);
-        for (int i = 0; i < StatsConfig.ITEMS.length; i++) {
-            String k = StatsConfig.ITEMS[i];
-            addToggle(c, grid, StatsConfig.NAMES[i], shown.contains(k), v -> {
-                java.util.Set<String> s = new java.util.LinkedHashSet<>(shown);
-                if (!s.remove(k)) s.add(k);
-                setShown(s);
-            });
+        if (shown.contains(StatsConfig.GRAPH)) {   // where the graph opens; a tap on it still switches
+            PUi.add(col, section(c, "Graph"), 16);
+            boolean liveNow = PeanutsPrefs.statsGraphLive(getContext());
+            PUi.add(col, choices(c, new String[] {"Last 30 s", "Live"}, liveNow ? 1 : 0, new boolean[] {true, true},
+                    i -> { PeanutsPrefs.statsGraphLive(getContext(), i == 1); build(); }), 8);
         }
-        PUi.add(col, grid, 6);
 
-        PUi.add(col, section(c, "OLED / BURN-IN"), 12);
-        LinearLayout guards = column(c);
-        for (int i = 0; i < StatsConfig.GUARDS.length; i++) {
-            String k = StatsConfig.GUARDS[i];
-            addToggle(c, guards, StatsConfig.GUARD_NAMES[i], PeanutsPrefs.statsGuard(getContext(), k), v -> {
+        // the screen: its brightness (a veil over this page only) and the black page; then the burn-in guards. Dim fixed labels and black after 30 min
+        // are no longer offered (build)
+        PUi.add(col, section(c, "Screen"), 16);
+        TextView bl = PUi.text(c, "Brightness " + PeanutsPrefs.statsBrightness(getContext()) + " %", 16, R.color.bn_text, 400);   // PanelPolish: name left, value right
+        bl.setTextColor(text);
+        PUi.add(col, bl, 4);
+        android.widget.SeekBar bright = new android.widget.SeekBar(c);
+        bright.setMax(70);   // 30..100 %
+        bright.setProgress(PeanutsPrefs.statsBrightness(getContext()) - 30);
+        bright.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar s, int p, boolean user) {
+                if (!user) return;
+                PeanutsPrefs.statsBrightness(getContext(), p + 30);
+                bl.setText("Brightness " + (p + 30) + " %");
+                if (stage == 0) dim.setAlpha(veil());
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar s) {}
+            @Override public void onStopTrackingTouch(android.widget.SeekBar s) {}
+        });
+        PUi.add(col, bright, 2);
+        String[] guards = {StatsConfig.BLACK, StatsConfig.SHIFT, StatsConfig.AUTO_DIM};
+        String[] guardNames = {"Black background", "Pixel shifter", "Dim after 10 min"};
+        for (int i = 0; i < guards.length; i++) {
+            String k = guards[i];
+            half(c, col, toggle(c, guardNames[i], PeanutsPrefs.statsGuard(getContext(), k), v -> {
                 PeanutsPrefs.statsGuard(getContext(), k, !PeanutsPrefs.statsGuard(getContext(), k));
                 build();
-            });
+            }));
         }
-        PUi.add(col, guards, 6);
-        TextView note = PUi.small(c, "Kept for every game. A touch wakes a dimmed or black screen.");
+
+        // the guide on a page of its own (reading, not a setting), as the top screen menu's rows that open a page
+        ScrollView guide = guidePage(c);
+        View hair = new View(c);
+        hair.setBackgroundColor(Look.RAIL_EDGE);
+        PUi.add(col, hair, 14, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, PUi.dp(c, 1)));
+        LinearLayout gr = PUi.row(c);
+        gr.setGravity(Gravity.CENTER_VERTICAL);
+        gr.setMinimumHeight(PUi.dp(c, 44));
+        TextView gn = PUi.text(c, "Guide", 16, R.color.bn_text, 400);
+        gn.setTextColor(text);
+        gr.addView(gn, PUi.weight());
+        TextView chev = PUi.text(c, "›", 20, R.color.bn_text_2, 400);
+        chev.setTextColor(text2);
+        gr.addView(chev, PUi.wrap());
+        gr.setOnClickListener(v -> { Haptics.play(v, Haptics.Word.CLICK); sv.setVisibility(View.GONE); guide.setVisibility(View.VISIBLE); });
+        PUi.add(col, gr, 4);
+        TextView note = PUi.small(c, "Tip: hold any number to see what it means. Kept for every game; a touch wakes a dimmed screen.");
         note.setTextColor(labelCol);
-        PUi.add(col, note, 10);
+        PUi.add(col, note, 6);
+        PanelPolish.apply(col);
         sv.addView(col);
         f.addView(sv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        guide.setVisibility(View.GONE);
+        f.addView(guide, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        guideBack = () -> { guide.setVisibility(View.GONE); sv.setVisibility(View.VISIBLE); };
         return f;
+    }
+
+    private Runnable guideBack;   // the guide page's back: to the sheet
+
+    /** The sheet's and the guide's head: a boxed back button (the top screen panel's pis_back) beside the title */
+    private LinearLayout sheetHead(Context c, String title, String backLabel, View.OnClickListener back) {
+        LinearLayout head = PUi.row(c);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView close = PUi.iconButton(c, R.drawable.ic_back, backLabel, PUi.Kind.QUIET, v -> { Haptics.play(v, Haptics.Word.TICK); back.onClick(v); });
+        android.graphics.drawable.Drawable bs = Look.icon(c, "back", Look.Ink.MENU);
+        if (bs != null) close.setImageDrawable(bs); else close.setColorFilter(text);
+        close.setBackground(PUi.round(Look.ROW, PUi.dp(c, 12), 0, 0));
+        head.addView(close, new LinearLayout.LayoutParams(PUi.dp(c, 44), PUi.dp(c, 44)));
+        TextView t = PUi.text(c, title, 22, R.color.bn_text, 400);
+        t.setTextColor(text);
+        LinearLayout.LayoutParams tl = PUi.weight();
+        tl.leftMargin = PUi.dp(c, 14);
+        head.addView(t, tl);
+        return head;
+    }
+
+    /** The guide: each number's name and its short line, two a row so it fits the bottom screen */
+    private ScrollView guidePage(Context c) {
+        ScrollView sv = new ScrollView(c);
+        sv.setFillViewport(true);
+        sv.setVerticalScrollBarEnabled(false);
+        LinearLayout col = column(c);
+        int pad = PUi.dp(c, 16);
+        col.setPadding(pad + PUi.dp(c, 2), pad, pad + PUi.dp(c, 2), pad);
+        col.addView(sheetHead(c, "Guide", "Back", v -> { if (guideBack != null) guideBack.run(); }));
+        LinearLayout row = null;
+        for (int i = 0; i < GUIDE.length; i++) {
+            if (i % 2 == 0) { row = PUi.row(c); row.setBaselineAligned(false); PUi.add(col, row, i == 0 ? 16 : 12); }   // not baseline aligned: both columns start at the top
+            LinearLayout cell = column(c);
+            TextView n = PUi.text(c, GUIDE[i][1], 15, R.color.bn_text, 500);
+            n.setTextColor(text);
+            cell.addView(n);
+            TextView b = PUi.small(c, GUIDE[i][3]);
+            b.setTextColor(text2);
+            PUi.add(cell, b, 2);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            if (i % 2 > 0) lp.leftMargin = PUi.dp(c, 16);
+            row.addView(cell, lp);
+        }
+        sv.addView(col);
+        return sv;
     }
 
     private void setShown(Set<String> s) {
@@ -1023,51 +1149,38 @@ public final class StatsView extends FrameLayout {
         build();
     }
 
+    /** A section head, as the top screen panel's (PanelPolish: CONTROLLERS): bold capitals in peanut tan, spaced */
     private TextView section(Context c, String s) {
-        TextView t = label(c, s);
-        t.setTextColor(labelCol);
+        TextView t = PUi.text(c, s, 12, R.color.bn_text_2, 700);
+        t.setTextColor(Look.TAN);
+        t.setAllCaps(true);
+        t.setLetterSpacing(0.08f);
         return t;
     }
 
-    /** A toggle into a grid of three a row: its name and a small switch */
-    private void addToggle(Context c, LinearLayout grid, String label, boolean on, View.OnClickListener l) {
-        LinearLayout row = grid.getChildCount() == 0 ? null : (LinearLayout) grid.getChildAt(grid.getChildCount() - 1);
-        if (row == null || row.getChildCount() == 3) {
-            row = PUi.row(c);
-            PUi.add(grid, row, 6);
-        }
-        LinearLayout t = PUi.row(c);
-        t.setPadding(PUi.dp(c, 10), PUi.dp(c, 7), PUi.dp(c, 8), PUi.dp(c, 7));
-        t.setBackground(PUi.ripple(c, PUi.round(track, PUi.dp(c, 9), 0, 0)));
-        TextView n = PUi.text(c, label, 12, R.color.bn_text, 600);
-        n.setSingleLine(true);
-        n.setEllipsize(TextUtils.TruncateAt.END);
-        t.addView(n, PUi.weight());
-        t.addView(new Switch(c, on), new LinearLayout.LayoutParams(PUi.dp(c, 26), PUi.dp(c, 15)));
-        t.setOnClickListener(v -> { Haptics.play(v, Haptics.Word.CLICK); l.onClick(v); });
-        t.setContentDescription(label + (on ? ", on" : ", off"));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-        if (row.getChildCount() > 0) lp.leftMargin = PUi.dp(c, 6);
-        row.addView(t, lp);
-        if (row.getChildCount() < 3 && grid.getChildCount() > 0) row.setWeightSum(3);   // a last row of fewer keeps the toggles' width
+    /** A switch row, as the top screen panel's (PanelPolish draws the switch): its name at the left, the switch at the right */
+    private android.widget.CheckBox toggle(Context c, String label, boolean on, View.OnClickListener l) {
+        android.widget.CheckBox b = new android.widget.CheckBox(c);
+        b.setText(label);
+        b.setTextSize(16);
+        b.setTextColor(text);
+        b.setChecked(on);
+        b.setOnClickListener(v -> { Haptics.play(v, Haptics.Word.CLICK); l.onClick(v); });
+        PanelPolish.apply(b);   // before it has a place: the switch, but not the panel's full width (half keeps it to its half)
+        return b;
     }
 
-    /** The sheet's small switch: a track and a thumb, the banana when on */
-    private final class Switch extends View {
-        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF r = new RectF();
-        private final boolean on;
-        Switch(Context c, boolean on) { super(c); this.on = on; setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO); }
-        @Override protected void onDraw(Canvas c) {
-            float w = getWidth(), h = getHeight(), g = h * 0.15f;
-            p.setColor(on ? 0xFFFFD43B : blend(track, text2, 0.25f));
-            r.set(0, 0, w, h);
-            c.drawRoundRect(r, h / 2, h / 2, p);
-            p.setColor(on ? 0xFF3B2A1A : text2);
-            float d = h - 2 * g, x = on ? w - g - d : g;
-            r.set(x, g, x + d, g + d);
-            c.drawOval(r, p);
-        }
+    /** A switch into two a row: the names are short, so the sheet fits the bottom screen with less scrolling */
+    private static void half(Context c, LinearLayout col, View t) {
+        View last = col.getChildCount() > 0 ? col.getChildAt(col.getChildCount() - 1) : null;
+        LinearLayout row;
+        if (last instanceof LinearLayout && "pair".equals(last.getTag()) && ((LinearLayout) last).getChildCount() == 1) row = (LinearLayout) last;
+        else { row = PUi.row(c); row.setTag("pair"); row.setWeightSum(2); col.addView(row, PUi.fill()); }   // weight sum 2: a last one alone keeps its half
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        // the weights share what the margins leave: a first one holds the whole 24 dp gap (alone, it lines up with the pairs), a second takes it over
+        if (row.getChildCount() > 0) { ((LinearLayout.LayoutParams) row.getChildAt(0).getLayoutParams()).rightMargin = 0; lp.leftMargin = PUi.dp(c, 24); }
+        else lp.rightMargin = PUi.dp(c, 24);
+        row.addView(t, lp);
     }
 
     // ---- helpers ----
@@ -1098,20 +1211,6 @@ public final class StatsView extends FrameLayout {
         return s;
     }
 
-    /** "╌╌ target  ── 1% low", each mark in its line's colour */
-    private CharSequence legendText() {
-        SpannableStringBuilder s = new SpannableStringBuilder();
-        s.append("╌╌ target  ");
-        s.setSpan(new ForegroundColorSpan(labelCol), 0, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        int a = s.length();
-        s.append("──");
-        s.setSpan(new ForegroundColorSpan(cFps), a, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        int b = s.length();
-        s.append(" 1% low");
-        s.setSpan(new ForegroundColorSpan(labelCol), b, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        return s;
-    }
-
     /**
      * One stat tile, kept by its item (laid into a row by build): the value, a coloured dot and the label, a meter when given. Returns the value; its tag is
      * the label (the battery's, the CPU's and the RAM's change)
@@ -1120,19 +1219,20 @@ public final class StatsView extends FrameLayout {
         LinearLayout t = column(c);
         int p = bigTiles ? 14 : 8;   // Simple's tiles: larger, to read at a glance
         t.setPadding(PUi.dp(c, p), PUi.dp(c, p + 1), PUi.dp(c, p), PUi.dp(c, p));
-        t.setBackground(PUi.round(tileBg, PUi.dp(c, 10), 0, 0));
-        TextView v = PUi.text(c, "—", bigTiles ? 26 : 16, R.color.bn_text, 700);
-        v.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        if (bigTiles) t.setBackground(PUi.round(tileBg, PUi.dp(c, 10), 0, 0));   // Full: flat on their card, no card in a card
+        TextView v = PUi.text(c, "—", bigTiles ? 28 : 16, R.color.bn_text, 500);   // Simple: a step under the frame rate, which leads
+        if (bigTiles) v.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 28);   // dp, not sp: as the frame rate
+        v.setTextColor(text);
+        v.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));   // medium, as the top screen panel
         v.setSingleLine(true);
         t.addView(v);
         LinearLayout l = PUi.row(c);
         l.setGravity(Gravity.CENTER_VERTICAL);
         // the reading's icon in its group's colour (tileIcon), else the dot of that colour (a build without the Peanuts icons)
-        android.graphics.drawable.Drawable ic = Icons.get(c, tileIcon(key), Icons.Ink.NORMAL);
+        android.graphics.drawable.Drawable ic = Icons.get(c, tileIcon(key), Icons.Ink.MENU);
         View d;
         if (ic != null) {
             ic = ic.mutate();
-            ic.setTint(dotColor);
             ImageView iv = new ImageView(c);
             iv.setImageDrawable(ic);
             int s = PUi.dp(c, bigTiles ? 16 : 14);
@@ -1151,6 +1251,7 @@ public final class StatsView extends FrameLayout {
         v.setTag(lab);
         if (meter != null) PUi.add(t, meter, bigTiles ? 8 : 6, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, PUi.dp(c, bigTiles ? 5 : 3)));
         tiles.put(key, t);
+        t.setOnLongClickListener(x -> { explain(x, key); return true; });   // its line of the guide
         return v;
     }
 
@@ -1175,21 +1276,20 @@ public final class StatsView extends FrameLayout {
         String icon, title;
         int col;
         switch (key) {
-            case StatsConfig.SOC: icon = "temp"; title = "TEMP"; col = cSoc; break;
-            case StatsConfig.BAT: icon = "battery"; title = "POWER"; col = cBat; break;
+            case StatsConfig.SOC: icon = "temp"; title = "Temp"; col = cSoc; break;
+            case StatsConfig.BAT: icon = "battery"; title = "Power"; col = cBat; break;
             case StatsConfig.RAM: icon = "storage"; title = "RAM"; col = cMem; break;
-            case StatsConfig.RUN: icon = "clock"; title = "TIME"; col = PUi.col(c, R.color.bn_banana); break;
+            case StatsConfig.RUN: icon = "clock"; title = "Time"; col = PUi.col(c, R.color.bn_banana); break;
             default: return;   // not one of Simple's: as it is
         }
         View value = t.getChildAt(0), line = t.getChildAt(1), meter = t.getChildCount() > 2 ? t.getChildAt(2) : null;
         ((LinearLayout) line).getChildAt(0).setVisibility(View.GONE);
         t.removeAllViews();
         LinearLayout head = PUi.row(c);
-        android.graphics.drawable.Drawable d = Icons.get(c, icon, Icons.Ink.NORMAL);
+        android.graphics.drawable.Drawable d = Icons.get(c, icon, Icons.Ink.MENU);
         if (d != null) {
             ImageView iv = new ImageView(c);
             d = d.mutate();
-            d.setTint(col);
             iv.setImageDrawable(d);
             head.addView(iv, new LinearLayout.LayoutParams(PUi.dp(c, 26), PUi.dp(c, 26)));
             tileIcons.put(key, iv);
@@ -1215,13 +1315,13 @@ public final class StatsView extends FrameLayout {
     }
 
     private static android.graphics.drawable.Drawable bentoBack(Context c, boolean black, int cardBg) {
-        return PUi.round(cardBg, PUi.dp(c, 20), black ? 0xFF221A12 : PUi.col(c, R.color.bn_card_stroke), PUi.dp(c, 1));
+        return PUi.round(cardBg, PUi.dp(c, 20), Look.RAIL_EDGE, PUi.dp(c, 1));
     }
 
-    /** A tile's icon in a state's colour (the battery's level, the SoC's heat), as its meter */
+    /** A tile's icon in a warning's colour (the battery's level, the SoC's heat), as its meter; its own inks otherwise */
     private void iconTint(String key, int color) {
         ImageView iv = tileIcons.get(key);
-        if (iv != null) iv.setColorFilter(color);
+        if (iv != null) { if (color == warnYellow || color == warnRed) iv.setColorFilter(color); else iv.clearColorFilter(); }
     }
 
     private static View dot(Context c, int color) {
@@ -1238,8 +1338,7 @@ public final class StatsView extends FrameLayout {
     }
 
     private TextView label(Context c, String s) {
-        TextView l = PUi.text(c, s, 11, R.color.bn_text_2, 600);
-        l.setLetterSpacing(0.08f);
+        TextView l = PUi.text(c, s, 11, R.color.bn_text_2, 400);
         l.setSingleLine(true);
         l.setTextColor(labelCol);
         return l;
@@ -1255,8 +1354,7 @@ public final class StatsView extends FrameLayout {
     }
 
     private TextView pillText(Context c, String s) {
-        TextView t = PUi.text(c, s, 11, R.color.bn_text_2, 600);
-        t.setLetterSpacing(0.06f);
+        TextView t = PUi.text(c, s, 11, R.color.bn_text_2, 400);
         t.setSingleLine(true);
         t.setTextColor(text2);   // the pills change, so not dimmed with the fixed labels
         return t;
@@ -1405,7 +1503,7 @@ public final class StatsView extends FrameLayout {
         private float pace = 33.3f;   // the newest frames' time, smoothed: how long the slide takes
         private float target = Float.NaN, scale = Float.NaN, low = Float.NaN;   // eased, ms
         private float aimTo = Float.NaN, lowTo = Float.NaN;
-        boolean longView;
+        boolean longView = true;   // the last 30 s first: the live bars move every frame and pull the eye from the game; a tap shows them
 
         Graph(Context c) {
             super(c);
@@ -1418,10 +1516,10 @@ public final class StatsView extends FrameLayout {
             lowLine.setColor(cFps);
             lowLine.setAlpha(190);
             lowLine.setStrokeWidth(PUi.dp(c, 1));
-            num.setTypeface(Typeface.MONOSPACE);
+            num.setTypeface(Typeface.DEFAULT);
             num.setTextSize(PUi.dp(c, 11));
             num.setTextAlign(Paint.Align.RIGHT);
-            labelW = num.measureText("000") + PUi.dp(c, 6);
+            labelW = 0;   // no scale numbers: the bars against the target line say it
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
 
@@ -1512,19 +1610,14 @@ public final class StatsView extends FrameLayout {
             float ty = h - t / top * h;
             c.drawLine(0, ty, w, ty, line);
             c.restore();
-            // the scale: its top, the target and 0
-            float x = getWidth(), asc = -num.ascent();
-            num.setColor(labelCol);
-            c.drawText(String.format(Locale.ROOT, "%.0f", top), x, asc, num);
-            c.drawText("0", x, h, num);
-            num.setColor(text);
-            c.drawText(String.format(Locale.ROOT, "%.0f", t), x, Math.max(asc, Math.min(h - asc, ty + asc / 2 - 1)), num);
         }
 
         private void drawBar(Canvas c, float x, float bw, float rad, float v, float t, float top, float h, float fade) {
             if (x + bw < 0) return;
             float bh = Math.max(PUi.dp(getContext(), 1), Math.min(h, v / top * h));
-            int lv = FrameStats.level(v, t);
+            // 30 s: each bar is the worst frame of half a second, a little over the target even when the game keeps pace; orange from 1.5 x the target
+            // (a hitch you feel), red from 2.6 x, not the live view's 1.15 x and 2 x
+            int lv = FrameStats.level(v, longView ? t * 1.3f : t);
             bar.setColor(lv == 0 ? normal : lv == 1 ? warnYellow : warnRed);
             bar.setAlpha(Math.round(255 * Math.max(0.12f, Math.min(1f, x / fade))));   // the older bars fade towards the left
             r.set(x, h - bh, x + bw, h);

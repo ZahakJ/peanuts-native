@@ -43,7 +43,7 @@ import dev.nxnative.android.R;
  * The bottom screen's window: logo, game card, build and start pages, built once and updated in place.
  * Compact column on small panels, cover beside the text from 600 dp landscape.
  */
-final class BottomPanel extends Presentation {
+public final class BottomPanel extends Presentation {
     static final int LOGO = 0, CARD = 1, BUILD = 2, LAUNCH = 3, EXPLAIN = 4, CRACKED = 5, VIEW = 6;
     private static final float DIM = 0.5f;
 
@@ -54,7 +54,8 @@ final class BottomPanel extends Presentation {
     private Button settingsBtn;
     private int page = -1;
     private View[] pages;
-    private boolean wide, tall;
+    private boolean hintOn;
+    private boolean wide, tall, small;   // small: not wide, and no room for a card's second row of buttons
     private int coverDp;
     private final BackgroundTap tap = new BackgroundTap();
     private final int[] at = new int[2];
@@ -68,6 +69,8 @@ final class BottomPanel extends Presentation {
     private final TextView[] statValue = new TextView[3];
     private View cardBadge;
     private PUi.Action cardPrimary, cardSecond;
+    private PUi.Action cardTogether;                 // Peanuts Local's Play together (T2): touch only, no key (the controller's Y stays Game page)
+    private TextView cardTogetherLine, cardNearby;   // under it: who it is for, and the rooms nearby (CardRooms)
     private BottomScreen.Card shownCard, slidingTo;
 
     // build page
@@ -105,6 +108,7 @@ final class BottomPanel extends Presentation {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        Themes.apply(getContext());   // the chosen theme: a presentation's context starts from the display's, not the activity's
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);   // the controller stays on top
         getWindow().setDecorFitsSystemWindows(false);                            // no black band for system bars
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(PUi.col(getContext(), R.color.bn_bg)));
@@ -213,6 +217,7 @@ final class BottomPanel extends Presentation {
         int w = cf.screenWidthDp, h = cf.screenHeightDp;
         wide = w >= 600 && w >= h * 1.25f;
         tall = h >= 340;
+        small = !wide && h < 480;
         coverDp = wide ? clamp(Math.round(h * 0.42f), 120, 280) : clamp(Math.round(h * 0.25f), 72, 120);
         stage.removeAllViews();
         start = new StartView(c);
@@ -221,8 +226,17 @@ final class BottomPanel extends Presentation {
         if (hint != null) root.removeView(hint);
         hint = settingsBar(c);
         hint.setVisibility(View.GONE);
+        hintOn = false;
+        ((ScrollView) pages[CARD]).getChildAt(0).addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> v.post(() -> { if (page == CARD) setHint(cardFits()); }));
         root.addView(hint, root.indexOfChild(stage) + 1, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
         applyKeys();
+    }
+
+    /** Whether the card ends above the Settings hint (a long name, a companion and Play together can reach it on a small screen: then the hint goes) */
+    private boolean cardFits() {
+        ScrollView s = (ScrollView) pages[CARD];
+        View f = s.getChildAt(0);
+        return !s.isLaidOut() || f.getHeight() - f.getPaddingBottom() <= s.getHeight() - PUi.dp(getContext(), 56);
     }
 
     /** Centred column, capped width, scrolls on short screens; room for the Settings hint */
@@ -263,7 +277,7 @@ final class BottomPanel extends Presentation {
         Context c = getContext();
         LinearLayout col = column(c);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
-        col.addView(PUi.badge(c, wide ? 128 : 96));
+        col.addView(Themes.badge(c, wide ? 128 : 96));   // the app's mark in the chosen theme
         TextView t = PUi.title(c, "Peanuts Native");
         t.setGravity(Gravity.CENTER);
         PUi.add(col, t, 16, PUi.wrap());
@@ -316,8 +330,15 @@ final class BottomPanel extends Presentation {
             cardSecond.getLayoutParams().height = ViewGroup.LayoutParams.MATCH_PARENT;   // as tall as A
         } else {
             PUi.add(cardBox, cardPrimary, 16);
-            PUi.add(cardBox, cardSecond, 10);
         }
+        // the bottom screen takes no key focus (FLAG_NOT_FOCUSABLE): a controller reaches Play together through Y, the game's page, which has it too
+        cardTogether = keyButton(c, null, dev.peanuts.local.LocalText.PLAY_TOGETHER, v -> act(v, shownCard == null || slidingTo != null ? null : shownCard.together, false));
+        cardTogetherLine = PUi.small(c, "");
+        cardNearby = PUi.small(c, "");
+        LinearLayout under = wide ? info : cardBox;
+        PUi.add(under, wide ? cardTogether : PUi.pair(c, cardSecond, cardTogether), 10);   // beside Game page: under it the card reached the Settings hint on a small screen
+        PUi.add(under, cardTogetherLine, 8);
+        PUi.add(under, cardNearby, 4);
         col.addView(cardBox);
         return col;
     }
@@ -522,7 +543,7 @@ final class BottomPanel extends Presentation {
         buildStop = keyButton(c, "Y", "Stop build", v -> act(v, shownBuild == null ? null : shownBuild.stop, false));
         buildOff = keyButton(c, null, "Screens off", v -> act(v, shownBuild == null ? null : shownBuild.screensOff, false));
         PUi.add(card, PUi.pair(c, buildStop, buildOff), 14);
-        buildOpen = keyButton(c, "A", "Open the build card", v -> act(v, shownBuild == null ? null : shownBuild.open, false));
+        buildOpen = keyButton(c, "A", "Open Builds", v -> act(v, shownBuild == null ? null : shownBuild.open, false));
         PUi.add(card, buildOpen, 14);
         col.addView(card);
         return col;
@@ -589,7 +610,7 @@ final class BottomPanel extends Presentation {
 
     /** Another game slides in from where the D-pad went; the same one updates in place */
     void showCard(BottomScreen.Card k) {
-        setHint(true);
+        setHint(cardFits());
         boolean other = shownCard != null && !shownCard.titleId.equals(k.titleId);
         if (page == CARD && (other || slidingTo != null) && Motion.on() && stage.isShown()) { slide(k); return; }
         bindCard(k);
@@ -649,6 +670,13 @@ final class BottomPanel extends Presentation {
         if (k.primary != null) { cardPrimary.setText(k.primaryLabel); setKey(cardPrimary, pad ? "A" : null, k.primaryIcon); }
         cardSecond.setVisibility(k.second != null ? View.VISIBLE : View.GONE);
         if (k.second != null) cardSecond.setText(k.secondLabel);
+        boolean together = k.together != null;
+        cardTogether.setVisibility(together ? View.VISIBLE : View.GONE);
+        ViewGroup.LayoutParams tile = cardTile.getLayoutParams();
+        int side = PUi.dp(c, together && small ? 72 : coverDp);
+        if (tile.width != side) { tile.width = side; tile.height = side; cardTile.setLayoutParams(tile); }
+        setLine(cardTogetherLine, cardTogetherLine, together ? PlayTogetherCard.line(dev.peanuts.local.LdnGames.tested(k.titleId)) : null);
+        setLine(cardNearby, cardNearby, together ? CardRooms.line(k.titleId) : null);
         cardBox.setAlpha(1f);
         cardBox.setTranslationX(0f);
         cardBox.setTranslationY(0f);
@@ -684,10 +712,10 @@ final class BottomPanel extends Presentation {
         if (!b.indeterminate) Motion.progress(buildBar, b.percent, fresh);
         buildPct.setVisibility(b.failed || b.indeterminate ? View.GONE : View.VISIBLE);
         buildPct.setText(b.percent + " %");
-        // running: Stop and Screens off; stopped or not ours: Open the build card
+        // running: Stop and Screens off; stopped or not ours: Open Builds
         ((View) buildStop.getParent()).setVisibility(b.failed ? View.GONE : View.VISIBLE);
         buildStop.setVisibility(b.stop != null ? View.VISIBLE : View.GONE);
-        buildOpen.setVisibility((b.failed || b.stop == null) && b.open != null ? View.VISIBLE : View.GONE);
+        buildOpen.setVisibility(b.open != null ? View.VISIBLE : View.GONE);   // Builds: its steps and the time left while it runs, why it stopped after
     }
 
     /** Settings: what the focus is on. Another row or section crossfades in; the same one (its value changed) updates in place */
@@ -783,10 +811,11 @@ final class BottomPanel extends Presentation {
         int[] from = new int[2];
         cardTile.getLocationInWindow(from);
         float fromW = cardTile.getWidth();
+        long wait = LaunchLift.armed(titleId) ? Motion.FOCUS : 0;   // Home's cover lifts first (LaunchPose): both screens' covers land together
         View out = pages[page];
         page = LAUNCH;
         out.animate().cancel();
-        out.animate().alpha(0f).setDuration(Motion.EXIT).withLayer().withEndAction(() -> { if (page != CARD) { out.setVisibility(View.GONE); out.setAlpha(1f); } });
+        out.animate().alpha(0f).setStartDelay(wait).setDuration(Motion.EXIT).withLayer().withEndAction(() -> { if (page != CARD) { out.setVisibility(View.GONE); out.setAlpha(1f); } });
         start.animate().cancel();
         start.setAlpha(1f);
         start.setTranslationY(0f);
@@ -803,9 +832,9 @@ final class BottomPanel extends Presentation {
                 tile.setScaleX(sc); tile.setScaleY(sc);
                 tile.setTranslationX(from[0] - to[0]); tile.setTranslationY(from[1] - to[1]);
                 tile.setAlpha(1f);
-                tile.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f).setDuration(Motion.EMPHASIS).setInterpolator(Motion.OUT).withLayer();
+                tile.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f).setStartDelay(wait).setDuration(Motion.EMPHASIS).setInterpolator(Motion.OUT).withLayer();
                 info.setTranslationY(PUi.dp(getContext(), 10));
-                info.animate().alpha(1f).translationY(0f).setStartDelay(Motion.EXIT).setDuration(Motion.ENTER).setInterpolator(Motion.OUT);
+                info.animate().alpha(1f).translationY(0f).setStartDelay(Motion.EXIT + wait).setDuration(Motion.ENTER).setInterpolator(Motion.OUT);
                 start.setAnimating(active);
                 return true;
             }
@@ -820,7 +849,7 @@ final class BottomPanel extends Presentation {
         View out = page >= 0 ? pages[page] : null;
         if (page == LAUNCH && next != LAUNCH) start.setAnimating(false);
         page = next;
-        boolean fade = Motion.on() && stage.isShown();
+        boolean fade = (Motion.on() || next == LAUNCH && Motion.fades()) && stage.isShown();   // a game's start page fades in under reduced motion too
         in.animate().cancel();
         in.setVisibility(View.VISIBLE);
         if (out != null) {
@@ -837,7 +866,8 @@ final class BottomPanel extends Presentation {
 
     private void setHint(boolean on) {
         boolean show = on && tall;
-        if (hint == null || (hint.getVisibility() == View.VISIBLE) == show) return;
+        if (hint == null || hintOn == show) return;   // not its visibility: it stays visible while it fades out
+        hintOn = show;
         hint.animate().cancel();
         if (show) {
             hint.setVisibility(View.VISIBLE);
@@ -994,39 +1024,68 @@ final class BottomPanel extends Presentation {
 
     private static int clamp(int v, int lo, int hi) { return Math.max(lo, Math.min(hi, v)); }
 
-    /** Face button: a letter cut out of a disc. */
-    static final class KeyGlyph extends Drawable {
-        private final Paint disc = new Paint(Paint.ANTI_ALIAS_FLAG), letter = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /** Face button: a letter cut out of a disc, or with a PlayStation pad its shape (PadGlyphs: the pad in use decides, when the glyph is made) */
+    public static final class KeyGlyph extends Drawable {
+        private final Paint disc = new Paint(Paint.ANTI_ALIAS_FLAG), letter = new Paint(Paint.ANTI_ALIAS_FLAG), line = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final String key;
         private final int size;
         private final Rect bounds = new Rect();
+        private final android.graphics.Path path = new android.graphics.Path();
 
-        KeyGlyph(Context c, String key, int ink, int cut) {
+        public KeyGlyph(Context c, String key, int ink, int cut) {
             this(c, key, ink, cut, 22);
         }
 
-        KeyGlyph(Context c, String key, int ink, int cut, int diameterDp) {
-            this.key = key;
+        public KeyGlyph(Context c, String key, int ink, int cut, int diameterDp) {
+            this.key = PadGlyphs.shape(Pads.style(c), key);
             size = PUi.dp(c, diameterDp);
             disc.setColor(ink);
             letter.setColor(cut);
             letter.setTypeface(Typeface.create(Typeface.SANS_SERIF, 800, false));
-            letter.setTextSize(PUi.dp(c, 12f * diameterDp / 22));
+            letter.setTextSize(PUi.dp(c, 12f * diameterDp / 22 * (this.key.length() > 1 && !isShape() ? 0.8f : 1f)));
             letter.setTextAlign(Paint.Align.CENTER);
+            line.setColor(cut);
+            line.setStyle(Paint.Style.STROKE);
+            line.setStrokeWidth(PUi.dp(c, 1.8f * diameterDp / 22));
+            line.setStrokeCap(Paint.Cap.ROUND);
+            line.setStrokeJoin(Paint.Join.ROUND);
         }
+
+        private boolean isShape() { return key.equals("cross") || key.equals("circle") || key.equals("square") || key.equals("triangle"); }
 
         @Override public void draw(Canvas canvas) {
             Rect r = getBounds();
-            float cx = r.exactCenterX(), cy = r.exactCenterY(), rad = Math.min(r.width(), r.height()) / 2f;
+            float cx = r.exactCenterX(), cy = r.exactCenterY(), rad = Math.min(r.width(), r.height()) / 2f, s = rad * 0.42f;
             canvas.drawCircle(cx, cy, rad, disc);
-            letter.getTextBounds(key, 0, key.length(), bounds);
-            canvas.drawText(key, cx, cy - bounds.exactCenterY(), letter);
+            switch (key) {
+                case "cross":
+                    canvas.drawLine(cx - s, cy - s, cx + s, cy + s, line);
+                    canvas.drawLine(cx - s, cy + s, cx + s, cy - s, line);
+                    return;
+                case "circle":
+                    canvas.drawCircle(cx, cy, s * 1.05f, line);
+                    return;
+                case "square":
+                    canvas.drawRect(cx - s * 0.9f, cy - s * 0.9f, cx + s * 0.9f, cy + s * 0.9f, line);
+                    return;
+                case "triangle":
+                    path.rewind();
+                    path.moveTo(cx, cy - s * 1.05f);
+                    path.lineTo(cx + s * 1.1f, cy + s * 0.8f);
+                    path.lineTo(cx - s * 1.1f, cy + s * 0.8f);
+                    path.close();
+                    canvas.drawPath(path, line);
+                    return;
+                default:
+                    letter.getTextBounds(key, 0, key.length(), bounds);
+                    canvas.drawText(key, cx, cy - bounds.exactCenterY(), letter);
+            }
         }
 
         @Override public int getIntrinsicWidth() { return size; }
         @Override public int getIntrinsicHeight() { return size; }
-        @Override public void setAlpha(int alpha) { disc.setAlpha(alpha); letter.setAlpha(alpha); invalidateSelf(); }
-        @Override public void setColorFilter(ColorFilter cf) { disc.setColorFilter(cf); letter.setColorFilter(cf); invalidateSelf(); }
+        @Override public void setAlpha(int alpha) { disc.setAlpha(alpha); letter.setAlpha(alpha); line.setAlpha(alpha); invalidateSelf(); }
+        @Override public void setColorFilter(ColorFilter cf) { disc.setColorFilter(cf); letter.setColorFilter(cf); line.setColorFilter(cf); invalidateSelf(); }
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 

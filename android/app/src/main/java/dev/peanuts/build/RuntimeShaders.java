@@ -68,23 +68,23 @@ final class RuntimeShaders {
     }
 
     /**
-     * Whether the title compiles shaders at run time at all: its profile's shader_map.tsv (in the APK's tools.zip) names GLSLC run-time
+     * Whether the title compiles shaders at run time at all: its profile's shader_map.tsv (in the APK's tools.zip, or its build kit: Kits.tables) names GLSLC run-time
      * sources (/glslc_capture/ paths, dm/games/README.md). A pack can miss shaders for other reasons (a game version the map was not made from: Mario Kart 8 Deluxe's 135),
      * and those no game run can capture
      */
     static boolean compilesAtRunTime(Context c, String titleId) throws IOException {
         // PackEngine has no repo() method; PackNative.repo() also starts CPython and belongs in :pack only.
-        return RuntimeShaderMap.compilesAtRunTime(c.getAssets().open("pack/tools.zip"), titleId);
+        return RuntimeShaderMap.compilesAtRunTime(Kits.tables(c, titleId), titleId);
     }
 
     static int missingInPack(Context c, String titleId, File pack) throws IOException {
         File library = new File(pack, "shaders/v-" + dev.nxnative.android.BuildConfig.NX_DMSH_VK_CHAIN + "/dmsh_vk.lib");
-        return RuntimeShaderMap.missing(c.getAssets().open("pack/tools.zip"), titleId, library);
+        return RuntimeShaderMap.missing(Kits.tables(c, titleId), titleId, library);
     }
 
     /** The buttons the title's capture boot presses (RuntimeShaderMap.captureKeys), "" for none or an APK without the profile */
     static String captureKeys(Context c, String titleId) {
-        try { return RuntimeShaderMap.captureKeys(c.getAssets().open("pack/tools.zip"), titleId); }
+        try { return RuntimeShaderMap.captureKeys(Kits.tables(c, titleId), titleId); }
         catch (IOException e) { Log.w(TAG, "capture: no capture keys for " + titleId + " (" + e.getMessage() + ")"); return ""; }
     }
 

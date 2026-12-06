@@ -48,3 +48,15 @@ app_pool	0xCD500000
 # zlib-compressed, in paks whose blocks are LZ5-compressed; the NSP script decodes them on the Mac with the game's own LZ5 (uepak.py, shader_split.py ue_legacy_jobs, DM_OODLE_SERVE)
 shader_groups	GlobalShaderCache=global #Engine/=engine #JackGame/=game
 shader_note	DRAGON QUEST XI S shaders
+# PEANUTS: on 1.0.4 the FPSLocker Warehouse rows (01006C300E9F0000/1719AABFA5EAE42B.yaml) take over from the by-name write: t.MaxFPS follows the cap, r.VSync off, and the four
+# r.DynamicResolution.*TimeBudget values scale with the cap (0.99 / 0.9 / 1.05 / 0.9 x 1000 / fps), so the field can lower its resolution (on the AYN Thor the field stayed GPU-bound at 48-49 fps at caps of 60 and above; 20-120 all kept game speed, 2026-11-30). 90 / 120 experimental
+present_interval	display
+fps_limit	60
+fps_limit_max	120
+# PEANUTS: reviewed FPSLocker Warehouse v4 memory writes for this exact main; no executable patch
+fpslocker	1719aabfa5eae42b132b65770b871288	frame_scaled_f32	0x84ecdd8	2	0.99:1
+fpslocker	1719aabfa5eae42b132b65770b871288	frame_scaled_f32	0x84ecdf0	2	0.9:1
+fpslocker	1719aabfa5eae42b132b65770b871288	frame_scaled_f32	0x84ece08	2	1.05:1
+fpslocker	1719aabfa5eae42b132b65770b871288	frame_scaled_f32	0x84ece20	2	0.9:1
+fpslocker	1719aabfa5eae42b132b65770b871288	target_f32	0x8501c48	2	0
+fpslocker	1719aabfa5eae42b132b65770b871288	zero_i32	0x7879500	2	0

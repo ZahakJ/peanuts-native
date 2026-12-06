@@ -4,7 +4,7 @@ than the app's minimum, and exits 1 when anything is. A release check: 0.1.1 and
 StringBuilder, API 34) was newer than minSdk 33, and the compiler does not say so.
     check-min-api.py <apk> [<min sdk, default 33>]
 Needs the SDK (ANDROID_HOME or ANDROID_SDK_ROOT): a platform's data/api-versions.xml and a build-tools dexdump, the newest of each."""
-import subprocess, sys, re, tempfile, zipfile, os, glob, shutil
+import subprocess, sys, re, tempfile, zipfile, os, glob
 import xml.etree.ElementTree as ET
 if len(sys.argv) < 2: sys.exit(__doc__)
 apk, minsdk = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 33
@@ -34,13 +34,18 @@ def since(cls, kind, name, seen=None):
             v = max(v, c['since'])
             best = v if best is None else min(best, v)
     return best
-tmp = tempfile.mkdtemp()
-with zipfile.ZipFile(apk) as z:
-    for n in z.namelist():
-        if re.fullmatch(r'classes\d*\.dex', n): z.extract(n, tmp)
+def dexdump(apk):
+    """dexdump -d of each classes*.dex of the apk, one at a time; the script stops when there is none or dexdump fails (no output must not pass as
+    "nothing newer")"""
+    with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(apk) as z:
+        dexes = sorted(n for n in z.namelist() if re.fullmatch(r'classes\d*\.dex', n))
+        if not dexes: sys.exit('[RED] %s has no classes*.dex' % apk)
+        for n in dexes:
+            r = subprocess.run([DEXDUMP, '-d', z.extract(n, tmp)], capture_output=True, text=True, errors='replace')
+            if r.returncode: sys.exit('[RED] dexdump failed on %s (exit code %d): %s' % (n, r.returncode, r.stderr.strip()[-500:]))
+            yield r.stdout
 hits = {}; cur = None; nref = 0
-for dex in sorted(glob.glob(tmp + '/classes*.dex')):
-    out = subprocess.run([DEXDUMP, '-d', dex], capture_output=True, text=True, errors='replace').stdout
+for out in dexdump(apk):
     for line in out.splitlines():
         m = re.match(r"\s+Class descriptor\s+:\s+'L([^;]+);'", line)
         if m: cur = m.group(1); continue
@@ -52,14 +57,12 @@ for dex in sorted(glob.glob(tmp + '/classes*.dex')):
         if cls not in classes:
             hits.setdefault(('?', cls, key), set()).add(cur); continue
         s = since(cls, kind, key)
-        if s is None and kind == 'm' and name == '<init>': s = since(cls, kind, key)
         if s is None: hits.setdefault(('?', cls, key), set()).add(cur)
         elif s > minsdk: hits.setdefault((s, cls, key), set()).add(cur)
 print('%d platform references checked against API %d' % (nref, minsdk))
 unknown = [k for k in hits if k[0] == '?']
 for k in sorted((k for k in hits if k[0] != '?'), key=lambda k: (-k[0], k[1])):
     print('API %d  %s.%s   used by %s' % (k[0], k[1], k[2], ', '.join(sorted(x for x in hits[k] if x)[:4])))
-shutil.rmtree(tmp, ignore_errors=True)
 newer = [k for k in hits if k[0] != '?']
 print('%d references not in the table (hidden or desugared classes): %s' % (len(unknown), ', '.join(sorted({k[1] for k in unknown})[:12])))
 for k in sorted(unknown, key=lambda k: k[1])[:25]: print('   ?  %s.%s   used by %s' % (k[1], k[2], ', '.join(sorted(x for x in hits[k] if x)[:2])))

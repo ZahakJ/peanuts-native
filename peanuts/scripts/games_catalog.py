@@ -5,8 +5,8 @@ this app version ships, from the sources the repository keeps:
 - peanuts/release-titles.txt: which games ship (the release's title IDs);
 - dm/games/<title ID>/game.tsv: the profile's name, its builds (build rows: the update's version number and display version), the builds
   Android plays (android_builds; all build rows without it) and the package's version;
-- peanuts/games.tsv: the table's order, the name players know, the Game update cell where a profile has no display version ("?"),
-  whether a companion exists, and the GitHub accounts of the game's contributors (the Contributor column's badges).
+- peanuts/games.tsv: the catalog's order, the name players know, the Game update cell where a profile has no display version ("?"),
+  whether a companion exists, and the GitHub accounts of the game's contributors (the Brought by column).
 
     python3 peanuts/scripts/games_catalog.py            # write peanuts/games.json and the two tables
     python3 peanuts/scripts/games_catalog.py --refresh  # first: add a row to games.tsv for a game that ships without one, and set the
@@ -24,11 +24,11 @@ import json
 import os
 import re
 import sys
+import unicodedata
 import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = ROOT / 'peanuts/games.json'
 APP_COPY = 'android/app/src/peanuts/res/raw/peanuts_games.json'
 GAMES = 'peanuts/games.tsv'
 READMES = ('README.md', 'peanuts/docs/README.github.md')
@@ -153,13 +153,12 @@ def badge(login):
 
 
 def contributor_cell(g):
-    """The Contributor cell: a star over the badges of the game's contributors; empty for a game with none listed"""
-    people = g.get('contributors') or []
-    return '⭐<br>' + '<br>'.join(badge(c) for c in people) if people else ''
+    """The Brought by cell: the badges of the game's contributors; empty for a game with none listed"""
+    return '<br>'.join(badge(c) for c in g.get('contributors') or [])
 
 
 def table(catalog):
-    """The text between the README's markers: the count sentence and the table, in games.tsv's order. A game whose since column names a
+    """The text between the README's markers: the count sentence and the table, by name. A game whose since column names a
     later release than peanuts/VERSION is not counted in this version and is marked with the release it comes in"""
     by_id = {g['title_id']: g for g in catalog['games']}
     ver = catalog['app_version']
@@ -169,10 +168,10 @@ def table(catalog):
         nxt = sorted({g['since'] for g in later}, key=vkey)
         head += f', and {len(later)} more {"are" if len(later) > 1 else "is"} coming in {" and ".join(nxt)} (marked in the table)'
     lines = [head + '. The Companion column shows whether a game appears in the '
-             'Eden Duo Companions catalog, and the Contributor column the community members who brought a game to Peanuts Native. '
+             'Eden Duo Companions catalog, and Brought by the community members who brought a game to Peanuts Native. '
              'Updates are shown as version numbers or numeric update IDs.', '',
-             '| Game | Title ID | Game update | Companion | Contributor |', '|---|---|---|---|---|']
-    for t in catalog['readme_order']:
+             '| Game | Title ID | Game update | Companion | Brought by |', '|---|---|---|---|---|']
+    for t in sorted(catalog['readme_order'], key=lambda t: unicodedata.normalize('NFKD', by_id[t]['name']).encode('ascii', 'ignore').decode().casefold()):
         g = by_id[t]
         name = f'{g["name"]} (coming in {g["since"]})' if upcoming(g, ver) else g['name']
         lines.append(f'| {name} | `{t}` | {g["readme_update"]} | {"Yes" if g["companion"] else "No"} | {contributor_cell(g)} |')

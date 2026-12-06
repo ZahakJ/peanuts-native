@@ -49,16 +49,29 @@ fps_memory	79e5950ffa85acf63e28c9aec051eac2	frame_ms_f32	@0x13c94dc	1	0
 
 # PEANUTS: Docked resolution changes keep several GPU-written images at one pool offset on Vulkan.
 # Use the full-resolution value at the six references to the docked scale constant in this build.
-option	DM_LM3_FIXED_RES	Fixed docked resolution	Keeps docked rendering at full resolution to reduce memory use from changing render target sizes.	restart
+# PEANUTS: built in from theboy181's "Disable Dynamic Resolution" (yuzu-mod-archive, files/Luigis Mansion 3/Disable-Dynamic-Resolution.zip, exeFS/1.4.0.pchtxt for
+# nsobid 79E5950F…, Unlicense: DYNRES-LICENSE.txt). The mod writes 1.0 over the docked scale cap main+0x13c95a8 (0.8333 = 1600/1920, read-only data); option_patch
+# writes only main's code, so the rows below make its only six readers (adrp page 0x13c9000 + ldr s #0x5a8; no other load, pair load or pointer reaches it) load 1.0
+# PEANUTS: plus our pin of the live scale (#398, the doubled picture): the mod lifts only the cap, and the game's resolution controller (main+0x45d430) still lowers
+# the scale it renders at, the global main+0x17cec88 (1.0 in .data). Its only writer is main+0x45df54, str of min(max(target, floor), 1.0): the fmaxnm at 0x45df48
+# becomes fmov s0,#1.0, so the scale is 1.0 on every frame. The cap at obj+0xc134 (the controller's min at 0x45df04, the mode clamps at 0x867468 and 0x8674d4)
+# becomes 1.0 too. Nothing else writes either (adrp/ldr/str/add scan of main; the 12 readers compare the scale with 1.0 or size targets by it)
+option	DM_LM3_FIXED_RES	Fixed docked resolution	Always renders at full resolution: the game never lowers its resolution. Meant to stop the doubled picture after a lift or room change. Uses more GPU time and less memory.	restart
 option_patch	DM_LM3_FIXED_RES	79e5950ffa85acf63e28c9aec051eac2	0x1d0cec	03a945bd	03102e1e
 option_patch	DM_LM3_FIXED_RES	79e5950ffa85acf63e28c9aec051eac2	0x1d1968	03a945bd	03102e1e
 option_patch	DM_LM3_FIXED_RES	79e5950ffa85acf63e28c9aec051eac2	0x86745c	41a945bd	01102e1e
 option_patch	DM_LM3_FIXED_RES	79e5950ffa85acf63e28c9aec051eac2	0x8674c0	61a945bd	01102e1e
 option_patch	DM_LM3_FIXED_RES	79e5950ffa85acf63e28c9aec051eac2	0xb81884	21a945bd	01102e1e
 option_patch	DM_LM3_FIXED_RES	79e5950ffa85acf63e28c9aec051eac2	0xb81bf8	00a945bd	00102e1e
+option_patch	DM_LM3_FIXED_RES	79e5950ffa85acf63e28c9aec051eac2	0x45df04	2179211e	01102e1e
+option_patch	DM_LM3_FIXED_RES	79e5950ffa85acf63e28c9aec051eac2	0x45df48	20692d1e	00102e1e
+option_patch	DM_LM3_FIXED_RES	79e5950ffa85acf63e28c9aec051eac2	0x867468	0078211e	00102e1e
+option_patch	DM_LM3_FIXED_RES	79e5950ffa85acf63e28c9aec051eac2	0x8674d4	0078211e	00102e1e
 
 # PEANUTS: on Turnip the opening bus cutscene stalled with 8,094 MiB of Vulkan images; the fixed resolution kept it near 460 MiB (README.md, Android).
-recommend	driver.id=18	option.DM_LM3_FIXED_RES=on
+# PEANUTS: on by default on every driver (was Turnip only): the emulator mod archive lists the mod as required for this game, the image growth comes from the
+# changing render sizes, not from one driver, and the pin is for the doubled picture (#398) (README.md, Texture memory)
+recommend	any	option.DM_LM3_FIXED_RES=on
 
 # ---- Input ----
 # Luigi moves with the left stick and aims with the right; the D-pad calls up the Virtual Boo: the iPhone pad starts in the 3D layout, which has both

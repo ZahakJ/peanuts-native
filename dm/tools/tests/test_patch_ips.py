@@ -146,6 +146,60 @@ class ApplyPatches(unittest.TestCase):
             self.assertIn(str(f), str(c.exception))
 
 
+# PEANUTS begin: .pchtxt patches (ips.py parse_pchtxt, found by their @nsobid- line)
+PCHTXT = f"""@nsobid-{BUILD_ID16.upper()}0000
+
+@flag offset_shift 0x100
+// 60 fps
+@enabled
+00000004 AABB
+00000010 "hi\\n"  // a comment after a row
+// left as it is
+@disabled
+00000020 CCCC
+@enabled
+00000006 DD
+@stop
+00000008 EE
+"""
+
+
+class Pchtxt(unittest.TestCase):
+    def test_enabled_rows_with_the_shift_until_stop(self):
+        self.assertEqual(ips.pchtxt_build_id(PCHTXT), BUILD_ID16.upper() + '0000')
+        self.assertEqual(ips.pchtxt_build_id('\ufeff' + PCHTXT), BUILD_ID16.upper() + '0000')   # saved by Notepad
+        self.assertEqual([(r.offset, r.data) for r in ips.parse_pchtxt(PCHTXT)], [(0x104, b'\xAA\xBB'), (0x110, b'hi\n'), (0x106, b'\xDD')])
+
+    def test_a_row_that_cannot_be_read_is_refused(self):
+        for row in ('00000004 ABC', '00000004', 'zz 00', '00000004 "open'):
+            with self.subTest(row=row), self.assertRaises(ips.Error):
+                ips.parse_pchtxt('@nsobid-00\n@enabled\n' + row + '\n')
+        self.assertEqual(ips.parse_pchtxt('@nsobid-00\n@disabled\n00000004 ABC\n'), [])   # a disabled patch is not read
+
+    def test_found_by_the_build_id_inside_and_applied_after_the_ips(self):
+        mod = nso.load(make_nso(build_id=BUILD_ID))
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / '1.0.0.pchtxt').write_text(PCHTXT, encoding='utf-8')
+            (Path(d) / 'other.pchtxt').write_text('@nsobid-DEADBEEFDEADBEEF\n@enabled\n00000104 00\n', encoding='utf-8')
+            (Path(d) / (BUILD_ID16 + '.ips')).write_bytes(ips.build([(0x106, b'\x11\x22')]))
+            got = patch_ips.find_patches(d, BUILD_ID)
+            self.assertEqual([os.path.basename(p) for p in got], [BUILD_ID16 + '.ips', '1.0.0.pchtxt'])
+            out = patch_ips.apply_patches(mod.image, got)
+        self.assertEqual(bytes(out[4:8]), b'\xAA\xBB\xDD\x22')   # the .pchtxt's row at 6 over the IPS's
+        self.assertEqual(bytes(out[0x10:0x13]), b'hi\n')
+        self.assertEqual(out[0x20], mod.image[0x20])   # disabled
+        self.assertEqual(out[8], mod.image[8])   # after @stop
+
+    def test_a_bad_pchtxt_names_its_file(self):
+        mod = nso.load(make_nso())
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / 'a.pchtxt'; f.write_text('@nsobid-00\n@enabled\nnot a row\n', encoding='utf-8')
+            with self.assertRaises(ips.Error) as c:
+                patch_ips.apply_patches(mod.image, [str(f)])
+            self.assertIn(str(f), str(c.exception))
+# PEANUTS end
+
+
 class WriteNso(unittest.TestCase):
     def test_round_trip_unpatched(self):
         mod = nso.load(make_nso(build_id=BUILD_ID))

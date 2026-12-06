@@ -73,7 +73,9 @@ final class LibraryScanner {
         long size = -1, unpack, check;
         boolean isNup() { return file.getName().toLowerCase(Locale.ROOT).endsWith(".nup"); }
         boolean isDump() { return file.isDirectory(); }
-        /** An NSP, XCI, NSZ or XCZ: the importer makes the .nup from it */
+        /** Direct NSP/XCI ExeFS folder holding nsp-direct.tsv (zero RomFS copy) */
+        boolean isDirect() { return dev.peanuts.build.NspDirect.isDirect(file); }
+        /** An NSP, XCI, NSZ or XCZ: the importer makes the .nup or direct folder from it */
         boolean needsImport() { return !isNup() && !isDump(); }
         /** An .nsz or .xcz */
         boolean isCompressed() { return dev.peanuts.build.Compressed.is(file); }
@@ -142,7 +144,8 @@ final class LibraryScanner {
         List<Upstream.Entry> list = Upstream.games(ctx);
         for (Title t : titles.values()) {
             // the home folder and what to launch
-            if (t.base != null && t.base.isDump()) { t.home = t.base.file; t.launch = t.base.file; }
+            if (t.base != null && t.base.isDirect()) { t.home = t.base.file.getParentFile(); t.launch = t.base.file; }
+            else if (t.base != null && t.base.isDump()) { t.home = t.base.file; t.launch = t.base.file; }
             else if (t.base != null && t.base.isNup()) { t.home = t.base.file.getParentFile(); t.launch = t.base.file; }
             else {
                 String n = !t.base.name.isEmpty() ? t.base.name : catalogNames.getOrDefault(t.titleId, profiles.getOrDefault(t.titleId, t.titleId));
@@ -160,7 +163,8 @@ final class LibraryScanner {
             if (!profiles.containsKey(t.titleId)) t.status = Status.NO_PROFILE;
             else {
                 t.packDir = packOf(t, list);
-                t.status = t.launch != null && t.packDir != null ? Status.READY : Status.BUILD;
+                boolean directMissing = t.base != null && t.base.isDirect() && !dev.peanuts.build.NspDirect.missingFiles(t.base.file).isEmpty();
+                t.status = t.launch != null && t.packDir != null && !directMissing ? Status.READY : Status.BUILD;
             }
             Collections.sort(t.updates, (a, b) -> Long.compare(b.version, a.version));
             // P1: the version state (not computed for READY: the pack already fits, and for NO_PROFILE the sheet's Profile.missing sentence is the whole story)
@@ -168,7 +172,7 @@ final class LibraryScanner {
             else {
                 VersionInfo vi = versionInfo(t.titleId);
                 t.profileBuilds = vi.builds;   // a READY title's too: the cover asks about an update the profile knows (issue #120; found in review: it never did)
-                if (t.status == Status.BUILD) t.versionState = versionState(t, vi);
+                if (t.status == Status.BUILD) { t.supportedBuilds = vi.builds; t.recommendedVersion = vi.recommended; t.versionState = versionState(ctx, t); }
             }
         }
         List<Title> out = new ArrayList<>(titles.values());
@@ -251,22 +255,52 @@ final class LibraryScanner {
 
     private static final String NXP = "dev.nxnative.android.";
 
-    /** A BUILD title's version state (class doc): FILE_GONE first (nothing else matters once the file is not where it was found), then whether the newest
-     *  version found on disk is in the profile's builds at all, and if so whether it is the one the shipped shader tables were made for. This is the
-     *  library-grid pill's state only — it is about the newest version this title has anywhere, not about any one file a sheet's "Choose another…" picked
-     *  (found in review: the sheet computes its own, from {@code chosenUpdate}, in {@code GameSheet.chosenVersionState}; this one must not be
-     *  read as "the version Build will actually use") */
-    private static VersionState versionState(Title t, VersionInfo vi) {
-        if (fileGone(t.base) || fileGone(t.updates.isEmpty() ? null : t.updates.get(0))) return VersionState.FILE_GONE;
-        t.supportedBuilds = vi.builds;
-        t.recommendedVersion = vi.recommended;
-        if (vi.builds.isEmpty()) return VersionState.UNKNOWN;   // no profile builds data (the reflective read failed, or game.tsv names none): never blocks Build
-        long v = t.version();
-        if (!vi.builds.containsKey(v)) return VersionState.UNSUPPORTED;
-        return v == vi.recommended ? VersionState.RECOMMENDED : VersionState.SUPPORTED_OTHER;
+    /** The update a build of this title takes: the player's choice on its page (its version, else the last entry with its file), else the newest found; null
+     *  when there is none, or none goes in (issue #867) */
+    static Source update(Context c, Title t) {
+        long take = takeUpdate(c, t);
+        if (take == dev.peanuts.build.FileChoice.NONE) return null;
+        String picked = PeanutsPrefs.chosenUpdate(c, t.titleId);
+        Source chosen = null, same = null;
+        for (Source u : t.updates) {
+            if (take > 0 && u.version != take) continue;
+            if (picked != null && u.file.getPath().equals(picked)) chosen = u;
+            if (take > 0 && same == null) same = u;   // the version picked, in another file now (or inside the .nup)
+        }
+        if (chosen == null) chosen = same;
+        return chosen != null ? chosen : t.updates.isEmpty() ? null : t.updates.get(0);   // sorted newest first
     }
 
-    private static boolean fileGone(Source s) { return s != null && !s.file.exists(); }
+    /** The player's choice of update (PeanutsPrefs.takeUpdate); a version that is not found any more is no choice */
+    static long takeUpdate(Context c, Title t) {
+        long take = PeanutsPrefs.takeUpdate(c, t.titleId);
+        if (take <= 0) return take;
+        for (Source u : t.updates) if (u.version == take) return take;
+        return dev.peanuts.build.FileChoice.ANY;
+    }
+
+    /** The version a build without an update makes: the base's. A .nup whose update carries the whole game has no base of its own: the file it was made from has */
+    static long baseVersion(Title t) {
+        if (t.base == null) return 0;
+        for (Source s : t.originals) if (t.base.isNup()) return s.version;
+        return t.base.version;
+    }
+
+    /** A BUILD title's version state (class doc): FILE_GONE first (nothing else matters once the file is not where it was found), then whether the version its
+     *  build takes ({@link #update}) is in the profile's builds at all, and if so whether it is the one the shipped shader tables were made for. The cover's
+     *  mark; {@code GameSheet.chosenVersionState} is the same of the page's own choice, which can be a file that is not scanned yet */
+    static VersionState versionState(Context c, Title t) {
+        Source up = update(c, t);
+        if (fileGone(t.base) || fileGone(up)) return VersionState.FILE_GONE;
+        if (t.supportedBuilds.isEmpty()) return VersionState.UNKNOWN;   // no profile builds data (the reflective read failed, or game.tsv names none): never blocks Build
+        long v = up != null ? up.version : baseVersion(t);
+        if (!t.supportedBuilds.containsKey(v)) return VersionState.UNSUPPORTED;
+        return v == t.recommendedVersion ? VersionState.RECOMMENDED : VersionState.SUPPORTED_OTHER;
+    }
+
+    private static boolean fileGone(Source s) {
+        return s != null && (!s.file.exists() || (s.isDirect() && !dev.peanuts.build.NspDirect.missingFiles(s.file).isEmpty()));
+    }
 
     /** The profile's builds (game.tsv build rows) for a title, via upstream's Profile (reflection, Upstream.java's own pattern): version → display, and the
      *  highest version (the class doc's gap note: an approximation of game.tsv's "package" line, which Profile does not expose — checked at build time
@@ -448,6 +482,18 @@ final class LibraryScanner {
             if (imp.icon(s.file.getPath(), s.titleId, out.getPath()) == 0 && out.isFile() && out.length() > 0) { keep(c, t); return out; }
             out.delete();
         }
+        // Direct NSP/XCI base: extract icon from the original base/update NSP/XCI referenced in nsp-direct.tsv
+        if (t.base != null && t.base.isDirect()) {
+            try {
+                dev.peanuts.build.NspDirect.Manifest m = dev.peanuts.build.NspDirect.read(t.base.file);
+                for (File f : new File[] {m.base, m.update}) {
+                    if (f == null || !f.isFile()) continue;
+                    out.getParentFile().mkdirs();
+                    if (imp.icon(f.getPath(), t.titleId, out.getPath()) == 0 && out.isFile() && out.length() > 0) return out;
+                    out.delete();
+                }
+            } catch (IOException | RuntimeException e) { Log.w("peanuts", "icon direct " + t.base.file + ": " + e); }
+        }
         return null;
     }
 
@@ -488,7 +534,7 @@ final class LibraryScanner {
      */
     static void keep(Context c, Title t) {
         if (t.base == null || !t.base.isNup()) return;
-        try { if (NupIcon.keep(t.base.file, iconFile(c, t))) Log.i("peanuts", "icon: kept beside " + t.base.file.getName() + " (it carries none)"); }
+        try { if (NupIcon.keep(t.base.file, GamePictures.gameIcon(c, t.titleId))) Log.i("peanuts", "icon: kept beside " + t.base.file.getName() + " (it carries none)"); }
         catch (IOException | RuntimeException e) { Log.w("peanuts", "icon beside " + t.base.file.getName() + ": " + e); }
     }
 
@@ -511,7 +557,12 @@ final class LibraryScanner {
         try {
             JSONObject o = new JSONObject();
             for (Map.Entry<String, JSONArray> e : cache.entrySet()) if (new File(e.getKey().substring(0, e.getKey().indexOf('|'))).isFile()) o.put(e.getKey(), e.getValue());   // entries of files that are gone fall out
-            Files.write(cacheFile().toPath(), o.toString().getBytes(StandardCharsets.UTF_8));
+            // a temp file of its own, then a rename over the cache: a scanner reading at the same time, another one saving, or a kill mid-write never sees half a file
+            File tmp = File.createTempFile("library-cache", ".tmp", ctx.getFilesDir());
+            try {
+                Files.write(tmp.toPath(), o.toString().getBytes(StandardCharsets.UTF_8));
+                Files.move(tmp.toPath(), cacheFile().toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } finally { tmp.delete(); }
         } catch (Exception e) { Log.w("peanuts", "library cache: " + e); }
         cacheDirty = false;
     }

@@ -2,8 +2,8 @@ package dev.peanuts.ui;
 
 /**
  * What About › Credits and Licenses list, with where each opens (its GitHub page or its notice). The README's credits are the source: the makers of the
- * three projects Peanuts Native stands on, the contributors of its own Contributors list (davdxpx first), and the notices of android/NOTICE.md and
- * dm/third_party/README.md for the parts the app carries. peanuts/tests/test_peanuts_cracked.py checks the contributors against the README.
+ * three projects Peanuts Native stands on, up to ten of its contributors, and the notices of android/NOTICE.md and
+ * dm/third_party/README.md for the parts the app carries. peanuts/tests/test_peanuts_cracked.py checks the contributors against peanuts/contributors.tsv.
  */
 final class AboutData {
     private AboutData() {}
@@ -18,8 +18,8 @@ final class AboutData {
             {"seedds", "nxnative", "https://github.com/seedds"},
     };
 
-    /** The contributors of the README's list, davdxpx first, then in the README's order */
-    static final String[] CONTRIBUTED = {"davdxpx", "intermission88", "elliott-groves", "tapionallanaire", "dnyan007", "skyhong2002", "ssv0225", "999sian", "ts-miller", "shamonj03", "fireworksordie", "nomnomab", "danielcamilo1", "g0giberry", "gerdguerrero", "thehobbit85", "zelkibuilds", "Tauburn42", "Alliance-Sky", "buinghia98", "bryan-era24", "marojiro", "codetz7", "ArchOwlen"};
+    /** The contributors named on the page, ten at most, from peanuts/contributors.tsv; "Everyone on GitHub" has the rest */
+    static final String[] CONTRIBUTED = {"davdxpx", "intermission88", "tapionallanaire", "g0giberry", "rossmessing", "zeedif", "Alliance-Sky", "Sed-El"};   // PEANUTS: peanuts/contributors.tsv
 
     /** Built on: name, what it is, its license, its page */
     static final String[][] BUILT_ON = {
@@ -40,6 +40,7 @@ final class AboutData {
             {"nx2android", "Some fixes, adapted", "MIT", "https://github.com/shirai91/nx2android"},
             {"vee", "The Miis' colours and face layout", "MIT", "https://github.com/j0lol/vee"},
             {"bcdec", "Unpacks the Mii parts' textures", "MIT", "https://github.com/iOrange/bcdec"},
+            {"AmiiboAPI", "Every amiibo's name, use and picture", "MIT", "https://github.com/N3evin/AmiiboAPI"},
             {"ACNH 60 FPS + SpeedFix", "tmouh's 60 fps for Animal Crossing", "CC BY-NC 4.0", "https://github.com/tmouh/acnh-60fps"},
     };
 }

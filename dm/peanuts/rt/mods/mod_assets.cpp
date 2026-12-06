@@ -304,7 +304,9 @@ bool ModRuntime::DecodeDds(std::span<const u8> file, Image& out) {
     const bool bc3 = fourcc == 0x35545844u; // 'DXT5'
     if (!bc7 && !bc1 && !bc3)
         return false;
-    if (w == 0 || h == 0 || data_off > file.size())
+    // PNRT: the size is the file's; 16384 is the largest texture the Switch makes (mod_nx_assets
+    // MaxDimension). Larger, w * h * 4 could wrap to a buffer the decoder overran, or throw on the redraw worker
+    if (w == 0 || h == 0 || w > 16384 || h > 16384 || data_off > file.size())
         return false;
     const u8* blk = file.data() + data_off;
     const size_t avail = file.size() - data_off;

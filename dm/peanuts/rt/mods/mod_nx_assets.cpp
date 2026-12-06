@@ -21,23 +21,29 @@ namespace {
 constexpr u64 MaxMetadataBytes = 64ull * 1024 * 1024;
 constexpr u32 MaxDimension = 16384;
 
+// PNRT: n bytes at at fit in size, checked without at + n (offsets come from the file; one near
+// 2^64 wrapped the sum and passed)
+constexpr bool Fits(u64 size, u64 at, u64 n) {
+    return at <= size && n <= size - at;
+}
+
 u16 Rd16(std::span<const u8> s, u64 at) {
     u16 v{};
-    if (at + sizeof(v) <= s.size()) {
+    if (Fits(s.size(), at, sizeof(v))) { // PNRT: Fits
         std::memcpy(&v, s.data() + at, sizeof(v));
     }
     return v;
 }
 u32 Rd32(std::span<const u8> s, u64 at) {
     u32 v{};
-    if (at + sizeof(v) <= s.size()) {
+    if (Fits(s.size(), at, sizeof(v))) { // PNRT: Fits
         std::memcpy(&v, s.data() + at, sizeof(v));
     }
     return v;
 }
 u64 Rd64(std::span<const u8> s, u64 at) {
     u64 v{};
-    if (at + sizeof(v) <= s.size()) {
+    if (Fits(s.size(), at, sizeof(v))) { // PNRT: Fits
         std::memcpy(&v, s.data() + at, sizeof(v));
     }
     return v;
@@ -279,7 +285,7 @@ bool ParseBntx(const ReadAt& read, u64 size, BntxIndex& out, std::string& error)
     out.textures.reserve(count);
     for (u32 i = 0; i < count; ++i) {
         const u64 info = Rd64(m, table + u64{i} * 8);
-        if (info + 0x78 > m.size() || std::memcmp(m.data() + info, "BRTI", 4) != 0) {
+        if (!Fits(m.size(), info, 0x78) || std::memcmp(m.data() + info, "BRTI", 4) != 0) { // PNRT: Fits
             continue;
         }
         BntxTexture t;
@@ -295,14 +301,14 @@ bool ParseBntx(const ReadAt& read, u64 size, BntxIndex& out, std::string& error)
         std::memcpy(t.channels.data(), m.data() + info + 0x58, 4);
         const u64 name_at = Rd64(m, info + 0x60);
         const u64 mips_at = Rd64(m, info + 0x70);
-        if (name_at + 2 <= m.size()) {
+        if (Fits(m.size(), name_at, 2)) { // PNRT: Fits
             const u16 length = Rd16(m, name_at);
-            if (name_at + 2 + length <= m.size()) {
+            if (Fits(m.size(), name_at + 2, length)) { // PNRT: Fits
                 t.name.assign(reinterpret_cast<const char*>(m.data() + name_at + 2), length);
             }
         }
         if (t.width == 0 || t.height == 0 || t.width > MaxDimension || t.height > MaxDimension ||
-            t.mip_count == 0 || t.mip_count > 32 || mips_at + u64{t.mip_count} * 8 > m.size()) {
+            t.mip_count == 0 || t.mip_count > 32 || !Fits(m.size(), mips_at, u64{t.mip_count} * 8)) { // PNRT: Fits
             continue;
         }
         for (u32 mip = 0; mip < t.mip_count; ++mip) {
@@ -693,8 +699,8 @@ bool ParseBffnt(std::span<const u8> d, BffntInfo& out, std::string& error) {
         if (end >= begin && end - begin < 0x110000) {
             if (method == 0) {
                 const u16 base = Rd16(d, q);
-                for (u32 c = begin; c <= end; ++c) {
-                    out.cmap[c] = static_cast<u16>(base + (c - begin));
+                for (u64 c = begin; c <= end; ++c) { // PNRT: u64, so an end of 0xFFFFFFFF ends the loop instead of wrapping c to 0
+                    out.cmap[static_cast<u32>(c)] = static_cast<u16>(base + (c - begin));
                 }
             } else if (method == 1) {
                 for (u32 c = begin; c <= end && q + 2 <= d.size(); ++c, q += 2) {
@@ -742,6 +748,13 @@ bool BuildBffntFont(std::span<const u8> file, FontMetrics& metrics, Image& atlas
     }
     const u32 sw = sheet.width;
     const u32 sh = sheet.height;
+    // PNRT: the count is the file's (the texture's array count when FINF gives none); the atlas
+    // height sh * sheet_count wrapped in u32 and the sheets were copied past a short buffer
+    if (sheet_count > 4096 || u64{sw} * sh * sheet_count > (u64{1} << 28)) {
+        error = "glyph sheets: " + std::to_string(sheet_count) + " sheets of " + std::to_string(sw) +
+                "x" + std::to_string(sh) + " are too many";
+        return false;
+    }
     atlas.w = sw;
     atlas.h = sh * sheet_count;
     atlas.pixels.assign(u64{atlas.w} * atlas.h, 0);

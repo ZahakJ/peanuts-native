@@ -29,7 +29,7 @@ import java.util.Map;
 
 /**
  * The companion page: CompanionPresentation shows it on the second display, CompanionScreen on the built-in one when Swap screens moved the game to the other
- * (dev.peanuts.Screens). With a companion package loaded, the host's DSMod runtime rasterises the page and this shows it as a bitmap, scaled to
+ * (dev.peanuts.Screens), CompanionDialog over the game, and CompanionBeside beside it on one screen (there in a SurfaceView of its own: see PageSurface). With a companion package loaded, the host's DSMod runtime rasterises the page and this shows it as a bitmap, scaled to
  * fit the display, and sends touches back in page pixels. Without one, the host's snapshot (frames, build, chains, scan) is shown as text: the development view.
  */
 final class CompanionPage {
@@ -38,7 +38,9 @@ final class CompanionPage {
     private final String gameName;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private TextView values;
-    private ImageView page;
+    private View page;            // the page's view: an ImageView, or a PageSurface beside the game
+    private ImageView image;      // the ImageView, null beside the game
+    private PageSurface surface;  // the PageSurface, null elsewhere
     private LinearLayout textRoot;
     private Bitmap bitmap;
     private ByteBuffer pixels;
@@ -47,10 +49,16 @@ final class CompanionPage {
 
     private final Context context;
     private final Window window;
+    private final boolean beside;
 
-    CompanionPage(Context context, Window window, String gameName) {
+    CompanionPage(Context context, Window window, String gameName) { this(context, window, gameName, false); }
+
+    /** beside: in the game's own window (CompanionBeside): no window of its own to set up, and the page in a SurfaceView, so a new frame of the page does not
+     *  make the game's window draw again (docs/reference/frame-rate.md, the overlay as views over the game's SurfaceView) */
+    CompanionPage(Context context, Window window, String gameName, boolean beside) {
         this.context = context;
-        this.window = window;
+        this.window = beside ? null : window;
+        this.beside = beside;
         this.gameName = gameName == null ? "" : gameName;
     }
 
@@ -61,23 +69,25 @@ final class CompanionPage {
     View create() {
         // NOT_FOCUSABLE as Eden Duo's AuxPresentation does: a focusable second window takes the input focus when touched, and the game on the main
         // display then loses the controller (seen on the AYN Thor: after a tap on Screen-2 the game ignored its buttons). Touches still arrive.
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
-        // The two panels are lit independently: Screen-2 follows the system brightness (as Eden Duo's), instead of sitting at full while the main screen dims
-        applyBrightness(systemBrightness());
-        brightnessObserver = new android.database.ContentObserver(ui) {
-            @Override public void onChange(boolean selfChange) { applyBrightness(systemBrightness()); }
-        };
-        try {
-            getContext().getContentResolver().registerContentObserver(android.provider.Settings.System.getUriFor(android.provider.Settings.System.SCREEN_BRIGHTNESS), false, brightnessObserver);
-            getContext().getContentResolver().registerContentObserver(android.provider.Settings.System.getUriFor(android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE), false, brightnessObserver);
-        } catch (RuntimeException e) { android.util.Log.w("peanuts", "companion: cannot watch brightness: " + e); }
+        if (window != null) {   // beside the game it is the game's window, which keeps its own
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+            // The two panels are lit independently: Screen-2 follows the system brightness (as Eden Duo's), instead of sitting at full while the main screen dims
+            applyBrightness(systemBrightness());
+            brightnessObserver = new android.database.ContentObserver(ui) {
+                @Override public void onChange(boolean selfChange) { applyBrightness(systemBrightness()); }
+            };
+            try {
+                getContext().getContentResolver().registerContentObserver(android.provider.Settings.System.getUriFor(android.provider.Settings.System.SCREEN_BRIGHTNESS), false, brightnessObserver);
+                getContext().getContentResolver().registerContentObserver(android.provider.Settings.System.getUriFor(android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE), false, brightnessObserver);
+            } catch (RuntimeException e) { android.util.Log.w("peanuts", "companion: cannot watch brightness: " + e); }
+        }
         FrameLayout root = new FrameLayout(getContext());
         root.setBackgroundColor(Color.BLACK);
-        page = new ImageView(getContext());
-        page.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        if (beside) { surface = new PageSurface(getContext()); page = surface; }
+        else { image = new ImageView(getContext()); image.setScaleType(ImageView.ScaleType.FIT_CENTER); page = image; }
         page.setVisibility(View.GONE);
         page.setOnTouchListener(this::onPageTouch);
-        page.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> { panelSet = false; tellPanel(); });
+        page.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> { panelSet = false; tellPanel(); crtKey = null; });
         page.setHapticFeedbackEnabled(true);
         root.addView(page, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         textRoot = new LinearLayout(getContext());
@@ -94,14 +104,34 @@ final class CompanionPage {
         return root;
     }
 
-    void start() { try { Bridge.present(true); } catch (UnsatisfiedLinkError ignored) { } poll(); }
+    /** How many pages show now: over the game and beside it at once, the runtime is told "not shown" only when the last one goes */
+    private static int showing;
+    private boolean started;
+
+    void start() {
+        if (!started) { started = true; if (showing++ == 0) { try { Bridge.present(true); } catch (UnsatisfiedLinkError ignored) { } } }
+        poll();
+    }
     void stop() {
-        try { Bridge.present(false); } catch (UnsatisfiedLinkError ignored) { }
+        if (started) { started = false; if (--showing == 0) { try { Bridge.present(false); } catch (UnsatisfiedLinkError ignored) { } } }
         ui.removeCallbacksAndMessages(null);
         if (brightnessObserver != null) { try { getContext().getContentResolver().unregisterContentObserver(brightnessObserver); } catch (RuntimeException ignored) { } brightnessObserver = null; }
     }
 
     private android.database.ContentObserver brightnessObserver;
+
+    private String crtKey;   // the look and sizes last set on the page (CompanionCrt); null: set it again
+
+    /** The CRT filter on the page (Settings › Graphics › CRT filter on the bottom screen): the game's look, live. Only the ImageView page (a screen of its
+     * own): the page beside the game is a SurfaceView, whose picture a view's RenderEffect does not reach */
+    private void crt() {
+        if (image == null || !CompanionCrt.supported()) return;
+        int mode = dev.nxnative.android.CrtBridge.bottomMode(getContext(), Companion.runningTitleId());
+        String key = mode + " " + image.getWidth() + "x" + image.getHeight() + " " + pw + "x" + ph;
+        if (key.equals(crtKey)) return;
+        crtKey = key;
+        CompanionCrt.apply(image, mode);
+    }
 
     /** The system brightness as a window brightness: none (follow) in automatic mode, else the manual level over the panel's own full scale */
     private float systemBrightness() {
@@ -137,14 +167,15 @@ final class CompanionPage {
                 pw = w; ph = h;
                 bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
                 pixels = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder());
-                page.setImageBitmap(bitmap);
+                if (image != null) image.setImageBitmap(bitmap); else surface.bitmap(bitmap);
                 // This window's bitmap is empty: ask for the frame there is. Without it a window made again (the game back from the background, the display
                 // attached again) stayed black until the companion drew something new, since a frame is handed out once (seen on the AYN Thor, 2026-11-15)
                 try { Bridge.frameAgain(); } catch (UnsatisfiedLinkError ignored) { }
             }
             boolean fresh;
             try { fresh = Bridge.frame(pixels, w, h); } catch (UnsatisfiedLinkError e) { fresh = false; }
-            if (fresh) { pixels.rewind(); bitmap.copyPixelsFromBuffer(pixels); page.invalidate(); }
+            if (fresh) { pixels.rewind(); bitmap.copyPixelsFromBuffer(pixels); if (image != null) image.invalidate(); else surface.paint(); }
+            crt();
             if (page.getVisibility() != View.VISIBLE) { page.setVisibility(View.VISIBLE); textRoot.setVisibility(View.GONE); }
             pollHaptic();
             ui.postDelayed(this::poll, POLL_MS);
@@ -294,5 +325,48 @@ final class CompanionPage {
         t.setGravity(Gravity.CENTER);
         t.setPadding(16, 8, 16, 8);
         return t;
+    }
+
+    /**
+     * The page beside the game: a SurfaceView, drawn with lockHardwareCanvas when the page has a new frame. A view over the game's SurfaceView would make the
+     * game's window draw again with each new frame of the page (30 a second); a surface of its own is composed by the system and the game's window stays still.
+     * The bitmap is fitted and centred as FIT_CENTER does, and touches are in this view's pixels as for the ImageView, so the runtime's own mapping is the same.
+     */
+    static final class PageSurface extends android.view.SurfaceView implements android.view.SurfaceHolder.Callback2 {
+        private Bitmap bitmap;
+        private boolean ready;
+        private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
+        private final android.graphics.Rect to = new android.graphics.Rect();
+
+        PageSurface(Context c) {
+            super(c);
+            getHolder().addCallback(this);
+            setZOrderMediaOverlay(true);   // above the game's surface where a player's arrangement lets the two meet
+        }
+
+        void bitmap(Bitmap b) { bitmap = b; paint(); }
+
+        void paint() {
+            if (!ready || bitmap == null) return;
+            android.graphics.Canvas c;
+            try { c = getHolder().lockHardwareCanvas(); } catch (RuntimeException e) { return; }
+            if (c == null) return;
+            try {
+                c.drawColor(Color.BLACK);
+                int w = c.getWidth(), h = c.getHeight(), bw = bitmap.getWidth(), bh = bitmap.getHeight();
+                float s = Math.min(w / (float) bw, h / (float) bh);
+                int dw = Math.round(bw * s), dh = Math.round(bh * s);
+                to.set((w - dw) / 2, (h - dh) / 2, (w - dw) / 2 + dw, (h - dh) / 2 + dh);
+                c.drawBitmap(bitmap, null, to, paint);
+            } finally {
+                try { getHolder().unlockCanvasAndPost(c); } catch (RuntimeException ignored) { }
+            }
+        }
+
+        @Override public void surfaceCreated(android.view.SurfaceHolder h) { ready = true; paint(); }
+        @Override public void surfaceChanged(android.view.SurfaceHolder h, int format, int w, int ht) { paint(); }
+        @Override public void surfaceDestroyed(android.view.SurfaceHolder h) { ready = false; }
+        // After a resize Android asks for a frame in the new size: a page that does not change (a start page) kept the old buffer, drawn squeezed into the new area
+        @Override public void surfaceRedrawNeeded(android.view.SurfaceHolder h) { paint(); }
     }
 }

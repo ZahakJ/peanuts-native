@@ -64,6 +64,18 @@ static inline void *plat_mem_alias(void *addr, size_t len) {
     return (void *)(uintptr_t)dst;
 #endif
 }
+// PEANUTS: plat_mem_alias_at and plat_mem_reserve_shared (a run with a hook module, hle_svc.c process_view)
+static inline int plat_mem_alias_at(void *at, void *addr, size_t len) {
+#if TARGET_OS_IPHONE
+    (void)at; (void)addr; (void)len; return -1;
+#else
+    mach_vm_address_t dst = (mach_vm_address_t)(uintptr_t)at; vm_prot_t cur = 0, mx = 0;
+    if (mach_vm_remap(mach_task_self(), &dst, len, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(), (mach_vm_address_t)(uintptr_t)addr, FALSE, &cur, &mx, VM_INHERIT_SHARE))
+        return -1;
+    return mach_vm_protect(mach_task_self(), dst, len, 0, VM_PROT_READ | VM_PROT_WRITE) ? -1 : 0;
+#endif
+}
+static inline void *plat_mem_reserve_shared(size_t size) { void *p = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0); return p == MAP_FAILED ? NULL : p; }
 static inline void plat_icache_invalidate(void *p, size_t len) { sys_icache_invalidate(p, len); }
 static inline size_t plat_page_size(void) { return vm_page_size; }
 static inline void *plat_mem_reserve(size_t size) { void *p = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0); return p == MAP_FAILED ? NULL : p; }
@@ -179,6 +191,10 @@ static inline int plat_fd_path(int fd, char *out, size_t n) { char p[MAXPATHLEN]
 static inline int plat_clone_tree(const char *from, const char *to) { return clonefile(from, to, 0) ? -1 : 0; }
 static inline int plat_rename_swap(const char *a, const char *b) { return renamex_np(a, b, RENAME_SWAP); }
 static inline void plat_swap_recover(const char *b) { (void)b; }
+// PEANUTS begin: delta commits (#571) are Android's; the Mac clones (copy-on-write) and swaps as before
+static inline int plat_clone_changed(const char *from, const char *base, const char *to) { (void)base; return plat_clone_tree(from, to); }
+static inline int plat_update_tree(const char *from, const char *to) { (void)from; (void)to; errno = ENOTSUP; return -1; }
+// PEANUTS end
 static inline ssize_t plat_getxattr(const char *path, const char *name, void *buf, size_t n) { return getxattr(path, name, buf, n, 0, XATTR_NOFOLLOW); }
 static inline int plat_setxattr(const char *path, const char *name, const void *buf, size_t n) { return setxattr(path, name, buf, n, 0, XATTR_NOFOLLOW); }
 static inline int plat_removexattr(const char *path, const char *name) { return removexattr(path, name, XATTR_NOFOLLOW); }

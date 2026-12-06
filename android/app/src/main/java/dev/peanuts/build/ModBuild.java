@@ -53,6 +53,8 @@ public final class ModBuild {
         public final List<java.io.File> patchSets;
         /** Why nothing can be built; null on success */
         public final String refusal;
+        /** PEANUTS: every enabled code mod's NROs (ModStore.Mod.nros), in priority order: pack_android.py --mod-nro rewrites them for the host's nn::ro. Empty on refusal */
+        public final List<java.io.File> nros = new ArrayList<>();
 
         private Plan(List<String> modules, Map<String, ModStore.Mod> source, List<java.io.File> patchSets, String refusal) {
             this.modules = modules; this.source = source; this.patchSets = patchSets; this.refusal = refusal;
@@ -98,13 +100,15 @@ public final class ModBuild {
             return refuse("The mods that are on add too many parts of the game's code: " + modules.size() + ", and the app can load " + MODULES_CAP
                     + ". Turn a mod off, then build again.\nTechnical: modules " + String.join(" ", modules) + ", the generic host's limit is DM_PROFILE_MODULES_CAP "
                     + "in dm/peanuts/profile/profile_rt.h.");
-        return new Plan(modules, source, patchSets, null);
+        Plan plan = new Plan(modules, source, patchSets, null);
+        for (ModStore.Mod mod : codeMods) plan.nros.addAll(mod.nros());   // PEANUTS
+        return plan;
     }
 
-    /** A patch file's name: .ips or .ips32, in either letter case (dm/tools/patch_ips.py find_patches looks for the two) */
+    /** A patch file's name: .ips or .ips32, in either letter case, or an emulator .pchtxt (dm/tools/patch_ips.py find_patches looks for the three) */
     static boolean isIpsName(String name) {
         String n = name.toLowerCase(java.util.Locale.ROOT);
-        return n.endsWith(".ips") || n.endsWith(".ips32");
+        return n.endsWith(".ips") || n.endsWith(".ips32") || n.endsWith(".pchtxt");
     }
 
     /** The order Horizon's loader maps a process's modules in (dm/tools/xmod.py CONSOLE_ORDER): each right after the one before it */

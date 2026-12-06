@@ -58,11 +58,60 @@ Where one Pokopia shader's time goes (`cProfile`, one thread, 1,022 shaders, 180
 | translator (`dmsh_xlate_main`, batches of 64) | 10 ms | no |
 | the rest of `finish` (reflection, variants, result files) | ~3 ms | yes |
 
-About 70 % of the step holds the GIL, so one interpreter's threads ran it on about one core; DKB's shaders spend ~30 ms there (ONDEVICE.md), Pokopia's ~110. The largest single cost is `promote_locals`; a faster form that writes the same modules would keep the library version (a `vk_android_same.tsv` row) and helps on every core count. Not done.
+About 70 % of the step holds the GIL, so one interpreter's threads ran it on about one core; DKB's shaders spend ~30 ms there (ONDEVICE.md), Pokopia's ~110. The largest single cost is `promote_locals`; a faster form that writes the same modules would keep the library version (a `vk_android_same.tsv` row) and helps on every core count. <!-- PEANUTS -->Done for every pass: [Native post-passes](#native-post-passes-2026-11-28).
+
+<!-- PEANUTS begin: the post-passes in C -->
+#### Native post-passes (2026-11-28)
+
+`finish` (`vk_android_build.py`) runs `vk_android_spv.py`'s passes on each translated module; in Python they were most of the shaders step (`Module` parsing and its
+nine re-indexes a shader, `promote_locals`, `value_uses`, `retype_outputs`, the words packed back through a generator), and they hold the GIL. `libdmsh_spvn`
+(`dm/gfx/tools/vk_android_spv_native/spvn.c`, loaded by `vk_android_spvn.py` through `ctypes`, which drops the GIL for each call) has the module and the passes in C:
+the module is parsed once into the library, each pass runs there, and its words come back once for each module the library stores (base, `MOD_UINT`,
+`MOD_UINT_MIXED`, a copy for `shuffle_lds`). `finish` keeps the orchestration and the reflection bookkeeping in Python and calls the same function names on
+either module (`finish_with(S, …)`, `spv_of`).
+
+- **The same bytes.** Each C function is the Python function of the same name, transliterated: the same instruction list, the same index with the same update
+  rules (what the Python changes by hand between two `index()` calls, the C changes by hand; dictionary iteration in insertion order, e.g. `find_type`'s first
+  match, `resources()`' order), the same new ids in the same order, and the same evaluation order where the Python would raise. The library is part of the tools
+  digest (`VK_FILES`: `vk_android_spvn.py`, `spvn.c`), so a change to it moves `DMSH_VK_CHAIN` like any pass change; this change itself got a
+  `vk_android_same.tsv` row after full builds reproduced the libraries byte for byte (below).
+- **Fallback.** What the library does not make raises `Fallback`, and `finish` makes that shader again with `vk_android_spv.py` from its translated module: the HMMA
+  lowering (`hmma_lds`), the GlobalToStorage raw helpers' rewrites (any `OpConvertUToPtr` outside the entry point: `simplify_helpers`' CAS / inPool part,
+  `loop_pool_search`, `cache_raw_loads`), the emulated passthrough's viewport mask, a non-constant sample offset (`lower_sample_offsets`), per-primitive mesh
+  inputs, and every shape on which the Python raises (a missing type, a short instruction, …: the Python then gives its own `reflection failed` message). `dual_source`
+  and a `shuffle_lds` that applies run the Python on the fresh copy they get anyway (the library checks first whether `shuffle_lds` applies); so does
+  `split_input_arrays` for a vertex shader with an Input array (the library counts them: `list_io_locations`). The build's summary
+  says how many shaders each made: `post-passes: native (libdmsh_spvn) N, redone in Python K; <step> n …; finish <s> of thread time`.
+- **Which library.** `DMSH_VK_SPVN`: unset, `libdmsh_spvn.so` on Android (the APK's `lib/`, built by `android/ondevice/build.sh <work dir> zbic`, as `libcra.so`;
+  `build.gradle` refuses a stage whose library was not built from the tree's `spvn.c`), elsewhere a library compiled from `spvn.c` with `cc` (or `CC`) into
+  `~/.cache/dmsh_spvn/<SHA-256>/` (`DMSH_VK_SPVN_CACHE`) the first time; `0` = the Python passes; a path = that library. The library carries `spvn.c`'s SHA-256
+  (`spvn_source`); one of other sources is not used. Without a library (no compiler) the Python runs, with the same output.
+- **Checked (2026-11-28, Linux PC):** every pass step by step on 13,169 translated modules (every 4th of Yoshi's Crafted World's, every 3rd of Trails in the Sky 1st
+  Chapter's, every 8th of Hyrule Warriors: Age of Calamity's): the same result and bytes after every step, no fallback; `dm/tools/tests/test_vk_android_spvn.py` does
+  the same on fixtures from those builds (`peanuts/tests/fixtures/spvn`). Full builds:
+
+Full builds on Linux (32 threads, other jobs running; `DMSH_VK_ZSTD_LEVEL=6`, spirv-val as a program; finish's thread time from the `post-passes:` line, the old
+tree's measured the same way). `dmsh_vk.lib`, `index.json` and `_vk_build.json` are byte-identical to the Python's in every row (and with `DMSH_VK_SPVN=0` for
+Crafted World and Trails in the Sky):
+
+| Build | Python passes | Native | finish, thread time |
+|---|---|---|---|
+| Yoshi's Crafted World, 23,497 shaders, `J=8` | 5 min 01 s | 1 min 29 s | 1,668 → 299 s |
+| the same, `J=1` | 10 min 46 s | 6 min 53 s (the translator is the rest) | 401 → 186 s |
+| Hyrule Warriors: Age of Calamity, 40,729 shaders, `J=8` | 57 min 05 s (with other builds) | 10 min 16 s (1 shader redone in Python: a sample offset) | |
+| Trails in the Sky 1st Chapter, 6,602 shaders, `J=8` | 5 min 51 s (with other builds) | 1 min 36 s | 2,084 → 252 s |
+| Crafted World, 604 keys (every 39th of the map), `J=8` / `J=1` | 11.9 / 21.0 s | 4.2 / 15.1 s | 49.6 / 12.6 → 8.3 / 6.4 s |
+| the same with `SPIRV_VAL=libSPIRV-Tools-shared.so` (the phone's way), `J=8` / `J=1` | 8.9 / 18.6 s | 3.7 / 10.1 s | 30.6 / 10.0 → 4.0 / 2.7 s |
+
+What stays in Python in `finish`: the reflection (`classify`, `place`, `facts_of`), the result's JSON; around it the validator (a subprocess on a PC unless
+`SPIRV_VAL` names the library), zstd and the translator. The passes themselves: 0.4 s of the 604-key sample against about 9 s in Python. Not measured on a
+phone: the stage's `libdmsh_spvn.so` builds with NDK r30 (`--target=aarch64-linux-android33`, no warnings) but has not run on one yet.
+
+<!-- PEANUTS end -->
 
 ### Versions
 
-`DMSH_VK_CHAIN` (`dm/gfx/nvn/dmsh_chain_vk.h`) is the library version: the hash of `DMSH_CHAIN`, `vk_android_build.py`, `vk_android_spv.py`, `vk_android_delta.py` and `dmsh_abi_vk.h` (the tools digest, `vk_android_build.py --digest`), or the earlier version that `dm/gfx/tools/vk_android_same.tsv` names for that digest. After changing any of the files, or after `DMSH_CHAIN` changes, run `vk_android_build.py --header` and commit the header (`dm/tools/tests/test_vk_android_abi.py` fails on a stale one).
+`DMSH_VK_CHAIN` (`dm/gfx/nvn/dmsh_chain_vk.h`) is the library version: the hash of `DMSH_CHAIN`, `vk_android_build.py`, `vk_android_spv.py`, `vk_android_delta.py`, `dmsh_abi_vk.h` <!-- PEANUTS -->and the native post-passes (`vk_android_spvn.py`, `vk_android_spv_native/spvn.c`) (the tools digest, `vk_android_build.py --digest`), or the earlier version that `dm/gfx/tools/vk_android_same.tsv` names for that digest. After changing any of the files, or after `DMSH_CHAIN` changes, run `vk_android_build.py --header` and commit the header (`dm/tools/tests/test_vk_android_abi.py` fails on a stale one).
 
 A change that cannot change the libraries (a cache, progress, how a tool is called) need not move the version and make every library already on a phone stale: build the full library of a game with the new tools, compare `dmsh_vk.lib` (and `index.json`, `_vk_build.json`) with the current version's byte for byte, and only when they are equal add the row `<new digest>\t<current version>\t<what changed and the evidence>` to `vk_android_same.tsv` (then `--header` leaves the header as it is). A change of output never gets a row. The result files are stamped with the digest, so the build cache starts over either way. The library header records both versions and the ABI; the replay loads a library whose `chain` and `vk_chain` are the ones it was compiled with, or, while that one is missing, an older one of the same ABI ([Delta updates](#delta-updates)). A version that moves sends phones a delta update, not a full build, once its manifest is published.
 
@@ -110,6 +159,18 @@ A profile may list the shaders its game needs in `dm/games/<id>/shader_seen.tsv`
 When a profile combines several versions and Prepare splits one registered build, the scanner resolves that version's path prefixes against the dump. Validation compares the shader keys, package groups, facts and pairs, allowing the record order and source offsets to differ from the union profile. A profile can list supplemental pairs that a version may lack in `pso_pairs_optional.tsv`, one version, vertex key and pixel key per row. A missing required source still triggers a full scan. A registered executable outside the profile’s explicit `shader_versions` also takes the full scan so shaders introduced in new files are found.
 
 The phone's split (`PackService`, and `pack_android.py`'s) runs `shader_split.py` with `DM_SPLIT_TARGETED=1`: when the dump's main build is one of the profile's `build` rows and the profile has a `shader_map.tsv`, it reads only the RomFS files that hold the profile's shaders instead of every file. Those are the files the map's source column names (a member's source, such as `/Lib/agl/agl_resource.sarc.zs/agl_technique_pfx.sharcb#BAHS@…`, is reduced to its RomFS file, here `Lib/agl/agl_resource.sarc.zs`) and the files of the profile's `shader_files.tsv`, when it has one. The map names only where each key first appears. A file that holds only copies of shaders found earlier can still pair them in a new way (Donkey Kong Bananza: 42 of its 15,576 pairs). `shader_files.tsv` lists every file a full split found any shader in: run a full split with `DM_SPLIT_FILES=dm/games/<id>/shader_files.tsv`. The files keep the full scan's order, so the first appearances are the same. For single-version profiles, the result is kept only when its tables (`shader_map.tsv`, `shader_facts.tsv`, `shader_pairs.tsv`, `pso_pairs.tsv`, each the profile has) match the profile byte for byte. Otherwise every file is scanned, with a `targeted split: not taken, <why>` line in `split.log`. The reasons are another build (Try anyway, a newer update), a file the map names that the dump lacks, a Unity serialized file that needs a borrowed type tree, or tables that differ. The outputs are the full scan's either way. With `DM_SPLIT_RESUME` the two scans keep their results apart (`<dir>/targeted`, `<dir>/full`). A targeted scan that differed is not tried again on the same inputs (`<dir>/targeted.failed`), so a stopped fall back resumes as the full scan. Neither `shader_split.py` nor `shader_files.tsv` is part of `DMSH_CHAIN`, `DMSH_VK_CHAIN` or the profile's input digest: no library version moves. The card's count is of files: "Finding the shaders: 1,203 of 1,890 files" (`PrepareText.stepCountText`). Measurements: [Prepare reads every RomFS file to find the shaders](../docs/reference/packing.md#prepare-reads-every-romfs-file-to-find-the-shaders).
+
+<!-- PEANUTS begin: the shaders a files mod brings -->
+### Shaders a mod brings
+
+A files mod laid over the game's RomFS (`DM_ROMFS_OVERLAY`) can bring models and effects of its own, and with them shaders the game's library does not have (BNSH in its `.bfres` / `.bfsha` and effect `.ptcl` files, mostly inside Yaz0 `.szs`). The key is the same hash of control section and code that the host takes (`hle_nvn.c` `keys_hash`), so a shader of a mod's file has one key wherever the mod puts the file. Each mod with files gets a library of its own beside its files, `<mod>/shaders/v-<DMSH_VK_CHAIN>/dmsh_vk.lib`, which goes with the mod:
+
+- **The tool.** `dm/peanuts/mods/mod_shaders.py <mod RomFS> <the game's library> <output>` scans every file of the mod's RomFS with `shader_split.py`'s own scan (`scan_jobs`, `split_tables`, `write_outputs`; no main, no game files), leaves out every key the game's library has, and translates the rest with `vk_android_build.py` in the same process, from a copy of the game's profile whose shader tables are the scan's (`DM_GAME` names the copy; its delta manifest and selected set are left out). Its results go to its own work folder, never the game's build's. A mod whose files hold nothing new gets the answer `none` in that folder instead of a library, so it is not scanned again. A vertex shader the game's library has that the mod pairs with a new pixel shader keeps the game's module, which is padded for the game's pairs: right while the pixel shader reads only what that vertex shader writes, as a pair compiled together does; the tool compares the two modules after the build and names each pair that does not with a `[RED] mod shaders:` line.
+- **The app.** The packer runs the tool for each mod whose files have no answer for this library version (`PackService` `MSG_MOD_SHADERS`, one tool at a time as the in-place upgrade; `dev.peanuts.mods.ModShaders`): after a mod's install (`ModsSection`) and before a start (`MainActivity.launch`, after the shader upgrade), behind a wait with the progress (`dev.peanuts.build.ModShadersUi`). Its button stops the tool, and the game starts without the mods' new shaders; the next start asks again. A start passes the libraries of the mods it takes files from (`ModRuntime.forStart`, the list `DM_ROMFS_OVERLAY` is made from) as `DM_VK_SHLIB_MODS`, first mod first.
+- **The host.** `vka_shader.c` opens those libraries when it opens the game's and checks them as it does the game's (versions or ABI, game), and takes one only when the replay reads it as it reads the game's (the same translator answers and ABI differences). A key the game's library lacks is looked up in them in their order (`lib_find`): at a program's first draw, in the background prefetch and in the prewarm.
+- **Cost.** Once per mod and library version: the scan of the mod's files and the translation of its new shaders. A custom-track mod of Mario Kart 8 Deluxe 4.0.1 (1,125 files, 4.5 GB) holds 11,997 shaders, 1,170 of them not in the game's library: on an AYN Thor (Android 13) the scan and the translation of 1,179 shaders (the new ones and 9 pixel shaders paired with them) took 29 s, for a library of 7.4 MB beside the mod (the game's is 256.7 MB). Every one of the 1,170 is in the tracks' effects (`course.ptcl`, 5 to 124 a track) or in one object's model (`RaceCommon/JugemObj/JugemObj.bfres`, 51); the tracks' models use the game's shaders. A run on the same phone logged no `is not in the shader library` line from the title screen through two races; a run before this change logged 20 different shaders (and hit the log's cap of 32 lines).
+- **Not covered.** Shaders only the game's own decoder reads (Oodle archives, Unreal paks): the scan has no such decoder for a mod's files. A mod's files changed by hand after the answer: the answer stays until the mod is installed again.
+<!-- PEANUTS end -->
 
 ## The Apple chain on Vulkan
 

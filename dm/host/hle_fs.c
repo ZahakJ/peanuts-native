@@ -345,7 +345,10 @@ static int img_path(const char *p, int *mi, int64_t *k) { return img_path_ex(p, 
 static int img_path_ref(const char *p, int *mi, int64_t *k, int *si, uint16_t *gen) { return img_path_ex(p, mi, k, 1, si, gen); }
 // PEANUTS end
 // soft: game files that cannot be opened answer "target not found" with a [RED] line instead of stopping the host (add-on content: the game runs without that DLC)
-static Result mount_ex(const char *name, const char *dir, int ro, int txn, int soft) {
+// PEANUTS: the RomFS overlay is attached inside the RomFS mount
+// rom: the game's own RomFS (nn::fs::MountRom, under whatever name the game gives it: "rom", Trinity's "data", ...): the mods' folders (DM_ROMFS_OVERLAY) attach to it
+// PEANUTS: rom 2 is the SD card (h_fs_MountSdCard): the mods' SD card folders (DM_SDCARD_OVERLAY) attach to it the same way
+static Result mount_rom_ex(const char *name, const char *dir, int ro, int txn, int soft, int rom) {
     pthread_once(&g_txn_lock_once, txn_locks_init);
     PATH_LOCK(); pthread_mutex_lock(&g_lock);
     for (int i = 0; i < g_nmnt; i++)
@@ -382,8 +385,9 @@ static Result mount_ex(const char *name, const char *dir, int ro, int txn, int s
     g_mnt[s].img_slot = -1; g_mnt[s].mount_refs = txn ? 0 : 1;   // PEANUTS: non-save mount refcount and detached image slot
     atomic_store(&g_mnt[s].poison, 0);
     atomic_store(&g_mnt[s].first_write_ns, 0);
-    if (!strcmp(name, "rom") && getenv("DM_ROMFS_OVERLAY"))
-        strlcpy(g_mnt[s].overlay, getenv("DM_ROMFS_OVERLAY"), sizeof g_mnt[0].overlay);
+    const char *ovl = getenv(rom == 2 ? "DM_SDCARD_OVERLAY" : "DM_ROMFS_OVERLAY");   // PEANUTS: rom 2, the SD card, takes the mods' SD card folders
+    if ((rom || !strcmp(name, "rom")) && ovl)   // PEANUTS: set before the mount is logged, so "(overlay first)" shows for every name the RomFS is mounted under
+        strlcpy(g_mnt[s].overlay, ovl, sizeof g_mnt[0].overlay);
     // The transaction directory cannot be set up (leftovers cannot be cleared / clone failed, which really happens on a full disk): do not exit; mount the committed directory read-only -- saves still read, every write fails, commits are no-ops, the committed version is untouched, and the front end is told
     // (each of these three failures used to call die: with the phone's storage full the game exited as soon as it mounted its saves)
     int txn_err = 0, k = 0;
@@ -393,10 +397,19 @@ static Result mount_ex(const char *name, const char *dir, int ro, int txn, int s
         g_mnt[s].txn_root = g_mnt[k].txn_root;
     } else if (txn) {
         char work[1100], neu[1100]; snprintf(work, sizeof work, "%s.work", dir); snprintf(neu, sizeof neu, "%s.new", dir);
-        plat_swap_recover(dir);   // a commit killed inside the file-level swap that stands in for RENAME_EXCHANGE on shared storage is finished (plat_rename_swap)
+        plat_swap_recover(dir);   // a commit killed inside the file-level swap (plat_rename_swap on Android: the save folder is updated in place) is finished
+        {   // PEANUTS: a stopped reclone's journal on the work directory goes with it: the work directory is made again below
+            char wj[1200]; snprintf(wj, sizeof wj, "%s.pend1", work); unlink(wj); snprintf(wj, sizeof wj, "%s.pend2", work); unlink(wj);
+            snprintf(wj, sizeof wj, "%s.re", work); if (!access(wj, F_OK)) rm_tree(wj);
+        }
+        // PEANUTS: a journal the recovery above could not finish (a full disk, an I/O error) still needs its .new: keep it, and the save, for the next mount
+        int pend = 0; { char pj[1200]; snprintf(pj, sizeof pj, "%s.pend1", dir); pend = !access(pj, F_OK); snprintf(pj, sizeof pj, "%s.pend2", dir); pend |= !access(pj, F_OK); }
         mkdir(dir, 0755);
         const char *why = NULL;
-        if (!access(work, F_OK) && rm_tree(work)) why = "cannot clear the work directory left over from last time";
+        int fresh = !pend && !access(work, F_OK) && !plat_update_tree(dir, work);   // PEANUTS: !pend
+        if (pend) { errno = EIO; why = "an earlier commit's journal (.pend1 / .pend2) could not be finished; it and its .new are kept and the next mount finishes it"; }   // PEANUTS
+        else if (fresh) { if (!access(neu, F_OK) && rm_tree(neu)) why = "cannot clear the .new left over from last time"; }
+        else if (!access(work, F_OK) && rm_tree(work)) why = "cannot clear the work directory left over from last time";
         else if (!access(neu, F_OK) && rm_tree(neu)) why = "cannot clear the .new left over from last time";
         else if (dm_fs_test_fail("mountclone") || plat_clone_tree(dir, work))   // ENOTSUP: HFS+ and exFAT can neither clone nor swap directories (RENAME_SWAP), so no transaction can work on them
             why = errno == ENOTSUP ? "the save folder's filesystem cannot clone directories (save transactions need APFS: set DM_SAVE to a folder on an APFS volume)" : "cloning the work directory failed";
@@ -449,6 +462,8 @@ static Result mount_ex(const char *name, const char *dir, int ro, int txn, int s
     LOG("fs mount %s: → %s%s%s%s", name, shown, ro || txn_err ? " (read-only)" : txn ? " (transactional save: work directory, swapped in atomically on Commit)" : "", ov ? " (overlay first)" : "", reused ? " (an unmounted entry taken again)" : "");
     return RES_OK;
 }
+// PEANUTS: the RomFS overlay is attached inside the RomFS mount
+static Result mount_ex(const char *name, const char *dir, int ro, int txn, int soft) { return mount_rom_ex(name, dir, ro, txn, soft, 0); }
 static Result mount(const char *name, const char *dir, int ro) { return mount_ex(name, dir, ro, 0, 0); }
 
 // APFS is case-insensitive by default, Horizon paths are case-sensitive: every component is looked up exactly by guest name.
@@ -552,10 +567,21 @@ static int root_path(const char *root, const char *rest, char *out, size_t n) {
     }
     return 1;
 }
+const char *dm_rom_redirect(const char *rest) __attribute__((weak));   // PEANUTS: a game's host can ask for another file of the overlay first (hle_mk8_cups.c: an extra track's music)
 static int rom_overlay_path(const mount_t *m, const char *rest, char *out, size_t n) {
     char *roots = strdup(m->overlay);
     if (!roots) die("rom overlay path allocation failed");
     char *save = NULL;
+    const char *alt = dm_rom_redirect ? dm_rom_redirect(rest) : NULL;   // PEANUTS: served only when an overlay folder has it, else the path as asked
+    if (alt) {   // PEANUTS begin
+        char *alt_roots = strdup(m->overlay), *alt_save = NULL;
+        if (!alt_roots) die("rom overlay path allocation failed");
+        for (char *root = strtok_r(alt_roots, ":", &alt_save); root; root = strtok_r(NULL, ":", &alt_save)) {
+            char candidate[1024];
+            if (root_path(root, alt, candidate, sizeof candidate) && !access(candidate, F_OK)) { strlcpy(out, candidate, n); free(alt_roots); free(roots); return 1; }
+        }
+        free(alt_roots);
+    }   // PEANUTS end
     for (char *root = strtok_r(roots, ":", &save); root; root = strtok_r(NULL, ":", &save)) {
         char candidate[1024];
         if (root_path(root, rest, candidate, sizeof candidate) && !access(candidate, F_OK)) {
@@ -654,14 +680,8 @@ HLE_FORCE("_ZN2nn2fs8MountRomEPKcPvm", "fsp-srv; rom → host RomFS directory", 
         LOG("[RED] fs mount %s: DM_NSP_ROMFS is %zu characters, more than the %zu a dump spec holds: nothing is mounted", name, strlen(nd), sizeof nb - 5);
         return RES_TARGET_NOT_FOUND;
     }
-    Result r = mount(name, nd && *nd ? nb : envdir("DM_ROMFS", "romfs", b, sizeof b), 1);
-    if (r == RES_OK && getenv("DM_ROMFS_OVERLAY")) {
-        PATH_LOCK();
-        for (int i = 0; i < g_nmnt; i++) if (!strcmp(g_mnt[i].name, name)) {
-            strlcpy(g_mnt[i].overlay, getenv("DM_ROMFS_OVERLAY"), sizeof g_mnt[i].overlay); break;
-        }
-    }
-    return r;
+    // PEANUTS: the RomFS overlay is attached inside the RomFS mount
+    return mount_rom_ex(name, nd && *nd ? nb : envdir("DM_ROMFS", "romfs", b, sizeof b), 1, 0, 0, 1);   // the overlay attaches inside the mount, whatever the name
 }
 // SDK 19+ overloads with a program index after the name (Metroid Prime 4: Beyond; a Switch 2 Edition's program 1, which reads program 0's RomFS too: Super Mario Bros. Wonder
 // mounts its own as "content" and the original's as "conorig"). Index n mounts DM_ROMFS_PROGRAM_<n> (a directory or a RomFS / .nup spec, as DM_ROMFS); without one, index 0
@@ -767,7 +787,16 @@ HLE_FORCE("_ZN2nn2fs17MountAddOnContentEPKciPvm", "fsp-srv; add-on content → D
         LOG("fs mount add-on content %s: index %d does not exist (DM_AOC_DIR=%s)", name, index, getenv("DM_AOC_DIR") ? getenv("DM_AOC_DIR") : "unset");
         return RES_TARGET_NOT_FOUND;
     }
-    return mount_ex(name, dir, 1, 0, 1);   // mount_ex logs it; files that no longer open answer "target not found" (soft), never a FATAL
+    Result r = mount_ex(name, dir, 1, 0, 1);   // mount_ex logs it; files that no longer open answer "target not found" (soft), never a FATAL
+    // PEANUTS begin: a mod's files for this add-on (DM_AOC_OVERLAY_<index>, dev.peanuts.mods.ModRuntime) are read first, as DM_ROMFS_OVERLAY's are for rom (#633).
+    // The cache size above leaves files a mod adds out: the host never uses the cache, and a size too large is what broke Mario Kart 8 Deluxe's add-on heap
+    char key[40]; snprintf(key, sizeof key, "DM_AOC_OVERLAY_%d", index); const char *ov = getenv(key);
+    if (r == RES_OK && ov && *ov) {
+        { PATH_LOCK(); for (int i = 0; i < g_nmnt; i++) if (!strcmp(g_mnt[i].name, name)) { strlcpy(g_mnt[i].overlay, ov, sizeof g_mnt[i].overlay); break; } }
+        LOG("fs mount %s: add-on content %d reads %s first", name, index, ov);
+    }
+    // PEANUTS end
+    return r;
 }
 // System data archives are firmware content, which the host does not have. The one a game has needed so far is 0100000000000802, MiiModel (Mario Kart 8 Deluxe mounts it as MiiResource: and
 // builds Mii heads from it at boot, for the title screen's demo race): the host writes a stand-in with every part empty (hle_mii.c dm_mii_standin) into <DM_TEMP>_sysdata/<id> and mounts it
@@ -830,6 +859,38 @@ HLE_FORCE("_ZN2nn2fs21GetUtf16PathLengthMaxEPbPmPKc", "fsp-srv; host mounts have
 HLE_FORCE("_ZN2nn2fs26GetUtf16EntryNameLengthMaxEPbPmPKc", "fsp-srv; host mounts have no UTF-16 entry name limit", Result, h_fs_GetUtf16EntryNameLengthMax, uint8_t *limited, uint64_t *out, const char *path) {
     (void)path; *limited = 0; *out = 0x300; return RES_OK;
 }
+// PEANUTS begin: the SD card. Mods with code use it: Cobalt (Fire Emblem Engage, an exlaunch module) reads its mods from sd:/engage/mods and writes sd:/engage/config,
+// Skyline mounts it for its log. DM_SDCARD is the game's own folder for it and takes the writes; the enabled mods' SD card files are read first (DM_SDCARD_OVERLAY,
+// ':'-separated, first folder with the file wins, as the RomFS overlay). A write to a file a mod has changes the mod's copy, as on a console's card
+// The mods' folders are made in the card's own folder too (folders only): a path the game creates is looked up there, and its parent folder may be a mod's
+// (Cobalt writes sd:/engage/config/..., where sd:/engage comes from Cobalt's own SD card files)
+static void sd_mirror_dirs(const char *from, const char *to) {
+    DIR *d = opendir(from); if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char a[1024], b[1024]; struct stat st;
+        if (snprintf(a, sizeof a, "%s/%s", from, e->d_name) >= (int)sizeof a || snprintf(b, sizeof b, "%s/%s", to, e->d_name) >= (int)sizeof b) continue;
+        if (stat(a, &st) || !S_ISDIR(st.st_mode)) continue;
+        mkdir(b, 0755); sd_mirror_dirs(a, b);
+    }
+    closedir(d);
+}
+static Result mount_sd(const char *name) {
+    char b[1024]; const char *d = envdir("DM_SDCARD", "run/platform/sdcard", b, sizeof b), *ov = getenv("DM_SDCARD_OVERLAY");
+    mkdir(d, 0755);
+    char *roots = ov ? strdup(ov) : NULL, *save = NULL;
+    for (char *r = roots ? strtok_r(roots, ":", &save) : NULL; r; r = strtok_r(NULL, ":", &save)) sd_mirror_dirs(r, d);
+    free(roots);
+    return mount_rom_ex(name, d, 0, 0, 0, 2);
+}
+HLE_FORCE("_ZN2nn2fs19MountSdCardForDebugEPKc", "fsp-srv; the SD card → host directory DM_SDCARD, the mods' SD card files first", Result, h_fs_MountSdDebug, const char *name) {
+    dm_thread_service_request(); return mount_sd(name);
+}
+HLE_FORCE("_ZN2nn2fs11MountSdCardEPKc", "fsp-srv; the SD card → host directory DM_SDCARD, the mods' SD card files first", Result, h_fs_MountSd, const char *name) {
+    dm_thread_service_request(); return mount_sd(name);
+}
+// PEANUTS end
 HLE_FORCE("_ZN2nn2fs21MountTemporaryStorageEPKc", "fsp-srv; temporary storage → host directory", Result, h_fs_MountTemp, const char *name) {
     char b[1024]; return mount(name, envdir("DM_TEMP", "run/platform/temp", b, sizeof b), 0);
 }
@@ -873,6 +934,7 @@ HLE_FORCE("_ZN2nn2fs14ExtendSaveDataERKNS_7account3UidEll", "fsp-srv; extend sav
 // (the fs unit tests); the host's strong ones replace them
 __attribute__((weak)) int dm_account_save_dir(const void *uid, const char *base, char *out, size_t cap) { (void)uid; snprintf(out, cap, "%s", base); return 1; }
 __attribute__((weak)) int dm_account_users(void) { return 1; }
+__attribute__((weak)) void crash_dump_now(const char *why) { LOG("state dump asked (%s): no dump in this build (crash.c not linked)", why); }   // PEANUTS: save watch; crash.c has the real one
 static int user_save_dir(const void *uid, char *dd, size_t cap) {
     const char *d = getenv("DM_SAVE");
     if (!d) die("DM_SAVE is not set: point it at a writable copy of a save directory");
@@ -924,11 +986,57 @@ HLE_FORCE("_ZN2nn2fs20ExtendDeviceSaveDataEll", "fsp-srv; extend device save dat
 // The restore flag marks save data the system restored from a backup (cloud save data backup), which a game may check once and then clear with the commit option below; the host never restores
 HLE_FORCE("_ZN2nn2fs22GetSaveDataRestoreFlagEPbPKc", "fsp-srv; save data restored from a backup: never", Result, h_fs_RestoreFlag, uint8_t *out, const char *name) { (void)name; *out = 0; return RES_OK; }
 static _Atomic uint64_t g_save_commits;   // number of successful commits (used by the front end when going to background to wait for "the game's current save has been committed")
+// PEANUTS: save watch (DM_SAVE_WATCH, DM_SAVE_DUMP_AFTER)
+static _Atomic uint64_t g_last_commit_ns;   // when the last commit ended (save_watch)
+// A save that never ends: the game's save manager writes its files, then waits for something before (or after) it Commits, and its saving icon stays on. The host log shows nothing then: every
+// request the game made was answered. This thread watches the save transactions and dumps what every guest thread is waiting on (the same dump as DM_CTL dump, crash.c), once, when
+//   - a transaction has had writes for DM_SAVE_WATCH seconds (default 0 = off; 10 for a diagnostic run) and no Commit, and again at five times that; or
+//   - DM_SAVE_DUMP_AFTER=<s> (default 0, off): s seconds after each commit, to see a save manager that waits after its Commit.
+// It only reads and logs. The dump suspends each thread for a moment, so the second switch is for a run made to find the cause.
+static void *save_watch_main(void *arg) {
+    (void)arg;
+    const char *e = getenv("DM_SAVE_WATCH"); long lim = e && *e ? atol(e) : 0;
+    const char *a = getenv("DM_SAVE_DUMP_AFTER"); long aft = a && *a ? atol(a) : 0;
+    if (lim <= 0 && aft <= 0) return NULL;
+    uint64_t seen_w[MAX_MOUNT] = {0}, seen_w2[MAX_MOUNT] = {0}, seen_c = 0; int after_done = 1;
+    for (;;) {
+        sleep(1);
+        uint64_t now = plat_clock_ns(CLOCK_MONOTONIC);
+        for (int i = 0; lim > 0 && i < g_nmnt && i < MAX_MOUNT; i++) {
+            if (g_mnt[i].txn_root != i || !g_mnt[i].commit[0]) continue;
+            uint64_t fw = atomic_load(&g_mnt[i].first_write_ns);
+            if (!fw || now < fw) continue;
+            uint64_t age = (now - fw) / 1000000000ull;
+            if ((long)age >= lim && seen_w[i] != fw) { seen_w[i] = fw;
+                LOG("[RED] save: %s has had save writes for %llu s and no Commit (%d save writes, %llu commits so far): thread state follows", g_mnt[i].name, (unsigned long long)age, atomic_load(&g_save_writes), (unsigned long long)atomic_load(&g_save_commits));
+                crash_dump_now("save writes without Commit"); }
+            else if ((long)age >= lim * 5 && seen_w2[i] != fw) { seen_w2[i] = fw;
+                LOG("[RED] save: %s still has no Commit after %llu s: thread state follows", g_mnt[i].name, (unsigned long long)age);
+                crash_dump_now("save writes without Commit, again"); }
+        }
+        uint64_t c = atomic_load(&g_save_commits);
+        if (aft > 0 && c != seen_c) { seen_c = c; after_done = 0; }
+        if (aft > 0 && !after_done) { uint64_t lc = atomic_load(&g_last_commit_ns);
+            if (lc && now >= lc && (long)((now - lc) / 1000000000ull) >= aft) { after_done = 1;
+                LOG("save: %ld s since commit #%llu: thread state follows (DM_SAVE_DUMP_AFTER)", aft, (unsigned long long)c);
+                crash_dump_now("after a save commit"); } }
+    }
+    return NULL;
+}
+static pthread_once_t g_save_watch_once = PTHREAD_ONCE_INIT;
+static void save_watch_start(void) { pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED); pthread_create(&t, &at, save_watch_main, NULL); pthread_attr_destroy(&at); }
 uint64_t dm_fs_commit_count(void) { return atomic_load(&g_save_commits); }
+// PEANUTS: the commit folder is mid-update while a failed commit's journal (.pend1 / .pend2) is pending: recover it, then say whether a marker remains (a clone of it would be a mix)
+static int save_journal_pending(const char *dir) {
+    plat_swap_recover(dir);
+    char pm[1200]; snprintf(pm, sizeof pm, "%s.pend1", dir); if (!access(pm, F_OK)) return 1;
+    snprintf(pm, sizeof pm, "%s.pend2", dir); return !access(pm, F_OK);
+}
 // The cloud sender's copy of a committed save (save_sync.c): a Commit holds both locks for its clone and swap, so the clone taken under them is one whole committed version
 int dm_fs_clone_committed(const char *dir, const char *to) {
     PATH_LOCK(); pthread_mutex_lock(&g_lock);
-    int r = plat_clone_tree(dir, to), e = errno;
+    int r, e;
+    if (save_journal_pending(dir)) { r = -1; e = EIO; } else { r = plat_clone_tree(dir, to); e = errno; }   // PEANUTS: never upload the half state of a commit that failed after its marker
     pthread_mutex_unlock(&g_lock);
     errno = e; return r;
 }
@@ -938,8 +1046,11 @@ static Result commit_mount_locked(int i, int *notify_error) {
     int txn = g_mnt[i].txn_root;
     if (txn < 0 || txn >= g_nmnt) return RES_FAIL;
     pthread_once(&g_txn_lock_once, txn_locks_init);
+    // PEANUTS: save watch (DM_SAVE_WATCH, DM_SAVE_DUMP_AFTER)
+    uint64_t tl0 = plat_clock_ns(CLOCK_MONOTONIC);
     pthread_rwlock_wrlock(&g_txn_lock[txn]);
     pthread_rwlock_t *txn_guard __attribute__((cleanup(txn_unlock))) = &g_txn_lock[txn];
+    { uint64_t w = (plat_clock_ns(CLOCK_MONOTONIC) - tl0) / 1000000; if (w >= 500) LOG("save commit: waited %llu ms for a save write in progress", (unsigned long long)w); }
     uint64_t tc1 = plat_clock_ns(CLOCK_MONOTONIC), tw0 = atomic_exchange(&g_mnt[txn].first_write_ns, 0);
     int perr = atomic_exchange(&g_mnt[txn].poison, 0);
     if (perr) {                                                         // a write failed in this transaction: refuse the commit, discard the working directory
@@ -957,10 +1068,11 @@ static Result commit_mount_locked(int i, int *notify_error) {
         for (int k = 0; k < 65536; k++) nopen += atomic_load(&g_ftxn[k]) == token;   // these handles point into the deleted old working directory after re-cloning
         // First clone the committed version into a sibling temporary directory; once that succeeds, atomically swap it with the tainted work directory and delete the swapped-out one. If any step fails, do not exit: the work directory stays and the "tainted" mark is put back
         // (the next commit is refused again and recloning is retried); the committed version is unchanged (before, the work directory was deleted first and then recloned, and a failed clone called die, so with a full disk the process exited and the work directory was gone)
-        char re[1100]; snprintf(re, sizeof re, "%s.re", g_mnt[i].dir); int rerr = 0;
+        char re[1100]; snprintf(re, sizeof re, "%s.re", g_mnt[i].dir); int rerr = 0, sr;
         if (!access(re, F_OK) && rm_tree(re)) rerr = errno ? errno : EIO;
+        else if (save_journal_pending(g_mnt[i].commit)) rerr = EIO;   // PEANUTS: an unfinished journal: the commit folder is a mix until it is finished, so no reclone from it (the work directory stays tainted)
         else if (dm_fs_test_fail("reclone") || plat_clone_tree(g_mnt[i].commit, re)) { rerr = errno ? errno : EIO; rm_tree(re); }
-        else if (plat_rename_swap(re, g_mnt[i].dir)) { rerr = errno ? errno : EIO; rm_tree(re); }
+        else if ((sr = plat_rename_swap(re, g_mnt[i].dir))) { rerr = errno ? errno : EIO; if (sr != -2) rm_tree(re); }   // PEANUTS: -2 keeps re for its journal
         else rm_tree(re);                                               // the swapped-out tainted work directory
         if (rerr) { save_poison_txn(txn, perr); LOG("[RED] save transaction: recloning the work directory failed errno=%d -- the work directory is left as it is and stays tainted (the next commit is refused again and retries), the committed version is unchanged", rerr); }
         LOG("[RED] save commit refused: a save write failed in this transaction errno=%d (0-byte files in the work directory: %s); the committed version is unchanged, the work directory %s%s", perr, tl ? torn + 1 : "none", rerr ? "could not be recloned (see the previous line)" : "was recloned from the committed version", nopen ? "; [RED] save files are still open" : "");
@@ -968,23 +1080,31 @@ static Result commit_mount_locked(int i, int *notify_error) {
         return RES_FAIL;
     }
     char neu[1100]; snprintf(neu, sizeof neu, "%s.new", g_mnt[i].commit);
-    Result r = RES_OK;
-    if (!access(neu, F_OK) && rm_tree(neu)) { LOG("[RED] save commit: cannot clear the %s left over errno=%d (committed version unchanged)", neu, errno); r = RES_FAIL; }
-    else if (plat_clone_tree(g_mnt[i].dir, neu)) { LOG("[RED] save commit: clonefile %s failed errno=%d (committed version unchanged)", neu, errno); r = RES_FAIL; }
-    else if (plat_rename_swap(neu, g_mnt[i].commit)) { LOG("[RED] save commit: atomic swap failed errno=%d (committed version unchanged)", errno); rm_tree(neu); r = RES_FAIL; }
-    else rm_tree(neu);                                                  // the old version that was swapped out
+    Result r = RES_OK; int sr;
+    if (save_journal_pending(g_mnt[i].commit)) { LOG("[RED] save commit: an earlier commit's journal (%s.pend1 / .pend2) could not be finished; this commit is refused (it is finished at the next mount)", g_mnt[i].commit); r = RES_FAIL; }   // PEANUTS
+    else if (!access(neu, F_OK) && rm_tree(neu)) { LOG("[RED] save commit: cannot clear the %s left over errno=%d (committed version unchanged)", neu, errno); r = RES_FAIL; }
+    else if (plat_clone_changed(g_mnt[i].dir, g_mnt[i].commit, neu)) {   // PEANUTS: a copy of what changed (#571)
+        LOG("[RED] save commit: clonefile %s failed errno=%d (committed version unchanged)", neu, errno); r = RES_FAIL; }
+    else if ((sr = plat_rename_swap(neu, g_mnt[i].commit))) {   // PEANUTS: -2: failed after the journal marker, so neu stays for the roll-forward
+        LOG("[RED] save commit: %s errno=%d", sr == -2 ? "the in-place update failed after its journal marker (it is finished at the next commit or mount)" : "atomic swap failed (committed version unchanged)", errno);
+        if (sr != -2) rm_tree(neu);
+        r = RES_FAIL; }
+    else rm_tree(neu);                                                  // PEANUTS: what the swap left in .new (empty on Android, the old version on the Mac)
     // Timing readouts (integer microseconds, no floating point): how long the clone + atomic swap took; how long in total from this transaction's first save write to the end of the commit (the game writing files + the commit; 0 = no save write in this transaction)
     static int n; if (r == RES_OK) { uint64_t tc2 = plat_clock_ns(CLOCK_MONOTONIC);
         LOG("save commit #%d: %s swapped atomically into %s (%d save writes so far) (clone + swap %llu us, since this transaction's first write %llu us)", ++n, g_mnt[i].dir, g_mnt[i].commit, atomic_load(&g_save_writes),
-            (unsigned long long)((tc2 - tc1) / 1000), (unsigned long long)(tw0 ? (tc2 - tw0) / 1000 : 0)); atomic_fetch_add(&g_save_commits, 1);
+            // PEANUTS: save watch (DM_SAVE_WATCH, DM_SAVE_DUMP_AFTER)
+            (unsigned long long)((tc2 - tc1) / 1000), (unsigned long long)(tw0 ? (tc2 - tw0) / 1000 : 0)); atomic_fetch_add(&g_save_commits, 1); atomic_store(&g_last_commit_ns, tc2);
         save_sync_committed();   // wakes the cloud sender, which clones the committed save through dm_fs_clone_committed above (save_sync.h)
     }
     return r;
 }
+void dm_save_commit_extra(const char *name, const char *work_dir) __attribute__((weak));   // PEANUTS: writes a host part's file into a save's working folder before it is committed
 HLE_FORCE("_ZN2nn2fs6CommitEPKc", "fsp-srv; transactional save: the whole work directory tree is cloned, then swapped atomically with the committed directory (renamex_np RENAME_SWAP)", Result, h_fs_Commit, const char *name) { dm_thread_service_request();
     PATH_LOCK(); pthread_mutex_lock(&g_lock);
     int i = 0; while (i < g_nmnt && strcmp(g_mnt[i].name, name)) i++;
     if (i == g_nmnt || !g_mnt[i].commit[0]) { pthread_mutex_unlock(&g_lock); return RES_OK; }   // non-transactional mount: nothing to commit
+    if (dm_save_commit_extra) dm_save_commit_extra(name, g_mnt[i].dir);   // PEANUTS: a host part's own file joins this commit (hle_mk8_cups.c: the extra tracks' records)
     int notify_error = 0; Result r = commit_mount_locked(i, &notify_error);
     pthread_mutex_unlock(&g_lock);
     if (notify_error) front_save_failed(notify_error);
@@ -1274,6 +1394,8 @@ HLE_FORCE("_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE", "fsp
     (void)opt; size_t put = 0;
     if (txn >= 0) {                                                     // Save write injection point (for deterministic regression; only writes on the save mount are counted)
         pthread_once(&g_save_test_once, save_test_init);
+        // PEANUTS: save watch (DM_SAVE_WATCH, DM_SAVE_DUMP_AFTER)
+        pthread_once(&g_save_watch_once, save_watch_start);
         int n = atomic_fetch_add(&g_save_writes, 1) + 1;
         { uint64_t z = 0; atomic_compare_exchange_strong(&g_mnt[txn].first_write_ns, &z, plat_clock_ns(CLOCK_MONOTONIC)); }
         if (g_save_kill_n && n == g_save_kill_n) { LOG("DM_TEST_KILL_AT: save write #%d, calling _exit (simulates being killed mid-write)", n); _exit(9); }
@@ -1685,13 +1807,14 @@ HLE_FORCE("_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci", "fsp-srv → o
     }
     *out = (uint64_t)h; return RES_OK;
 }
+int dm_save_hidden(const char *file) __attribute__((weak));   // PEANUTS: a host part's own file in a save's folder (dm_save_commit_extra) is not the game's: a game may delete the files it does not know (Mario Kart 8 Deluxe at boot)
 HLE_FORCE("_ZN2nn2fs13ReadDirectoryEPlPNS0_14DirectoryEntryENS0_15DirectoryHandleEl", "fsp-srv → readdir(3)", Result, h_fs_ReadDirectory, int64_t *count, DirectoryEntry *ents, uint64_t hh, int64_t max) { dm_thread_service_request();
     if (!hh) { *count = 0; return RES_FAIL; }
     PATH_LOCK(); dirh_t *h = (dirh_t *)hh; int64_t n = 0; struct dirent *e;
     if (h->snap) { while (n < max && h->psnap < h->nsnap) { DirectoryEntry *src = &h->snap[h->psnap++]; if (!(h->mode & (src->type == ENT_DIR ? DIRMODE_DIR : DIRMODE_FILE))) continue; ents[n++] = *src; } *count = n; return RES_OK; }
     int dfd = dirfd(h->d);
     while (n < max && (e = readdir(h->d))) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || (dm_save_hidden && dm_save_hidden(e->d_name))) continue;   // PEANUTS: dm_save_hidden
         // a directory's type comes from d_type without stat; files need a size, taken with fstatat relative to the directory fd (following links, like the old stat)
         struct stat st; int isdir;
         if (e->d_type == DT_DIR) isdir = 1;
@@ -1719,13 +1842,23 @@ HLE_FORCE("_ZN2nn2fs8ReadFileENS0_10FileHandleElPvm", "fsp-srv → pread(2), mus
 }
 HLE_FORCE("_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvmRKNS0_10ReadOptionE", "fsp-srv → pread(2) (overload with read options, which the host ignores)", Result, h_fs_ReadFileOpt,
           size_t *out, uint64_t h, int64_t off, void *buf, size_t sz, const void *opt) { (void)opt; return h_fs_ReadFile(out, h, off, buf, sz); }
+
+// PEANUTS(upstream-candidate): exact ReadFile overload with ReadOption (SDK 6.4.0).
+HLE_FORCE("_ZN2nn2fs8ReadFileENS0_10FileHandleElPvmRKNS0_10ReadOptionE",
+          "fsp-srv: exact read with read options",
+          Result, h_fs_ReadFileExactOpt,
+          uint64_t h, int64_t off, void *buf,
+          size_t sz, const void *opt) {
+    (void)opt;
+    return h_fs_ReadFileExact(h, off, buf, sz);
+}
 HLE_FORCE("_ZN2nn2fs22GetDirectoryEntryCountEPlNS0_15DirectoryHandleE", "fsp-srv; directory entry count (filtered by the mode given at open, read position untouched)", Result, h_fs_DirCount, int64_t *out, uint64_t hh) { dm_thread_service_request();
     PATH_LOCK(); dirh_t *h = (dirh_t *)hh; int64_t n = 0;
     if (h->snap) { for (int64_t i = 0; i < h->nsnap; i++) if (h->mode & (h->snap[i].type == ENT_DIR ? DIRMODE_DIR : DIRMODE_FILE)) n++; *out = n; return RES_OK; }
     DIR *d = opendir(h->path); if (!d) return err_res("opendir", h->path);
     struct dirent *e;
     while ((e = readdir(d))) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || (dm_save_hidden && dm_save_hidden(e->d_name))) continue;   // PEANUTS: dm_save_hidden
         char c[1280]; snprintf(c, sizeof c, "%s/%s", h->path, e->d_name);
         struct stat st; if (stat(c, &st)) continue;
         if (h->mode & (S_ISDIR(st.st_mode) ? DIRMODE_DIR : DIRMODE_FILE)) n++;
@@ -1734,7 +1867,13 @@ HLE_FORCE("_ZN2nn2fs22GetDirectoryEntryCountEPlNS0_15DirectoryHandleE", "fsp-srv
 }
 // Whether the user's save data exists: the first user's directory is created at mount time, so from the game's point of view it always exists; another user's once
 // EnsureSaveData made it. A game asks before it offers to make one (Super Mario Bros. Wonder keeps a save file per user)
-HLE_FORCE("_ZN2nn2fs18IsSaveDataExistingERKNS_7account3UidE", "fsp-srv; save data exists: the first user's always, another user's once made (returns bool)", unsigned, h_fs_SaveExists, const void *uid) { return (unsigned)user_save_exists(uid); }
+// PEANUTS begin: log per-user IsSaveDataExisting like the ApplicationId overload
+HLE_FORCE("_ZN2nn2fs18IsSaveDataExistingERKNS_7account3UidE", "fsp-srv; save data exists: the first user's always, another user's once made (returns bool)", unsigned, h_fs_SaveExists, const void *uid) {
+    unsigned r = (unsigned)user_save_exists(uid);
+    LOG("fs asks whether save data exists (user): %s", r ? "yes" : "no");
+    return r;
+}
+// PEANUTS end
 // File system access log and thread priority: on the real device both ask fsp-srv (the access log switch lives in the service); the host has no access log and priority does not affect pread
 HLE_FORCE("_ZN2nn2fs26SetPriorityOnCurrentThreadENS0_8PriorityE", "fsp-srv; file read priority, ignored by the host", void, h_fs_SetPrio, int prio) { (void)prio; }
 HLE_FORCE("_ZN2nn2fs6detail18IsEnabledAccessLogEj", "fsp-srv; access log always off (returns bool)", unsigned, h_fs_AccessLogMask, unsigned mask) { (void)mask; return 0; }

@@ -43,6 +43,7 @@ public final class UsersPage {
     private List<UsersPort.User> users;
     private String focused;
     private LinearLayout below;   // Settings on one screen: where the focused user's card goes, after the rows
+    private View tail;   // Settings: the section's other groups (amiibo), at the end each time the part is drawn anew
 
     private UsersPage(Activity a, LinearLayout col, boolean wide, Sink sink) {
         this.a = a; this.col = col; this.wide = wide; this.sink = sink;
@@ -60,7 +61,10 @@ public final class UsersPage {
      * Settings' Users section (dev.peanuts.ui.SettingsPage): the focused user's card on the launcher's bottom screen (BottomScreen.explain, a view of its own), and
      * the part read again when the window has the focus back (after the picture page, a rename or the editor), since Settings builds its column only once
      */
-    public static UsersPage fill(Activity a, LinearLayout col, boolean wide) {
+    public static UsersPage fill(Activity a, LinearLayout col, boolean wide) { return fill(a, col, wide, (View) null); }
+
+    /** The same, with tail (Settings › Users' other groups, amiibo; null for none) after the users' part */
+    public static UsersPage fill(Activity a, LinearLayout col, boolean wide, View tail) {
         LinearLayout below = new LinearLayout(a);   // a phone or a tablet with one screen (or the bottom screen off): the user's card below the rows
         below.setOrientation(LinearLayout.VERTICAL);
         UsersPage p = new UsersPage(a, col, wide, (key, card) -> {
@@ -78,8 +82,15 @@ public final class UsersPage {
             dev.peanuts.ui.BottomScreen.explain(a, e);
         });
         p.below = below;
+        p.tail = tail;
         p.refresh();
-        col.getViewTreeObserver().addOnWindowFocusChangeListener(has -> { if (has && col.isAttachedToWindow()) p.refresh(); });
+        // on the window's observer only while col is in it: added there for good, every Settings laid out again left one more (and its page) behind
+        android.view.ViewTreeObserver.OnWindowFocusChangeListener focus = has -> { if (has && col.isAttachedToWindow()) p.refresh(); };
+        col.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) { v.getViewTreeObserver().addOnWindowFocusChangeListener(focus); }
+            @Override public void onViewDetachedFromWindow(View v) { v.getViewTreeObserver().removeOnWindowFocusChangeListener(focus); }
+        });
+        if (col.isAttachedToWindow()) col.getViewTreeObserver().addOnWindowFocusChangeListener(focus);
         return p;
     }
 
@@ -123,6 +134,10 @@ public final class UsersPage {
             below.setAlpha(1f);
             below.setTranslationY(0);
             PUi.add(col, below, 16);
+        }
+        if (tail != null) {
+            if (tail.getParent() instanceof ViewGroup) ((ViewGroup) tail.getParent()).removeView(tail);
+            PUi.add(col, tail, 0);   // its first heading has the gap between groups
         }
         if (focus != null) { View f = focus; f.post(f::requestFocus); }
         sink.show("users:" + focused, this::actions);
@@ -289,20 +304,60 @@ public final class UsersPage {
 
     // ---- Dialogs ----
 
-    private void name(String title, String initial, java.util.function.Consumer<String> done) {
+    private void name(String title, String initial, java.util.function.Consumer<String> done) { nameDialog(a, title, initial, done).show(); }
+
+    /**
+     * The Rename and Add dialog (the canvas' P9): NAME over the field, the counter under it ("5 of 10", NameHint) and the two sentences, that games show the
+     * name and others see it when playing together, and that Switch games show up to 10 characters. done gets the cleaned name on OK; an empty name is
+     * refused. Returned unshown
+     */
+    public static AlertDialog nameDialog(Activity a, String title, String initial, java.util.function.Consumer<String> done) {
+        return nameDialog(a, title, initial, null, "OK", done);
+    }
+
+    /**
+     * The same with one sentence of its own under the field instead of the counter and the two (line, or null for those) and its own OK: Play together's
+     * question at the first host or join while the user is still called "Player" (P6, "Your name in rooms", Save; dev.peanuts.local.PlayTogether)
+     */
+    public static AlertDialog nameDialog(Activity a, String title, String initial, String line, String ok, java.util.function.Consumer<String> done) {
         EditText f = new EditText(a);
         f.setSingleLine(true);
         f.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
         f.setText(initial);
         f.setSelection(f.getText().length());
         f.setHint("Name");
-        AlertDialog d = PUi.sheet(a, title, f).setPositiveButton("OK", Feel.confirm((x, w) -> {
+        f.setContentDescription("Name");
+        LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        TextView label = PUi.section(a, "Name");
+        label.setTextColor(PUi.col(a, R.color.bn_accent));
+        label.setPadding(0, 0, 0, 0);
+        label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);   // the field says it
+        box.addView(label);
+        PUi.add(box, f, 6);
+        if (line == null) {
+            TextView count = PUi.small(a, NameHint.count(initial));
+            count.setGravity(Gravity.END);
+            Runnable tint = () -> count.setTextColor(PUi.col(a, NameHint.over(f.getText().toString()) ? R.color.bn_danger : R.color.bn_text_2));
+            tint.run();
+            f.addTextChangedListener(new android.text.TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int st, int c, int n) { }
+                @Override public void onTextChanged(CharSequence s, int st, int b, int c) { count.setText(NameHint.count(s.toString())); tint.run(); }
+                @Override public void afterTextChanged(android.text.Editable e) { }
+            });
+            PUi.add(box, count, 4);
+            PUi.add(box, PUi.small(a, NameHint.SEEN), 8);
+            PUi.add(box, PUi.small(a, NameHint.LONG), 6);
+        } else {
+            PUi.add(box, PUi.small(a, line), 8);
+        }
+        AlertDialog d = PUi.sheet(a, title, box).setPositiveButton(ok, Feel.confirm((x, w) -> {
             String n = UsersPort.clean(f.getText().toString());
             if (n.isEmpty()) { Feel.refused(a); Toast.makeText(a, "A user needs a name", Toast.LENGTH_SHORT).show(); return; }
             done.accept(n);
         })).setNegativeButton("Cancel", null).create();
         Feel.dialog(d);
-        d.show();
+        return d;
     }
 
     private String whoLabel() {

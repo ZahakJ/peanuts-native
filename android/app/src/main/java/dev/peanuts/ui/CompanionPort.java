@@ -51,10 +51,7 @@ final class CompanionPort {
     }
 
     /** Catalog.fetchVersions(): every release of every title with a companion, newest first per title (network: off the main thread); empty with an error
-     * logged. Kept for callers that don't care why an empty result came back. */
-    static Map<String, List<Item>> fetchVersions() { return fetchVersions(new String[1]); }
-
-    /** As above, but errorOut[0] gets the failure's message (offline, GitHub down, a parse error, …) so a caller like CompanionVersions can show "Catalog
+     * logged. errorOut[0] gets the failure's message (offline, GitHub down, a parse error, …) so a caller like CompanionVersions can show "Catalog
      * unavailable: …" instead of the misleading "No companion in the catalog" an empty-but-unexplained map gives. errorOut[0] stays null on success. */
     static Map<String, List<Item>> fetchVersions(String[] errorOut) {
         Map<String, List<Item>> out = new HashMap<>();
@@ -103,22 +100,14 @@ final class CompanionPort {
         } catch (Throwable t) { Log.w("peanuts", "installedVersion: " + cause(t)); return null; }
     }
 
-    /** Installer.install(item, root, cacheDir, null): downloads and places the package (off the main thread); throws with the reason */
-    static void install(Item item, File root, File cacheDir) throws IOException { install(item, root, cacheDir, null); }
-
     interface Progress { void on(String what, long done, long total); }
 
-    /** Installer.install(item, root, cacheDir, progress, null): downloads, verifies (sha256 - refuses outright without one, never "installs as unverified"),
-     * checks the package's min_runtime against this app's runtime (refuses above it) and activates it (off the main thread); throws with the reason. */
-    static void install(Item item, File root, File cacheDir, Progress progress) throws IOException { install(item, root, cacheDir, progress, null); }
-
-    /** As above, plus knownBuildId (the running game's build id, PN_BUILD_ID, when known): returns a build-id compatibility warning (null: none, or
-     * unknown) rather than throwing for it - only min_runtime and the sha256 check are hard refusals. Kept for callers with no Context. */
-    static String install(Item item, File root, File cacheDir, Progress progress, String knownBuildId) throws IOException { return install(item, root, cacheDir, progress, knownBuildId, null); }
-
-    /** As above, plus ctx (nullable): refuses with "close the game first" when this app's own game process is running (Installer.gameRunning) - see
-     * Installer.install()'s 6-arg overload. CompanionVersions passes its Activity here; it's the one screen that can switch/remove a companion while a
-     * game might actually be playing. */
+    /** Installer.install(item, root, cacheDir, progress, knownBuildId, ctx): downloads, verifies (sha256 - refuses outright without one, never "installs as
+     * unverified"), checks the package's min_runtime against this app's runtime (refuses above it) and activates it (off the main thread); throws with the
+     * reason. knownBuildId (the running game's build id, PN_BUILD_ID, when known): returns a build-id compatibility warning (null: none, or unknown) rather
+     * than throwing for it - only min_runtime and the sha256 check are hard refusals. ctx (nullable): refuses with "close the game first" when this app's
+     * own game process is running (Installer.gameRunning). CompanionVersions passes its Activity here; it's the one screen that can switch/remove a
+     * companion while a game might actually be playing. */
     static String install(Item item, File root, File cacheDir, Progress progress, String knownBuildId, Context ctx) throws IOException {
         if (!root.isDirectory() && !root.mkdirs()) throw new IOException("cannot create " + root);
         try {
@@ -141,15 +130,7 @@ final class CompanionPort {
         }
     }
 
-    /** Installer.remove(root, package): never refuses for a running game (no Context) */
-    static void remove(File root, String packageName) {
-        try {
-            Method m = Class.forName(INSTALLER).getDeclaredMethod("remove", File.class, String.class); m.setAccessible(true);
-            m.invoke(null, root, packageName);
-        } catch (Throwable t) { Log.w("peanuts", "remove: " + cause(t)); }
-    }
-
-    /** As above, plus ctx (nullable): refuses ("close the game first") while the game is running - see install()'s overload */
+    /** Installer.remove(root, package, ctx): ctx (nullable) refuses ("close the game first") while the game is running - see install() */
     static void remove(File root, String packageName, Context ctx) throws IOException {
         try {
             Method m = Class.forName(INSTALLER).getDeclaredMethod("remove", File.class, String.class, Context.class); m.setAccessible(true);
@@ -181,14 +162,9 @@ final class CompanionPort {
         return out;
     }
 
-    /** Installer.activateLocalVersion(root, package, version, null): switches to/rolls back to a version already downloaded (localVersions()), no network;
-     * refuses (throws) above this app's min_runtime the same way install() does */
-    static void activateLocalVersion(File root, String packageName, String version) throws IOException { activateLocalVersion(root, packageName, version, null); }
-
-    /** As above, plus knownBuildId - see install()'s overload; returns the same kind of advisory warning, null for none/unknown. Kept for callers with no Context. */
-    static String activateLocalVersion(File root, String packageName, String version, String knownBuildId) throws IOException { return activateLocalVersion(root, packageName, version, knownBuildId, null); }
-
-    /** As above, plus ctx (nullable): refuses ("close the game first") while the game is running - see install()'s overload */
+    /** Installer.activateLocalVersion(root, package, version, knownBuildId, ctx): switches to/rolls back to a version already downloaded (localVersions()),
+     * no network; refuses (throws) above this app's min_runtime the same way install() does. knownBuildId - see install(); returns the same kind of advisory
+     * warning, null for none/unknown. ctx (nullable): refuses ("close the game first") while the game is running. */
     static String activateLocalVersion(File root, String packageName, String version, String knownBuildId, Context ctx) throws IOException {
         try {
             Method m = Class.forName(INSTALLER).getDeclaredMethod("activateLocalVersion", File.class, String.class, String.class, String.class, Context.class); m.setAccessible(true);
@@ -201,13 +177,10 @@ final class CompanionPort {
         }
     }
 
-    /** Installer.repair(root, package): completes or rolls back a swap a killed process left half-done. Called before any install/switch already, and also
-     * from CompanionVersions.load()/CompanionSection so a half-done swap self-heals as soon as either screen is opened. Kept for callers with no Context
-     * (never skips for a running game). */
-    static void repair(File root, String packageName) { repair(root, packageName, null); }
-
-    /** As above, plus ctx (nullable): skips entirely while this app's own game process is running - the lock alone does not stop repair() from touching a
-     * package the host currently has open from a parked ".old" (peanuts.c's fallback). */
+    /** Installer.repair(root, package, ctx): completes or rolls back a swap a killed process left half-done. Called before any install/switch already, and
+     * also from CompanionVersions.load()/CompanionSection so a half-done swap self-heals as soon as either screen is opened. ctx (nullable): skips entirely
+     * while this app's own game process is running - the lock alone does not stop repair() from touching a package the host currently has open from a
+     * parked ".old" (peanuts.c's fallback). A null ctx never skips. */
     static void repair(File root, String packageName, Context ctx) {
         if (root == null) return;
         try {

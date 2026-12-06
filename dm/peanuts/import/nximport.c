@@ -74,7 +74,7 @@ int nximport_icon(const char *path, const char *title_id, const char *out_png) {
     for (int i = 0; i < n; i++) {
         if (want && ts[i].title_id != want) continue;
         if (!nx_title_control(&ts[i], &ctl)) { have_ctl = 1; break; }
-        if (want) goto out;
+        if (want) NX_FAIL("%s: no control data (icon) for %s", path, title_id);
     }
     if (!have_ctl) NX_FAIL("%s: no control data (icon) for %s", path, title_id && *title_id ? title_id : "any title");
     { int s = nx_nca_find_section(&ctl, NX_FS_ROMFS); if (s < 0 || !(root = nx_romfs_tree(&ctl, s))) goto out; }
@@ -136,8 +136,31 @@ static void prep_tick(void *u, uint64_t n) {
     if (j->progress && (j->prep_done - j->prep_said >= (long long)NX_CHUNK || j->prep_done == j->prep_total)) { j->prep_said = j->prep_done; j->progress(j->user, j->prep_step, j->prep_done, j->prep_total); }
 }
 
-// A content NCA of title t (its id and the SHA-256 its CNMT records): <id>.nca, or <id>.ncz rebuilt from its compressed bytes and checked against both
-static NxNca *job_nca(Job *j, const NxTitle *t, const char *id, const uint8_t sha[32]) {
+// What a title's file is in the messages (nx_sec_verify and the checks below): "<file>: the base game", "<file>: the update v131072", "<file>: the DLC <id>".
+// The app's card takes the file from there (dev.peanuts.build.Compressed.failure)
+static void title_what(const NxTitle *t, char *out, size_t n) {
+    const char *f = leaf_of(t->c->path);
+    if (t->kind == 0) snprintf(out, n, "%s: the base game", f);
+    else if (t->kind == 1) snprintf(out, n, "%s: the update v%u", f, t->version);
+    else snprintf(out, n, "%s: the DLC %016llx", f, (unsigned long long)t->title_id);
+}
+
+// A plain NCA's sections the writer reads, checked as they are read against the NCA's own hash layers (nx_sec_verify): its ExeFS, and its RomFS unless that
+// is a patch, whose levels are read through the patched image (the update loop sets it up after nx_nca_set_base). Its size first, as its header gives it
+// (job_nca compared the entry with the CNMT's record before it opened the NCA)
+static int nca_checks(NxNca *n, const NxTitle *t, const NxEntry *e) {
+    char what[320]; title_what(t, what, sizeof what);
+    uint64_t hs; memcpy(&hs, n->hdr + 0x208, 8);
+    if (hs != e->size) { nx_err("%s is damaged: %s is %llu bytes, its header says %llu", what, e->name, (unsigned long long)e->size, (unsigned long long)hs); return -1; }
+    int ex = nx_nca_find_section(n, NX_FS_PFS0), ro = nx_nca_find_section(n, NX_FS_ROMFS);
+    if (ex >= 0 && nx_sec_verify(n, ex, what)) return -1;
+    if (ro >= 0 && n->sec[ro].crypt_type != 4 && nx_sec_verify(n, ro, what)) return -1;
+    return 0;
+}
+
+// A content NCA of title t (its id, and the SHA-256 and size its CNMT records): <id>.nca, checked against its own hash layers as the writer reads it
+// (nca_checks), or <id>.ncz rebuilt from its compressed bytes and checked against both
+static NxNca *job_nca(Job *j, const NxTitle *t, const char *id, const uint8_t sha[32], uint64_t size) {
     const NxContainer *c = t->c;
     if (j->nncas >= j->cap) { nx_err("too many NCAs"); return NULL; }
     char nm[48]; snprintf(nm, sizeof nm, "%s.nca", id);
@@ -148,9 +171,17 @@ static NxNca *job_nca(Job *j, const NxTitle *t, const char *id, const uint8_t sh
     if (strlen(e->name) > 4 && !strcasecmp(e->name + strlen(e->name) - 4, ".ncz")) {
         if (nx_ncz_open(&z, c, e)) return NULL;
         if (nx_nca_open_store(n, c, e, nx_ncz_store(z))) { nx_ncz_close(z); return NULL; }
-    } else if (nx_nca_open(n, c, e)) return NULL;
+    } else {
+        if (size && e->size != size) {   // the container's entry is not the NCA the title's CNMT records (a damaged container header): nothing of it is read
+            char what[320]; title_what(t, what, sizeof what);
+            nx_err("%s is damaged: %s is %llu bytes, its title's metadata says %llu", what, e->name, (unsigned long long)e->size, (unsigned long long)size);
+            return NULL;
+        }
+        if (nx_nca_open(n, c, e)) return NULL;
+    }
     // PEANUTS fix (AUDIT #1): nx_nca_open can succeed with key_ok 0 (no titlekey/area key: key_why says why); it still opened the NCA's sections, so they must be closed here too
     if (!n->key_ok) { nx_err("%s in %s: %s", nm, c->path, n->key_why); nx_nca_close(n); nx_ncz_close(z); return NULL; }
+    if (!z && nca_checks(n, t, e)) goto fail;
     if (z) {
         uint8_t got[32];
         // its keys are the ones the ticket or prod.keys give (never a key of its own: a compressed file opens only where its uncompressed one would)
@@ -185,8 +216,8 @@ static int add_pkg(Job *j, const NxTitle *t, int kind, uint64_t tid, uint32_t ve
     if (j->npk >= j->cap) { nx_err("too many packages"); return -1; }
     Pkg *p = &j->pk[j->npk]; memset(p, 0, sizeof *p); p->t = t; p->kind = kind; p->tid = tid; p->ver = ver;
     if (!(p->root = nx_node_new("", 0, 1))) { nx_err("out of memory"); return -1; }
-    if (exefs) { free(exefs->name); exefs->name = strdup("exefs"); if (!nx_node_add(p->root, exefs)) return -1; }
-    if (romfs) { free(romfs->name); romfs->name = strdup("romfs"); if (!nx_node_add(p->root, romfs)) return -1; }
+    if (exefs) { char *nm = strdup("exefs"); if (!nm) { nx_err("out of memory"); return -1; } free(exefs->name); exefs->name = nm; if (!nx_node_add(p->root, exefs)) return -1; }
+    if (romfs) { char *nm = strdup("romfs"); if (!nm) { nx_err("out of memory"); return -1; } free(romfs->name); romfs->name = nm; if (!nx_node_add(p->root, romfs)) return -1; }
     if (kind == 0) strcpy(p->sel, "base"); else if (kind == 1) snprintf(p->sel, sizeof p->sel, "update/%u", ver); else snprintf(p->sel, sizeof p->sel, "addon/%016llx", (unsigned long long)tid);
     j->npk++; return 0;
 }
@@ -285,8 +316,19 @@ static void sha_insert(Job *j, NxNode *f) { for (uint32_t s = sha_slot(j, f->sha
 static int cmp_off(const void *a, const void *b) { const NxNode *x = *(NxNode *const *)a, *y = *(NxNode *const *)b; return x->off < y->off ? -1 : x->off > y->off; }
 // every file under d, in no particular order (an explicit stack: a RomFS can be deep)
 static int collect_files(NxNode *d, NxNode ***out, uint32_t *n, uint32_t *cap) {
-    NxNode **stack = malloc(sizeof *stack * 4096); if (!stack) { nx_err("out of memory"); return -1; } int sp = 0; stack[sp++] = d;
-    while (sp) { NxNode *x = stack[--sp]; for (int k = 0; k < x->nkids; k++) { if (x->kids[k]->is_dir) { if (sp < 4096) stack[sp++] = x->kids[k]; } else if (push(out, n, cap, x->kids[k])) { free(stack); return -1; } } }
+    int cap_s = 4096, sp = 0; NxNode **stack = malloc(sizeof *stack * (size_t)cap_s); if (!stack) { nx_err("out of memory"); return -1; } stack[sp++] = d;
+    while (sp) {
+        NxNode *x = stack[--sp];
+        for (int k = 0; k < x->nkids; k++) {
+            if (x->kids[k]->is_dir) {
+                if (sp == cap_s) {   // a folder with thousands of subfolders: grow, never drop one (its files would have no step name and no base sharing)
+                    NxNode **ns = realloc(stack, sizeof *stack * (size_t)cap_s * 2); if (!ns) { free(stack); nx_err("out of memory"); return -1; }
+                    stack = ns; cap_s *= 2;
+                }
+                stack[sp++] = x->kids[k];
+            } else if (push(out, n, cap, x->kids[k])) { free(stack); return -1; }
+        }
+    }
     free(stack); return 0;
 }
 
@@ -546,7 +588,20 @@ fail:
     free(toc); free(steps); free(stepnames); return rc;
 }
 
+// Whether an update or an add-on goes in (nximport.h NxTake)
+static int taken(const NxTake *k, const NxTitle *t) {
+    if (!k) return 1;
+    if (t->kind == 1) return k->update < 0 || (k->update > 0 && (long long)t->version == k->update);
+    for (int i = 0; t->kind == 2 && i < k->n_without; i++) { uint64_t id; if (k->without[i] && !parse_tid(k->without[i], &id) && id == t->title_id) return 0; }
+    return 1;
+}
+
 int nximport_write_nup(const char *out_nup, const char **inputs, int n_inputs, const char *base_title_id,
+                       void (*progress)(void *user, const char *step, long long done, long long total), void *user) {
+    return nximport_write_nup_take(out_nup, inputs, n_inputs, base_title_id, NULL, progress, user);
+}
+
+int nximport_write_nup_take(const char *out_nup, const char **inputs, int n_inputs, const char *base_title_id, const NxTake *take,
                        void (*progress)(void *user, const char *step, long long done, long long total), void *user) {
     Src *src = NULL; Job *j = NULL; int rc = -1; uint64_t base_tid;
     if (!nx_keys.loaded) { nx_err("keys not loaded (nximport_keys)"); return -1; }
@@ -574,7 +629,7 @@ int nximport_write_nup(const char *out_nup, const char **inputs, int n_inputs, c
       if (!bad && base && job_ncz_bytes(base, base->program, &sum)) bad = 1;
       for (int pass = 0; pass < 2 && !bad; pass++) for (int i = 0; i < n_inputs && !bad; i++) for (int k = 0; k < src[i].n && !bad; k++) {
           const NxTitle *t = &src[i].ts[k]; int dup = 0;
-          if (t->app_id != base_tid || t->kind != (pass ? 2 : 1)) continue;
+          if (t->app_id != base_tid || t->kind != (pass ? 2 : 1) || !taken(take, t)) continue;
           if (t->kind == 1) { for (int q = 0; q < nv; q++) dup |= vers[q] == t->version; if (dup || nv == j->cap) continue; vers[nv++] = t->version; if (job_ncz_bytes(t, t->program, &sum)) bad = 1; }
           else { for (int q = 0; q < na; q++) dup |= aoc[q] == t->title_id; if (dup || na == j->cap) continue; aoc[na++] = t->title_id; if (job_ncz_bytes(t, t->data, &sum)) bad = 1; }
       }
@@ -583,7 +638,7 @@ int nximport_write_nup(const char *out_nup, const char **inputs, int n_inputs, c
       j->prep_total = (long long)sum; }
     if (base) {
         if (!base->program[0]) NX_FAIL("the base %s has no program NCA", base_title_id);
-        if (!(base_prog = job_nca(j, base, base->program, base->program_sha))) goto out;
+        if (!(base_prog = job_nca(j, base, base->program, base->program_sha, base->program_size))) goto out;
         int ex = nx_nca_find_section(base_prog, NX_FS_PFS0); base_rom = nx_nca_find_section(base_prog, NX_FS_ROMFS);
         NxNode *exefs = ex >= 0 ? nx_pfs0_tree(base_prog, ex) : NULL; if (ex >= 0 && !exefs) goto out;
         // PEANUTS: a sparse base RomFS (Castlevania: Belmont's Curse) holds only the ranges its update reads from it, its own header included only in the update: it is the
@@ -596,15 +651,25 @@ int nximport_write_nup(const char *out_nup, const char **inputs, int n_inputs, c
 
     for (int pass = 0; pass < 2; pass++) for (int i = 0; i < n_inputs; i++) for (int k = 0; k < src[i].n; k++) {
         const NxTitle *t = &src[i].ts[k];
-        if (t->app_id != base_tid || t->kind != (pass ? 2 : 1)) continue;
+        if (t->app_id != base_tid || t->kind != (pass ? 2 : 1) || !taken(take, t)) continue;
         if (t->kind == 1) {
             int dup = 0; for (int p = 0; p < j->npk; p++) if (j->pk[p].kind == 1 && j->pk[p].ver == t->version) dup = 1; if (dup) continue;
             if (!t->program[0]) NX_FAIL("update %016llx v%u has no program NCA", (unsigned long long)t->title_id, t->version);
-            NxNca *pn = job_nca(j, t, t->program, t->program_sha); if (!pn) goto out;
+            NxNca *pn = job_nca(j, t, t->program, t->program_sha, t->program_size); if (!pn) goto out;
             int ex = nx_nca_find_section(pn, NX_FS_PFS0), ro = nx_nca_find_section(pn, NX_FS_ROMFS);
             if (ro >= 0 && pn->sec[ro].crypt_type == 4) {
-                if (!base_prog || base_rom < 0) NX_FAIL("the update v%u patches the base game's RomFS: the base %s must be among the inputs", t->version, base_title_id);
-                if (nx_nca_set_base(pn, ro, base_prog, base_rom)) goto out;
+                if (!base_prog) NX_FAIL("the update v%u patches the base game's RomFS: the base %s must be among the inputs", t->version, base_title_id);
+                // PEANUTS: a base whose program NCA has no RomFS section (Batman: Arkham Knight's 7 MB base, only ExeFS and a logo) gives the patch no base: its
+                // relocations must then all point into the update's own data. One that points into the base is refused here, before the check below would
+                // read it and call the update damaged
+                if (nx_nca_set_base(pn, ro, base_rom >= 0 ? base_prog : NULL, base_rom)) goto out;
+                if (base_rom < 0) { const NxBktr *b = pn->sec[ro].bktr;   // PEANUTS
+                    for (uint32_t r = 0; r < b->nr; r++) if (!b->r[r].patch && b->r[r].end > b->r[r].virt)
+                        NX_FAIL("the update v%u reads parts of the base game's RomFS, and the base %s has no RomFS: the base is not the one this update was made for", t->version, base_title_id); }
+                // the patched image against the update's own hash levels (an NCZ was checked whole already): what the update carries and what it maps from the
+                // base, as the writer reads it. The base's bytes are checked against the base's levels on the way (bktr_read), so each file is named for its own
+                // PEANUTS: over a base with no RomFS every byte it checks is the update's own
+                if (!j->ncz[j->nncas - 1]) { char what[320]; title_what(t, what, sizeof what); if (nx_sec_verify(pn, ro, what)) goto out; }
             }
             NxNode *exefs = ex >= 0 ? nx_pfs0_tree(pn, ex) : NULL; if (ex >= 0 && !exefs) goto out;
             NxNode *romfs = ro >= 0 ? nx_romfs_tree(pn, ro) : NULL; if (ro >= 0 && !romfs) { nx_node_free(exefs); goto out; }
@@ -613,12 +678,16 @@ int nximport_write_nup(const char *out_nup, const char **inputs, int n_inputs, c
         } else {
             int dup = 0; for (int p = 0; p < j->npk; p++) if (j->pk[p].kind == 2 && j->pk[p].tid == t->title_id) dup = 1; if (dup) continue;
             if (!t->data[0]) NX_FAIL("add-on %016llx has no data NCA", (unsigned long long)t->title_id);
-            NxNca *dn = job_nca(j, t, t->data, t->data_sha); if (!dn) goto out;
+            NxNca *dn = job_nca(j, t, t->data, t->data_sha, t->data_size); if (!dn) goto out;
             int ro = nx_nca_find_section(dn, NX_FS_ROMFS); if (ro < 0) NX_FAIL("add-on %016llx has no RomFS", (unsigned long long)t->title_id);
             NxNode *romfs = nx_romfs_tree(dn, ro); if (!romfs) goto out;
             if (add_pkg(j, t, 2, t->title_id, t->version, NULL, romfs)) goto out;
         }
     }
+    { int ups = 0; for (int p = 0; p < j->npk; p++) ups += j->pk[p].kind == 1;
+      if (take && take->update > 0 && !ups) NX_FAIL("the update v%lld that was picked is not in the game's files", take->update);
+      // a sparse base (above) has no data of its own to start from
+      if (take && !take->update && base_prog && base_rom >= 0 && base_prog->sec[base_rom].sparse) NX_FAIL("the base game of %s holds only a part of its data: it needs its update", base_title_id); }
     if (!j->npk) NX_FAIL("nothing for %s in the inputs (no base, update or add-on with that application id)", base_title_id);
     // PEANUTS: leave the base package out when the newest update carries the whole game (nximport_set_keep_base). Its dump stays open: the update's
     // BKTR RomFS reads through it, and with no base package write_nup has no base files to share, so every update file is written from the patched image
@@ -640,6 +709,11 @@ int nximport_write_nup(const char *out_nup, const char **inputs, int n_inputs, c
       for (int p = 0; p < j->npk; p++) if (pkg_meta(&j->pk[p], p == app)) goto out; }
     for (int p = 0; p < j->npk; p++) sum_sizes(j, j->pk[p].root);
     rc = write_nup(j, out_nup);
+    if (getenv("NX_DEBUG"))   // how much of each checked section the writer read (a base an update replaces whole is read only where the update maps it)
+        for (int i = 0; i < j->nncas; i++) for (int s = 0; s < 4; s++) {
+            uint64_t done, all; nx_sec_check_count(&j->ncas[i], s, &done, &all);
+            if (all) fprintf(stderr, "nximport: %s section %d: %llu of %llu blocks checked\n", j->ncas[i].id, s, (unsigned long long)done, (unsigned long long)all);
+        }
 out:
 fail:
     if (j) {

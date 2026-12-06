@@ -4,7 +4,6 @@
 #   pre-push    runs check-publish.sh against the merge base with upstream/android (upstream/main in a contributor's clone) and refuses the push when it fails
 # Run once per clone (hooks are not versioned by git). Existing hooks of the same name are kept as <hook>.local and still run first.
 set -eu
-top=$(git rev-parse --show-toplevel)
 hooks=$(git rev-parse --git-path hooks)
 mkdir -p "$hooks"
 for h in commit-msg pre-push; do
@@ -22,7 +21,7 @@ cat > "$hooks/pre-push" <<EOF
 #!/bin/sh
 # peanuts publishing rules: check-publish.sh before every push
 d=\$(dirname "\$0"); [ -x "\$d/pre-push.local" ] && { "\$d/pre-push.local" "\$@" || exit 1; }
-exec sh "$top/peanuts/scripts/check-publish.sh"
+exec sh "\$(git rev-parse --show-toplevel)/peanuts/scripts/check-publish.sh"
 EOF
 chmod +x "$hooks/commit-msg" "$hooks/pre-push"
 echo "installed commit-msg and pre-push in $hooks"

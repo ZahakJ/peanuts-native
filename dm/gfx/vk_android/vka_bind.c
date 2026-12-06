@@ -26,8 +26,10 @@ static uint64_t ubo_word(const vka_bstate *s, int st, int reg, unsigned off, uns
 int vka_texu_elem = 1;
 // Element k's byte offset past an array's base: a uniform buffer's array of 64-bit NVN handles that the shader indexes (BindlessToArray: the host fills element k from base + 8k)
 static unsigned ubo_elem(const dmsh_vk_bind *b, unsigned k) { return b->count > 1 && vka_texu_elem ? (b->step ? b->step : 8u) * k : 0; }   // PEANUTS: step (an array read by record, dmsh_abi_vk.h)
-static int ubo_tex_id(const vka_bstate *s, uint32_t h) { int t = (int)(h & 0xfffff); return t ? t + s->tex_base : 0; }
-static int ubo_samp_id(const vka_bstate *s, uint32_t h) { int x = (int)(h >> 20); return x ? x + s->samp_base : 0; }
+// PEANUTS(upstream-candidate): a small pool's reserved IDs (below tex_first / samp_first) have no host entries: base + ID would land in the previous pool's range (nvn_dpool.h)
+static int samp_host(const vka_bstate *s, int x) { return x && x >= s->samp_first ? x + s->samp_base : 0; }
+static int ubo_tex_id(const vka_bstate *s, uint32_t h) { int t = (int)(h & 0xfffff); return t && t >= s->tex_first ? t + s->tex_base : 0; }
+static int ubo_samp_id(const vka_bstate *s, uint32_t h) { return samp_host(s, (int)(h >> 20)); }
 
 // PEANUTS(upstream-candidate): Texture and sampler fields are pool-local. Add the queue's base only after extracting a field.
 // The sampler half of a combined image sampler (skind, sreg, soff); element k of an array
@@ -38,7 +40,7 @@ static int samp_of(const vka_bstate *s, int st, const dmsh_vk_bind *b, unsigned 
     case DMSH_VK_KIND_SAMP_ID: return b->sreg > 0 ? b->sreg : 0;   // a constant of the shader (nvn_mtl.m NVN_RB_SAMPI): taken as it is
     case DMSH_VK_KIND_SAMP_UBO: {
         uint32_t w = (uint32_t)ubo_word(s, st, b->sreg, b->soff + ubo_elem(b, k), 4, rd, ctx);
-        if (b->flags & DMSH_VK_BF_SAMP_RAW) { int x = (int)(w & 0xfff); return x ? x + s->samp_base : 0; }   // PEANUTS(upstream-candidate): handle type 2, the word is the sampler ID (nvn_mtl.m sampu_id)
+        if (b->flags & DMSH_VK_BF_SAMP_RAW) return samp_host(s, (int)(w & 0xfff));   // PEANUTS(upstream-candidate): handle type 2, the word is the sampler ID (nvn_mtl.m sampu_id)
         return ubo_samp_id(s, w); }
     case DMSH_VK_KIND_SAMP_C2A: {   // the handle at c2 byte off + 8 k, ORed with the separate sampler word at soff (nvn_mtl.m NVN_RB_SAMPA)
         uint64_t sw = b->soff != 0xFFFF ? vka_c2_handle(s, st, b->soff) : 0;
@@ -82,10 +84,23 @@ int vka_walk(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_
                 if (a) { r.what = VKA_R_BUF; r.addr = a; r.size = 0; }   // the size is not known: to the end of the chunk
                 break; }
             case DMSH_VK_KIND_TEX: case DMSH_VK_KIND_TEX_UBO: case DMSH_VK_KIND_TEX_C2A: {
-                int tid = b->kind == DMSH_VK_KIND_TEX_UBO ? (noslot ? 0 : ubo_tex_id(s, (uint32_t)ubo_word(s, st, reg, b->off + ubo_elem(b, k), 4, rd, ctx)))
+                // PEANUTS(upstream-candidate): a texture word and a sampler word in two uniform buffers are ORed into one handle, as the GPU does (Ryujinx ReadPackedId).
+                // The translator names which of the two words it calls the texture's from the order of the compiler's OR, so with the words the other way round the texture word
+                // holds only the sampler bits (texture 0: the binding was dropped and read zeros) and the sampler word only the texture bits. Read both, OR them, split the result.
+                // PEANUTS(upstream-candidate): Of Ryujinx's ReadPackedId (TextureHandle.cs) cases: SeparateSamplerHandle is this raw OR; SeparateSamplerId is DMSH_VK_BF_SAMP_RAW (its << 20 marks the sampler word in either order, BindlessElimination.cs), left to samp_of;
+                // the constant sampler is DMSH_VK_KIND_SAMP_ID, which never reaches here.
+                // PEANUTS(upstream-candidate): only where the texture word has no texture field (the reversed order, which read texture 0 and dropped the binding). Ryujinx gives the
+                // same handle type to the masked form (tex & 0xFFFFF) | (samp & 0xFFF00000), where the GPU sees the texture word's field and the sampler word's: with two full
+                // handles that form reads as before (texture from the texture word, sampler from the sampler word), not as the OR of both
+                int orh = b->kind == DMSH_VK_KIND_TEX_UBO && b->skind == DMSH_VK_KIND_SAMP_UBO && !(b->flags & DMSH_VK_BF_SAMP_RAW) && !noslot;
+                uint32_t tw = orh ? (uint32_t)ubo_word(s, st, reg, b->off + ubo_elem(b, k), 4, rd, ctx) : 0, oh = 0;
+                if (orh && (tw & 0xfffff)) orh = 0;   // PEANUTS(upstream-candidate): a texture field: read as before
+                if (orh) oh = tw | (uint32_t)ubo_word(s, st, b->sreg, b->soff + ubo_elem(b, k), 4, rd, ctx);
+                int tid = orh ? ubo_tex_id(s, oh)
+                        : b->kind == DMSH_VK_KIND_TEX_UBO ? (noslot ? 0 : ubo_tex_id(s, (uint32_t)ubo_word(s, st, reg, b->off + ubo_elem(b, k), 4, rd, ctx)))
                         : b->kind == DMSH_VK_KIND_TEX_C2A ? ubo_tex_id(s, (uint32_t)vka_c2_handle(s, st, b->off + 8u * k))   // PEANUTS(upstream-candidate)
                         : noslot ? 0 : ubo_tex_id(s, (uint32_t)vka_tex_slot(s, st, (unsigned)reg));
-                int sid = b->skind ? samp_of(s, st, b, k, rd, ctx) : 0;
+                int sid = orh ? ubo_samp_id(s, oh) : b->skind ? samp_of(s, st, b, k, rd, ctx) : 0;
                 if (tid) { r.what = VKA_R_TEX; r.tid = tid; r.sid = sid; }
                 break; }
             case DMSH_VK_KIND_TBUF: {
@@ -139,7 +154,9 @@ int vka_walk(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_
 // PEANUTS begin: a table of handles read through the pool keeps its place in its sampler's record (vka_bind.h)
 void vka_tabpool_record(dmsh_vk_bind *x) {
     x->step = (uint16_t)(x->reg + 1); x->bytes = (uint32_t)x->off | (uint32_t)x->count << 16;
-    x->kind = x->skind; x->reg = x->sreg; x->off = x->soff == 0xFFFF ? 0 : x->soff; x->skind = 0; x->count = 1;
+    // A combined handle supplies its sampler through the pool too. The old binding is unused: keep a harmless default sampler, not the table's first word.
+    int combined = x->skind == DMSH_VK_KIND_SAMP_UBO;
+    x->kind = combined ? DMSH_VK_KIND_SAMP_ID : x->skind; x->reg = combined ? 0 : x->sreg; x->off = combined || x->soff == 0xFFFF ? 0 : x->soff; x->skind = 0; x->count = 1;
     x->desc = 0 /* VK_DESCRIPTOR_TYPE_SAMPLER */; x->flags |= VKA_BF_TABPOOL;
 }
 int vka_tabpool_ids(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_bind *bs, vka_read_fn rd, void *ctx, int *ids, int max, uint8_t *dim) {
@@ -151,9 +168,34 @@ int vka_tabpool_ids(const vka_bstate *s, int st, const dmsh_vk_entry *e, const d
         while (j < i && !((bs[j].flags & VKA_BF_TABPOOL) && bs[j].step == b->step && (bs[j].bytes & 0xffff) == (b->bytes & 0xffff))) j++;
         if (j < i) continue;   // (its table was read for an earlier record)
         if (!n && dim) *dim = b->dim;
-        for (unsigned k = 0, cnt = b->bytes >> 16; k < cnt && n < max; k++) {
-            int tid = ubo_tex_id(s, (uint32_t)ubo_word(s, st, b->step - 1, (b->bytes & 0xffff) + 8u * k, 4, rd, ctx));
-            if (tid) ids[n++] = tid;
+        // PEANUTS: read the handle table in chunks of up to 64 entries per rd() call instead of one rd() per handle
+        int reg = b->step - 1;
+        unsigned base = b->bytes & 0xffffu, cnt = b->bytes >> 16;
+        if (reg < 0 || reg >= 16 || !s->ubo[st][reg].addr || !rd || !cnt) continue;
+        uint64_t usz = s->ubo[st][reg].size;
+        if (usz) {
+            if (base + 4u > usz) continue;
+            uint64_t mc = (usz - base - 4u) / 8u + 1u;
+            if (cnt > mc) cnt = (unsigned)mc;
+        }
+        uint64_t uaddr = s->ubo[st][reg].addr;
+        uint8_t buf[64 * 8];
+        for (unsigned k0 = 0; k0 < cnt && n < max;) {
+            unsigned chunk = cnt - k0; if (chunk > 64u) chunk = 64u;
+            size_t span = (size_t)8u * (chunk - 1u) + 4u;
+            if (rd(ctx, uaddr + base + 8u * k0, buf, span)) {
+                for (unsigned m = 0; m < chunk && n < max; m++) {
+                    uint32_t h = 0; memcpy(&h, buf + 8u * m, 4);
+                    int tid = ubo_tex_id(s, h);
+                    if (tid) ids[n++] = tid;
+                }
+            } else {
+                for (unsigned m = 0; m < chunk && n < max; m++) {
+                    int tid = ubo_tex_id(s, (uint32_t)ubo_word(s, st, reg, base + 8u * (k0 + m), 4, rd, ctx));
+                    if (tid) ids[n++] = tid;
+                }
+            }
+            k0 += chunk;
         }
     }
     return n;

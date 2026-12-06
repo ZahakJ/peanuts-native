@@ -270,8 +270,12 @@ public final class BuildLogUi {
         LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
         AlertDialog[] d = new AlertDialog[1];
-        box.addView(new PUi.Setting(a, "🎮", "Newest game run", v -> { d[0].dismiss(); shareRun.run(); }).value(run).chevron(a).view);
-        box.addView(new PUi.Setting(a, "🧾", "Newest build", v -> { d[0].dismiss(); shareBuild.run(); }).value(build).chevron(a).view);
+        PUi.Setting r = new PUi.Setting(a, "", "Newest game run", v -> { d[0].dismiss(); shareRun.run(); }).value(run).chevron(a);
+        Icons.tile((TextView) r.view.getChildAt(0), "log-run");
+        box.addView(r.view);
+        PUi.Setting b = new PUi.Setting(a, "", "Newest build", v -> { d[0].dismiss(); shareBuild.run(); }).value(build).chevron(a);
+        Icons.tile((TextView) b.view.getChildAt(0), "log-build");
+        box.addView(b.view);
         d[0] = PUi.sheet(a, title, box).setNegativeButton("Cancel", null).show();
     }
 

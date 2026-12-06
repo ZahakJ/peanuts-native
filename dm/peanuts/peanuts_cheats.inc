@@ -43,6 +43,7 @@ static uint8_t g_pn_ever[CHEAT_MAX];  // per cheat: it wrote code since the file
 static uint8_t g_pn_wait[CHEAT_MAX];  // per cheat: a word of it waits for a later stop (1: the threads did not stop, 2: a thread stood inside)
 typedef struct { uint64_t addr; uint32_t word; uint8_t skip; } pn_q;
 static pn_q g_pn_q[PN_QMAX]; static int g_pn_nq;
+static int g_pn_said_inside;   // the "a game thread stands inside" line was given for the current streak of such passes (one line per streak, not one per frame)
 static int g_pn_backoff, g_pn_backoff_len;   // passes left to wait before the next stop, and the current wait
 static int g_pn_said_stop;                   // the "threads did not stop" line was logged for the current streak
 static uint64_t g_pn_stops, g_pn_words;      // stops made and words written this run (the status line)
@@ -81,7 +82,7 @@ static void pn_queue(pn_rec *r, uint32_t word) {
 
 // Forget every word and the stop's state (t_cheats.c, between its cases: a file loaded by load_all alone, not by a reload, would meet records of the last file's cheats)
 static void pn_forget(void) {
-    g_pn_nrec = 0; g_pn_nq = 0; g_pn_backoff = g_pn_backoff_len = g_pn_said_stop = 0;
+    g_pn_nrec = 0; g_pn_nq = 0; g_pn_backoff = g_pn_backoff_len = g_pn_said_stop = g_pn_said_inside = 0;
     memset(g_pn_owns, 0, sizeof g_pn_owns); memset(g_pn_ever, 0, sizeof g_pn_ever); memset(g_pn_wait, 0, sizeof g_pn_wait);
 }
 
@@ -270,7 +271,8 @@ static void pn_pass_end_queued(void) {
     }
     if (written) LOG("cheats: %d code word%s written (%s%s%s%d put back) with the game's threads stopped for %llu.%03llu ms", written, written == 1 ? "" : "s",
                      who, nwho > 3 ? " and others" : "", nwho ? ", " : "", back, (unsigned long long)(us / 1000), (unsigned long long)(us % 1000));
-    if (inside) LOG("cheats: %d run%s of code words left for a later pass: a game thread stands inside", inside, inside == 1 ? "" : "s");
+    if (!inside) g_pn_said_inside = 0;
+    else if (!g_pn_said_inside) { g_pn_said_inside = 1; LOG("cheats: %d run%s of code words left for a later pass: a game thread stands inside (said once until they go in)", inside, inside == 1 ? "" : "s"); }
     if (bad_errno) {   // the pages cannot be written here: the cheats that wanted them stop, with the reason
         for (int k = 0; k < g_pn_nq; k++) {
             if (g_pn_q[k].skip != 3) continue;

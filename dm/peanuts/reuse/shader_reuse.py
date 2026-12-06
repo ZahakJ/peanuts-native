@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# PEANUTS (issue #120, peanuts/UPSTREAM-EDITS.md Round 26): the phone's shaders step keeps every shader of the pack's older library whose translation would come
+# PEANUTS (issue #120): the phone's shaders step keeps every shader of the pack's older library whose translation would come
 # out the same, and translates only the others. Run in place of dm/gfx/tools/vk_android_build.py with the same arguments and environment; it runs that tool in
 # this process (as scripts/pack_android.py run_in_process runs the rewriter) and changes none of its files, so DMSH_VK_CHAIN does not move.
 #

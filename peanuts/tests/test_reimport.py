@@ -11,7 +11,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 JAVA = REPO / 'android/app/src'
 BUILD = JAVA / 'main/java/dev/peanuts/build'
-SRC = [BUILD / n for n in ('AutoRelax.java', 'PackNote.java', 'Reimport.java')]
+SRC = [BUILD / n for n in ('AutoRelax.java', 'PackNote.java', 'Reimport.java', 'FileChoice.java')]
 
 RUNNER = r'''package dev.peanuts.build;
 import java.io.File;
@@ -41,18 +41,20 @@ public final class ReimportTest {
                 }
                 break;
             }
-            case "plan": {   // plan <nup> <free bytes> <chosen update or -> <root>[:<root>...] <part>...  ->  the plan's fields, a line each, then its texts
+            case "plan": {   // plan <nup> <free bytes> <chosen update or ->[;<FileChoice>] <root>[:<root>...] <part>...  ->  the plan's fields, a line each, then its texts
                 List<Reimport.Part> inside = new ArrayList<>(), found = new ArrayList<>();
                 for (int i = 5; i < a.length; i++) { Reimport.Part p = part(a[i]); (p.file == null ? inside : found).add(p); }
                 List<File> roots = new ArrayList<>();
                 for (String r : a[4].split(":")) if (!r.isEmpty()) roots.add(new File(r));
-                Reimport.Plan p = Reimport.plan(new File(a[1]), inside, found, a[3].equals("-") ? null : new File(a[3]), roots, Long.parseLong(a[2]));
+                String[] c = a[3].split(";");
+                Reimport.Plan p = Reimport.plan(new File(a[1]), inside, found, c[0].equals("-") ? null : new File(c[0]), c.length > 1 ? FileChoice.parse(c[1]) : FileChoice.ALL, roots, Long.parseLong(a[2]));
                 System.out.println("missing=" + p.missing);
                 System.out.println("base=" + (p.base == null ? null : p.base.getName()));
                 System.out.println("update=" + (p.update == null ? null : p.update.getName() + " " + p.updateVersion));
                 List<String> d = new ArrayList<>();
                 for (File f : p.dlcs) d.add(f.getName());
                 System.out.println("dlc=" + String.join(",", d));
+                System.out.println("take=" + p.take);
                 System.out.println("old=" + p.oldBytes + " need=" + p.needBytes + " low=" + p.lowSpace() + " fits_without_old=" + p.fitsWithoutOld());
                 if (p.missing == null) {
                     System.out.println("confirm=" + Reimport.confirm(p, "Kart Game").replace("\n", "|"));
@@ -206,7 +208,7 @@ class Logic(unittest.TestCase):
                       'b,0100152000022000,0,' + str(d / 'deleted.nsp'), 'u,0100152000022800,196608,' + str(f['up3_nsp']))
         self.assertEqual(p['missing'], 'Import again makes the .nup from your game files, and not all of them were found. Missing: the base game\'s file (an .nsp, .nsz, .xci or .xcz '
                          'file); an update as new as the one the .nup has (v4; up3.nsp is v3); 1 of the DLC the .nup has (0100152000023001). Looked in '
-                         f'{d}, {other}, two folders deep, and at the files added in the game\'s sheet. Put the files back, or set their folders in Settings › Library, '
+                         f'{d}, {other}, two folders deep, and at the files added on the game page. Put the files back, or set their folders in Settings › Library, '
                          'then tap Import again. Nothing was changed.')
         self.assertEqual(p['update'], 'null', 'an older update is not taken: the game would go back a version')
 
@@ -219,6 +221,32 @@ class Logic(unittest.TestCase):
         d, f = self.files('unknown', game_nup=1, base_nsp=1, up_nsp=1)
         p = self.plan(f['game_nup'], 500 * MB, None, [d], 'u,0100152000022800,262144,-', 'b,0100152000022000,0,' + str(f['base_nsp']), 'u,0100152000022800,0,' + str(f['up_nsp']))
         self.assertEqual((p['missing'], p['update']), ('null', 'up.nsp 0'))
+
+    def test_what_the_player_left_out(self):   # issue #867: an older update, none, or less DLC than the .nup has goes only when the player chose it, and the question says so
+        d, f = self.files('left', game_nup=1, base_nsp=1, up3_nsp=1, up4_nsp=1, dlc1_nsp=1)
+        parts = ['u,0100152000022800,262144,-', 'd,0100152000023001,0,-', 'd,0100152000023002,0,-', 'b,0100152000022000,0,' + str(f['base_nsp']),
+                 'u,0100152000022800,262144,' + str(f['up4_nsp']), 'u,0100152000022800,196608,' + str(f['up3_nsp']), 'd,0100152000023001,0,' + str(f['dlc1_nsp'])]
+        p = self.plan(f['game_nup'], 500 * MB, '-;0:0100152000023001,0100152000023002', [d], *parts)
+        self.assertEqual((p['missing'], p['update'], p['dlc'], p['take']), ('null', 'null', '', '0:0100152000023001,0100152000023002'), 'no update, no DLC: neither is missing')
+        self.assertIn('Left out, as you chose on the game page: the update the .nup has (v4), 2 of the DLC the .nup has.||Found: the base game (base.nsp), no update, no DLC.', p['confirm'])
+        p = self.plan(f['game_nup'], 500 * MB, '-;196608:0100152000023002', [d], *parts)
+        self.assertEqual((p['missing'], p['update'], p['dlc'], p['take']), ('null', 'up3.nsp 196608', 'dlc1.nsp', '196608:0100152000023002'), 'the older update that was picked')
+        self.assertIn('Left out, as you chose on the game page: the update the .nup has (v4), 1 of the DLC the .nup has.||', p['confirm'])
+        p = self.plan(f['game_nup'], 500 * MB, '-;131072:', [d], *parts)
+        self.assertIn('Missing: the update picked on the game page (v2); 1 of the DLC the .nup has (0100152000023002).', p['missing'])
+        p = self.plan(f['game_nup'], 500 * MB, '-;-1:0100152000023002', [d], *parts)
+        self.assertEqual((p['missing'], p['update'], p['take']), ('null', 'up4.nsp 262144', '262144:0100152000023002'), 'no update picked: the newest found, and only it')
+        self.assertIn('Left out, as you chose on the game page: 1 of the DLC the .nup has.', p['confirm'])
+
+    def test_one_file_with_everything(self):   # a repack: the game, its update and its DLC in one file
+        d, f = self.files('one', game_nup=1, all_nsp=9)
+        one = str(f['all_nsp'])
+        parts = ['b,0100152000022000,0,' + one, 'u,0100152000022800,262144,' + one, 'd,0100152000023001,0,' + one]
+        p = self.plan(f['game_nup'], 500 * MB, None, [d], *parts)
+        self.assertEqual((p['update'], p['dlc'], p['take']), ('all.nsp 262144', 'all.nsp', '262144:'))
+        self.assertIn('need=%d ' % (9 * MB), p['old'], 'the file counts once')
+        p = self.plan(f['game_nup'], 500 * MB, '-;0:0100152000023001', [d], *parts)
+        self.assertEqual((p['missing'], p['update'], p['dlc'], p['take']), ('null', 'null', '', '0:0100152000023001'), 'what is left out of it goes with the choice')
 
     def test_low_space_and_the_second_choice(self):
         d, f = self.files('low', game_nup=40, base_nsp=30, dlc1_nsp=20)
@@ -268,12 +296,12 @@ class Wiring(unittest.TestCase):
     def test_a_reimported_pack_is_not_already_prepared(self):
         src = (BUILD / 'Prepare.java').read_text(encoding='utf-8')
         run = src[src.index('private File run0('):src.index('File runModded(')]
-        read, drop, already = run.index('reimported = PackNote.stale(Upstream.jobPack(existing));'), run.index('if (reimported) existing = null;'), run.index('p.on(100, "Already built");')
+        read, drop, already = run.index('reimported = PackNote.stale(Upstream.jobPack(existing));'), run.index('if (reimported) existing = null;'), run.index('"Already built");')
         self.assertLess(read, drop)
         self.assertLess(drop, already, 'the old job is left before it can answer Already prepared')
         self.assertIn('boolean stale = reimported || PackNote.stale(packDir);', run)
         self.assertIn('sh = shaders != null || stale', run, 'the shaders are made again, so the pack is never taken as it is')
-        self.assertLess(run.index('sh = shaders != null || stale'), run.index('p.on(100, "The game\'s build is up to date, nothing to do");'))
+        self.assertLess(run.index('sh = shaders != null || stale'), run.index('"The game\'s build is up to date, nothing to do");'))
         self.assertIn('if (reimported) { anyBuild = false;', run, 'the old job\'s Try anyway is not carried to the new file')
         self.assertIn('if (!consent && !had) {', run, 'a version the player already agreed to build is not asked about again')
         self.assertIn('note(Upstream.jobPack(j), o);', run, 'a finished build clears the mark and records what it lacks')
@@ -290,7 +318,7 @@ class Wiring(unittest.TestCase):
         self.assertLess(write, imp.index('if (rc != 0) { tmp.delete();'))
         self.assertLess(imp.index('if (rc != 0) { tmp.delete();'), mark, 'a failed import marks nothing and leaves the old file')
         self.assertLess(mark, place, 'the pack is marked before the new file takes the old one\'s place')
-        self.assertIn('if (!again && out.isFile() && out.length() > 0 && out.lastModified() >= newest) {', imp, 'Import again never answers Imported already')
+        self.assertIn('if (!again && out.isFile() && out.length() > 0 && out.lastModified() >= newest && holds(out, r, inputs)) {', imp, 'Import again never answers Imported already')
         self.assertIn('if (oldThere && !r.deleteOldFirst && SpaceEstimate.freeBytes(dir) < importNeed)', imp, 'both files must fit')
         self.assertIn('StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE', src)
         self.assertIn('PackNote.markStale(p)', src)

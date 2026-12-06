@@ -269,5 +269,44 @@ class MarioKartWorldOptional(unittest.TestCase):
         self.assertLessEqual(pa.optional_keys(g), pa.map_keys(d / 'shader_map.tsv'))   # PEANUTS end
 
 
+# PEANUTS begin: the Sparking! ZERO profile combines two observed shader sets and gates its cuts on the base build.
+class SparkingZeroBuilds(unittest.TestCase):
+    def test_build_ids_and_cuts(self):
+        g = pa.game.load('010035F022078000')
+        builds = g.builds()
+        self.assertEqual(g.get('package'), 'v327680')
+        self.assertEqual(list(builds), ['v0', 'v327680'])
+        self.assertEqual(builds['v0']['main'], '764daf48e0d3500e369c1baffa5159d6')
+        self.assertEqual(builds['v327680']['main'], '68edafd68c7bc1a1af50b82aac838018')
+        for build in builds.values():
+            ids = {module: build[module] for module in g.words('modules')}
+            self.assertEqual(pa.unregistered(g, ids), {})
+        self.assertEqual(set(pa.unregistered(g, {'main': D})), {'main'})
+
+        patch_spec = importlib.util.spec_from_file_location('sparking_zero_patches', g.table('patches.py'))
+        assert patch_spec is not None and patch_spec.loader is not None
+        patches = importlib.util.module_from_spec(patch_spec)
+        patch_spec.loader.exec_module(patches)
+        self.assertEqual(set(patches.CUTS), {builds['v0']['main']})
+
+    def test_each_version_only_omits_the_other_versions_keys(self):
+        g = pa.game.load('010035F022078000')
+        keys = pa.map_keys(g.table('shader_map.tsv'))
+        omitted_on_base = pa.may_lack(g, 0)
+        omitted_on_update = pa.may_lack(g, 327680)
+        self.assertEqual(len(keys), 15293)
+        self.assertEqual(len(omitted_on_base), 1524)
+        self.assertEqual(len(omitted_on_update), 451)
+        self.assertTrue(omitted_on_base.isdisjoint(omitted_on_update))
+        self.assertEqual(pa.may_lack(g, 655360), set())
+        for line in g.table('shader_pairs.tsv').read_text(encoding='utf-8').splitlines():
+            if not line or line.startswith('#'):
+                continue
+            pair = set(line.split('\t'))
+            self.assertLessEqual(pair, keys)
+            self.assertTrue(pair.isdisjoint(omitted_on_base) or pair.isdisjoint(omitted_on_update))
+# PEANUTS end
+
+
 if __name__ == '__main__':
     unittest.main()

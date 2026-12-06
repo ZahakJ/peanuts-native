@@ -38,10 +38,13 @@ final class GitHubTextStyle {
     private GitHubTextStyle() {}
 
     /** The text in a view for a sheet or a page: body size, a link opens on a tap; it takes the D-pad's focus (with the covers' ring) so a long text scrolls */
-    static TextView view(Context c, String markdown) {
+    static TextView view(Context c, String markdown) { return view(c, GitHubText.parse(markdown)); }
+
+    /** The same from blocks read before */
+    static TextView view(Context c, List<GitHubText.Block> blocks) {
         TextView t = PUi.text(c, "", 15, R.color.bn_text, 400);
         t.setLineSpacing(PUi.dp(c, 3), 1f);
-        t.setText(styled(c, GitHubText.parse(markdown), t.getPaint()));
+        t.setText(styled(c, blocks, t.getPaint()));
         t.setOnTouchListener((v, e) -> tapLink((TextView) v, e));
         t.setFocusable(true);
         int r = PUi.dp(c, 14), w = PUi.dp(c, 3), p = PUi.dp(c, 10);
@@ -166,7 +169,7 @@ final class GitHubTextStyle {
     }
 
     /** A link opens on a tap; anywhere else the touch is the view's */
-    private static boolean tapLink(TextView v, MotionEvent e) {
+    static boolean tapLink(TextView v, MotionEvent e) {
         int action = e.getActionMasked();
         if (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_UP) return false;
         Layout l = v.getLayout();
@@ -184,12 +187,16 @@ final class GitHubTextStyle {
     /** Space above the first line of the block it covers */
     private static final class Gap implements LineHeightSpan {
         private final int px;
+        private int ascent, top;   // the first line's, as made: the layout hands them on to the block's next lines, which must not have the gap
         Gap(int px) { this.px = px; }
 
         @Override public void chooseHeight(CharSequence text, int start, int end, int spanstartv, int v, Paint.FontMetricsInt fm) {
-            if (start != ((Spanned) text).getSpanStart(this)) return;
-            fm.ascent -= px;
-            fm.top -= px;
+            if (start != ((Spanned) text).getSpanStart(this)) {
+                if (fm.ascent == ascent && fm.top == top) { fm.ascent += px; fm.top += px; }
+                return;
+            }
+            ascent = fm.ascent -= px;
+            top = fm.top -= px;
         }
     }
 

@@ -37,6 +37,8 @@ void dm_thread_service_request(void) {}
 uint64_t plat_clock_ns(clockid_t c) { struct timespec t; clock_gettime(c, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 int plat_mem_region(uint64_t addr, uint64_t *start, uint64_t *size, int *prot) { (void)addr; (void)start; (void)size; (void)prot; return -1; }
 int plat_clone_tree(const char *from, const char *to) { (void)from; (void)to; errno = ENOTSUP; return -1; }
+int plat_clone_changed(const char *from, const char *base, const char *to) { (void)from; (void)base; (void)to; errno = ENOTSUP; return -1; }
+int plat_update_tree(const char *from, const char *to) { (void)from; (void)to; errno = ENOTSUP; return -1; }
 int plat_rename_swap(const char *a, const char *b) { (void)a; (void)b; errno = ENOTSUP; return -1; }
 void plat_swap_recover(const char *b) { (void)b; }
 ssize_t plat_getxattr(const char *path, const char *name, void *buf, size_t n) { (void)path; (void)name; (void)buf; (void)n; errno = ENODATA; return -1; }
@@ -259,6 +261,12 @@ static void test_overlay(const FxGame *g, const char *dir, const char *nup) {
     setenv("DM_ROMFS_OVERLAY", ov, 1); snprintf(spec, sizeof spec, "nsp:%s|%s", g->base, g->upd);
     CHECK(f && other && mount_rom("od", spec, g->ubuild) && mount_rom("on", nup, g->ubuild), "the dumps and the .nup mount with DM_ROMFS_OVERLAY set");
     unsetenv("DM_ROMFS_OVERLAY");
+    for (const char *nm = "data"; nm; nm = NULL) {   // Trinity's RomFS is "data", not "rom": the overlay is on the mount as soon as it is mounted (the mount's log line says so)
+        setenv("DM_ROMFS_OVERLAY", ov, 1); int ok = mount_rom(nm, nup, g->ubuild); unsetenv("DM_ROMFS_OVERLAY"); int has = 0;
+        for (int i = 0; i < g_nmnt; i++) if (!strcmp(g_mnt[i].name, nm)) has = g_mnt[i].overlay[0] != 0;
+        CHECK(ok && has, "a RomFS mounted as \"%s\" has the overlay on its mount", nm);
+        CHECK(fs_read(nm, "data/added.txt", 0, buf, sizeof buf) == 14 && !memcmp(buf, "added by a mod", 14), "a file the mod adds reads through \"%s\"", nm);
+    }
     const char *m[2] = { "od", "on" };
     for (int i = 0; i < 2; i++) {
         const char *w = i ? "the .nup" : "the dumps";
@@ -355,6 +363,12 @@ static void test_provider(const FxGame *g) {
     pn_nup *n = pn_nup_open_for(spec, g->tid, g->ubuild, why, sizeof why);
     CHECK(n != NULL, "it opens the dumps of the running game (%s)", n ? pn_nup_describe(n) : why);
     if (!n) return;
+    // Host mount + companion provider share the same open romfs_img when spec, keys, title_id and build match
+    extern int pn_nsp_shared_count(void);
+    int before = pn_nsp_shared_count();
+    pn_nup *n2 = pn_nup_open_for(spec, g->tid, g->ubuild, why, sizeof why);
+    CHECK(n2 != NULL && pn_nsp_shared_count() == before, "a second open of the same spec shares one live image (live shared: %d)", pn_nsp_shared_count());
+    if (n2) pn_nup_close(n2);
     int h = pn_nup_romfs_open(n, f->path, &size); size_t want = f->size > 1000 ? 1000 : (size_t)f->size, at = f->size > 1000 ? (size_t)f->size / 3 : 0;
     CHECK(h >= 0 && size == f->size, "a file opens with its size");
     CHECK(pn_nup_romfs_read(n, h, at, buf, want) == (int64_t)want && !memcmp(buf, f->data + at, want), "and reads the fixture's bytes");
@@ -364,6 +378,23 @@ static void test_provider(const FxGame *g) {
 }
 
 static int rm_cb(const char *p, const struct stat *st, int flag, struct FTW *f) { (void)st; (void)flag; (void)f; return remove(p); }
+// PEANUTS: a base with no RomFS section (Batman: Arkham Knight's 7 MB base: ExeFS and a logo) and an update whose patch carries the whole RomFS: the importer
+// gives the patch no base and every file comes from the update; an update whose patch maps ranges of the base cannot be read over such a base
+static void test_stub_base(const FxKeys *k, const FxGame *plain, const char *dir) {
+    FxGame g; char nup[700], bad[700], tid[17]; printf("1 the importer, a base with no RomFS and an update that carries the whole RomFS\n");
+    fx_base_no_romfs = 1; fx_game(k, dir, "stub", TID, 0, 0, &g); fx_base_no_romfs = 0;
+    snprintf(tid, sizeof tid, "%016llx", (unsigned long long)g.tid); snprintf(nup, sizeof nup, "%s/stub.nup", dir); snprintf(bad, sizeof bad, "%s/stub-bad.nup", dir);
+    { const char *in[2] = { g.base, g.upd };
+      int made = !nximport_write_nup(nup, in, 2, tid, NULL, NULL);
+      CHECK(made, "the base with no RomFS and its update make a .nup%s%s", made ? "" : ": ", made ? "" : nximport_last_error());
+      if (made) {   // (mounting a .nup that is not there is fatal for the host)
+          CHECK(mount_rom("lstub", nup, g.ubuild) && !files_differ("lstub", g.uf, g.nuf), "every file read from it is the fixture's");
+          CHECK(!nximport_verify_nup(nup, NULL, NULL), "and it verifies"); } }
+    { const char *in[2] = { g.base, plain->upd };
+      CHECK(nximport_write_nup(bad, in, 2, tid, NULL, NULL) && strstr(nximport_last_error(), "reads parts of the base game's RomFS") && !strstr(nximport_last_error(), "is damaged"),
+            "an update that maps ranges of the base, over a base with no RomFS: refused, not as a damaged file, \"%s\"", nximport_last_error()); }
+}
+
 int main(void) {
     const char *td = getenv("TMPDIR"); char dir[500], keys[600], wrong[600], spec[1300], nup[700]; FxKeys k, kw; FxGame plain, comp, card;
     snprintf(dir, sizeof dir, "%s/nsp_test-XXXXXX", td && *td ? td : "/tmp");
@@ -395,6 +426,7 @@ int main(void) {
     test_aoc(&k, dir);
     test_refused(&k, &plain, dir, keys, wrong);
     test_provider(&comp);
+    test_stub_base(&k, &plain, dir);
 
     nftw(dir, rm_cb, 16, FTW_DEPTH | FTW_PHYS);
     for (int i = 0; i < g_nmnt; i++) if (g_mnt[i].img) { romfs_image_close(g_mnt[i].img); g_mnt[i].img = NULL; }   // on a network folder a file still open stays as a hidden name

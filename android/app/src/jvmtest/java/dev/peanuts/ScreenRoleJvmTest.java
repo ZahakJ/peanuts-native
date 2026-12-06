@@ -7,6 +7,10 @@ public final class ScreenRoleJvmTest {
         if (got != want) throw new AssertionError(what + ": got " + ScreenRole.name(got) + ", want " + ScreenRole.name(want));
     }
 
+    private static void yes(boolean got, String what) { if (!got) throw new AssertionError(what + ": got false, want true"); }   // PEANUTS
+
+    private static void no(boolean got, String what) { if (got) throw new AssertionError(what + ": got true, want false"); }
+
     private static void near(double got, double want, String what) {
         if (Math.abs(got - want) > 0.05) throw new AssertionError(what + ": got " + got + ", want " + want);
     }
@@ -45,6 +49,15 @@ public final class ScreenRoleJvmTest {
         check(ScreenRole.of(ScreenRole.UNKNOWN, false, false, 0, false, true), D, "the emulator's extra display");
         check(ScreenRole.of(ScreenRole.UNKNOWN, false, true, 4.5, false, false), D, "a maker and a small size: a screen of the device");
         check(ScreenRole.of(ScreenRole.UNKNOWN, false, true, 27, false, false), T, "a maker and a large size: a monitor");
+        // PEANUTS: a copy of the default display (the AYN Odin 2's display 4, #774 and #1049): left alone; a real second screen still counts
+        yes(ScreenRole.copyOfDefault(ScreenRole.INTERNAL, "Built-in Screen", 1080, 1920, "Built-in Screen", 1080, 1920), "Odin 2 display 4: same name, same size");
+        yes(ScreenRole.copyOfDefault(ScreenRole.INTERNAL, "Built-in Screen", 1920, 1080, "Built-in Screen", 1080, 1920), "the same size turned");
+        yes(ScreenRole.copyOfDefault(ScreenRole.UNKNOWN, "Built-in Screen", 1080, 1920, "Built-in Screen", 1080, 1920), "the type not readable");
+        no(ScreenRole.copyOfDefault(ScreenRole.INTERNAL, "Built-in Screen", 1240, 1080, "Built-in Screen", 1920, 1080), "Thor Screen-2: another size, even with the same name");
+        no(ScreenRole.copyOfDefault(ScreenRole.INTERNAL, "Built-in Screen 2", 1080, 1920, "Built-in Screen", 1080, 1920), "another name, the same size");
+        no(ScreenRole.copyOfDefault(ScreenRole.EXTERNAL, "Built-in Screen", 1080, 1920, "Built-in Screen", 1080, 1920), "a screen on a cable is never a copy");
+        no(ScreenRole.copyOfDefault(ScreenRole.INTERNAL, null, 1080, 1920, null, 1080, 1920), "no name");
+        no(ScreenRole.copyOfDefault(ScreenRole.INTERNAL, "Built-in Screen", 0, 0, "Built-in Screen", 0, 0), "no size");
         // Sizes
         near(ScreenRole.inches(1920, 1080, 40, 40), 55.07, "1080p at 40 dpi");
         near(ScreenRole.inches(1240, 1080, 369, 369), 4.46, "the Thor's Screen-2");

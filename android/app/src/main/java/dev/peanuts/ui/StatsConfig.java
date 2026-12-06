@@ -78,6 +78,12 @@ public final class StatsConfig {
         return t;
     }
 
+    /** The stored form migrated once from before "Fewer settings": null stays null, items all in Simple become Simple, any other become Full */
+    public static String migrateShown(String stored) {
+        if (stored == null) return null;
+        return format(preset(preset(SIMPLE).containsAll(parse(stored)) ? SIMPLE : FULL));
+    }
+
     /** Rows of at most four tiles, as even as they can be: 5 tiles are 3 + 2, 6 are 3 + 3, 7 are 4 + 3 */
     public static List<List<String>> rows(List<String> tiles) {
         List<List<String>> r = new ArrayList<>();

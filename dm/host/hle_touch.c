@@ -180,3 +180,30 @@ int gesture_fill(void *out, int n, uint64_t now_ns) {
     pthread_mutex_unlock(&g_tl);
     return k;
 }
+
+// PEANUTS begin: GetTouchScreenStates (hle_hid.c touch_states) fills every entry the game asks for (at most 16), newest first, as hid's ring does on a console once it has run for a moment.
+// It used to fill entry 0 and return 1. Brotato (Godot 3.6.1, main+0x1ed38) reads all 16 entries whatever the count returned, takes those whose sampling number is newer
+// than the last it handled, and walks each one's touch count: entries 1-15 were the game's stale stack, a count in the hundreds of thousands, and the main thread spun
+// in that loop for minutes after the logos (black screen, sound on). Entry i is the read i reads ago (the touch points it held then); entries older than the kept reads
+// carry only a lower sampling number and no touch point, as before the first read
+enum { TOUCH_HIST = 16 };
+static pthread_mutex_t g_th_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t g_th[TOUCH_HIST][0x10 + 0x28 * 16];
+static uint32_t g_th_w, g_th_n;   // the next slot to write, how many are kept
+int touch_history(void *s, int N, int n, void (*read)(void *, int)) {   // read(state, N): one TouchScreenState<N> read (hle_hid.c touch_read)
+    if (n <= 0) return 0;
+    if (n > TOUCH_HIST) n = TOUCH_HIST;
+    size_t sz = 0x10 + 0x28 * (size_t)N;
+    pthread_mutex_lock(&g_th_mu);
+    uint8_t *cur = g_th[g_th_w % TOUCH_HIST];
+    read(cur, N); g_th_w++; if (g_th_n < TOUCH_HIST) g_th_n++;
+    int64_t oldest = 0;
+    for (int i = 0; i < n; i++) {
+        uint8_t *o = (uint8_t *)s + sz * (size_t)i;
+        if ((uint32_t)i < g_th_n) { memcpy(o, g_th[(g_th_w - 1 - (uint32_t)i) % TOUCH_HIST], sz); memcpy(&oldest, o, 8); }
+        else { memset(o, 0, sz); int64_t v = oldest > 0 ? --oldest : 0; memcpy(o, &v, 8); }
+    }
+    pthread_mutex_unlock(&g_th_mu);
+    return n;
+}
+// PEANUTS end

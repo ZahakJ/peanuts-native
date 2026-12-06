@@ -139,9 +139,10 @@ public final class MiiGl {
 
         public void release() {
             gl.post(() -> {
-                gone = true;
-                if (current()) { if (head != null) head.release(); freeTarget(); }
+                // free this preview's GL objects first, on the pbuffer: they belong to the shared context, and current() refuses once gone is set
+                if (ctx != EGL14.EGL_NO_CONTEXT && EGL14.eglMakeCurrent(dpy, pbuf, pbuf, ctx)) { if (head != null) head.release(); freeTarget(); }
                 head = null;
+                gone = true;
                 if (surf != EGL14.EGL_NO_SURFACE) { EGL14.eglMakeCurrent(dpy, pbuf, pbuf, ctx); EGL14.eglDestroySurface(dpy, surf); surf = EGL14.EGL_NO_SURFACE; }
                 st.release();   // the view left it to us (MiiView.onSurfaceTextureDestroyed returns false)
             });

@@ -23,6 +23,15 @@ public final class StatsConfigJvmTest {
         check(StatsConfig.format(new HashSet<>(Arrays.asList("run", "pills", "soc"))).equals("pills,soc,run"), "stored in the page's order");
         check(StatsConfig.parse(StatsConfig.format(StatsConfig.preset(StatsConfig.FULL))).equals(StatsConfig.preset(StatsConfig.FULL)), "round trip");
 
+        // PEANUTS: the one-time migration of stored choices (PeanutsPrefs.statsMigrate)
+        check(StatsConfig.migrateShown(null) == null, "migrate: never set stays never set");
+        String someSimple = StatsConfig.format(new HashSet<>(Arrays.asList(StatsConfig.SOC, StatsConfig.RAM)));
+        check(StatsConfig.migrateShown(someSimple).equals(StatsConfig.format(StatsConfig.preset(StatsConfig.SIMPLE))), "migrate: some of simple's items become simple");
+        String notSimple = StatsConfig.format(new HashSet<>(Arrays.asList(StatsConfig.PILLS, StatsConfig.SOC)));
+        check(StatsConfig.migrateShown(notSimple).equals(StatsConfig.format(StatsConfig.preset(StatsConfig.FULL))), "migrate: an item outside simple becomes full");
+        String normal = StatsConfig.format(StatsConfig.preset(StatsConfig.NORMAL));
+        check(StatsConfig.migrateShown(normal).equals(StatsConfig.format(StatsConfig.preset(StatsConfig.FULL))), "migrate: normal becomes full");
+
         List<String> all = StatsConfig.tiles(StatsConfig.preset(StatsConfig.FULL), true, true);
         check(all.equals(Arrays.asList(StatsConfig.TILES)), "full: every tile in order");
         check(!StatsConfig.tiles(StatsConfig.preset(StatsConfig.FULL), false, true).contains(StatsConfig.GPU), "no GPU tile where kgsl does not read");

@@ -14,6 +14,7 @@ import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewOutlineProvider;
+import android.view.ViewTreeObserver;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -34,12 +35,17 @@ import dev.peanuts.smooth.SmoothItems;
  * reduced motion. At the first frame it fades out and is GONE and taken out of the window: a view over the SurfaceView costs a GPU-bound game frames (Overlay,
  * issue #34). The bottom screen keeps its start page until then (GameScreen.apply, {@link #waiting}). When the start fails ("CRASH sig=" or "FATAL" in the
  * log), the peanut stops and a calm card says so, with Share log and Close.
+ * <p>
+ * The same screen is Home's layer while a game starts from its cover (LaunchLift): the cover comes out of Home's grid into its place here, by LaunchPose
+ * from the time the game was started, and the game's own start screen follows the same pose from the same time (the intent's LaunchLift extras), so the
+ * switch between the two windows shows no step.
  */
 public final class StartCover extends FrameLayout implements Choreographer.FrameCallback {
     private static final PathInterpolator EASE = new PathInterpolator(0.45f, 0f, 0.55f, 1f);   // StartView's
     private static final long BREATH_MS = 1300;   // StartView's ring
     private static final float BREATH = 0.03f;    // the peanut's size swings by 3 %
     private static final int FADE_MS = 400, FAST_POLL_MS = 250;
+    private static final int COVER_DP = 176, RADIUS_DP = 18, ELEVATION_DP = 6;
 
     private static StartCover shown;   // this process's (one game screen at a time)
     private static FrameLayout root;
@@ -48,12 +54,29 @@ public final class StartCover extends FrameLayout implements Choreographer.Frame
     private static boolean leaving;
 
     private final Activity a;
+    private final View ground;   // the screen's colour and the drifting background (Home's layer fades it in over Home)
     private final BananaBackgroundView back;
     private final View peanut;
     private final LinearLayout col;
+    private final ImageView img;   // the cover, null without one
+    private final TextView title, letter;   // the name (null without one); the letter tile a game without a cover lifts out of Home with (null otherwise)
+    private final Round round;
+    private final boolean home, marks;   // Home's layer; the peanut and the name show (not on Home's layer while Smooth Experience is off)
+    private Lift lift;
     private LinearLayout card;
     private View first;   // the card's Share log
     private boolean posted;
+
+    /** Where the start's cover came from and when (LaunchLift), and where it rests here, measured once laid out */
+    static final class Lift {
+        final long at;
+        final LaunchPose.From from;
+        final int screenW, screenH;
+        float restX, restY, restSize, restRadius;
+        boolean measured;
+
+        Lift(long at, LaunchPose.From from, int screenW, int screenH) { this.at = at; this.from = from; this.screenW = screenW; this.screenH = screenH; }
+    }
 
     /**
      * GameActivity.start: the cover over the game, at index at of root (under the paused view and the in-game menu, which stay reachable), with the log's
@@ -64,10 +87,16 @@ public final class StartCover extends FrameLayout implements Choreographer.Frame
         if (shown != null && shown.a == act) return;
         if (!Smooth.hides(act, SmoothItems.START_LOG) || dev.peanuts.build.ShaderCapture.active(act)) return;
         root = into; rootAt = at; close = end; leaving = false;
-        shown = new StartCover(act);
+        Motion.refresh(act);
+        shown = new StartCover(act, act.getIntent().getStringExtra("title_id"), act.getIntent().getStringExtra("name"), Motion.on() ? LaunchLift.from(act.getIntent()) : null, false, true);
         into.addView(shown, Math.min(at, into.getChildCount()), new FrameLayout.LayoutParams(-1, -1));
         log.setVisibility(View.GONE);
         GameScreen.refresh();   // the bottom screen opened before this (Companion.start): its start page from now on, until the first frame
+    }
+
+    /** LaunchLift: the start screen as Home's layer, the cover coming out of Home's grid by LaunchPose from the time at; marks: Smooth Experience's start screen comes after it (else only the cover moves) */
+    static StartCover layer(Activity home, String titleId, String name, Lift lift, boolean marks) {
+        return new StartCover(home, titleId, name, lift, true, marks);
     }
 
     /**
@@ -79,7 +108,7 @@ public final class StartCover extends FrameLayout implements Choreographer.Frame
         if (!showLog) log.setVisibility(View.GONE);
         if (failed) {
             if (shown == null || shown.a != act) {   // after the first frame: the card over the game's last picture
-                shown = new StartCover(act);
+                shown = new StartCover(act, act.getIntent().getStringExtra("title_id"), act.getIntent().getStringExtra("name"), null, false, true);
                 root.addView(shown, Math.min(rootAt, root.getChildCount()), new FrameLayout.LayoutParams(-1, -1));
             }
             shown.animate().cancel();
@@ -115,62 +144,174 @@ public final class StartCover extends FrameLayout implements Choreographer.Frame
         return true;
     }
 
-    private StartCover(Activity act) {
+    private StartCover(Activity act, String titleId, String name, Lift lift, boolean home, boolean marks) {
         super(act);
         a = act;
+        this.lift = lift;
+        this.home = home;
+        this.marks = marks;
         Motion.refresh(act);
         setClickable(true);   // nothing under it takes a touch while it shows
         setFocusable(NOT_FOCUSABLE);   // but no focus stop of its own: the focus highlight would grey the whole screen, and the card's buttons take the pad
         setDefaultFocusHighlightEnabled(false);
-        setBackgroundColor(PUi.col(act, R.color.bn_bg));
+        FrameLayout g = new FrameLayout(act);
+        g.setBackgroundColor(PUi.col(act, R.color.bn_bg));
         back = new BananaBackgroundView(act);
-        addView(back, new LayoutParams(-1, -1));
+        BackgroundFlow.clock(back);   // on the clock: Home's layer and the game's start screen drift as one
+        g.addView(back, new LayoutParams(-1, -1));
         back.setRunning(Motion.on());
+        ground = g;
+        addView(ground, new LayoutParams(-1, -1));
 
         col = new LinearLayout(act);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
         int pad = PUi.dp(act, 24);
         col.setPadding(pad, pad, pad, pad);
+        col.setClipChildren(false);   // the start's cover comes from Home's grid, far outside this column
+        col.setClipToPadding(false);
 
         // PrepareCover's art: the cover, the peanut over its lower right corner (alone and larger when the game has no cover yet)
-        String titleId = act.getIntent().getStringExtra("title_id"), name = act.getIntent().getStringExtra("name");
         Bitmap icon = cover(act, titleId);
-        int side = PUi.dp(act, 176), nut = PUi.dp(act, icon != null ? 104 : 140), out = PUi.dp(act, 44);
+        int side = PUi.dp(act, COVER_DP), nut = PUi.dp(act, icon != null ? 104 : 140), out = PUi.dp(act, 44);
+        round = new Round(PUi.dp(act, RADIUS_DP));
         FrameLayout art = new FrameLayout(act);
         art.setClipChildren(false);
         if (icon != null) {
-            ImageView img = new ImageView(act);
+            img = new ImageView(act);
             img.setImageBitmap(icon);
             img.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            final float r = PUi.dp(act, 18);
-            img.setOutlineProvider(new ViewOutlineProvider() { @Override public void getOutline(View v, Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), r); } });
+            img.setOutlineProvider(round);
             img.setClipToOutline(true);
-            img.setElevation(PUi.dp(act, 6));
+            img.setElevation(PUi.dp(act, ELEVATION_DP));
             LayoutParams ip = new LayoutParams(side, side);
             ip.rightMargin = out; ip.bottomMargin = out * 2 / 3;
             art.addView(img, ip);
-        }
+        } else img = null;
         peanut = new Shell(act);
         peanut.setBackground(PUi.round(PUi.col(act, R.color.bn_card), nut / 2f, PUi.col(act, R.color.bn_banana_deep), PUi.dp(act, 3)));
         peanut.setElevation(PUi.dp(act, 10));
         peanut.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         art.addView(peanut, new LayoutParams(nut, nut, icon != null ? Gravity.BOTTOM | Gravity.END : Gravity.CENTER));
+        if (icon == null && lift != null) {   // Home's letter tile comes out and turns into the peanut
+            letter = PUi.tile(act, name, 140);
+            letter.setElevation(PUi.dp(act, ELEVATION_DP));
+            art.addView(letter, new LayoutParams(nut, nut, Gravity.CENTER));
+        } else letter = null;
         col.addView(art, new LinearLayout.LayoutParams(-2, -2));
         if (name != null && !name.isEmpty() && !"null".equals(name)) {
-            TextView title = PUi.text(act, name, 22, R.color.bn_text, 700);
+            title = PUi.text(act, name, 22, R.color.bn_text, 700);
             title.setGravity(Gravity.CENTER);
             title.setMaxLines(2);
             LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(PUi.dp(act, 420), -2);
             tp.topMargin = PUi.dp(act, 18);
             col.addView(title, tp);
-        }
+        } else title = null;
         setContentDescription((name != null ? name + ": " : "") + "starting");
+        if (home) setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);   // Home's layer is only the picture; the game's start screen says it
         addView(col, new LayoutParams(-2, -2, Gravity.CENTER));
+        if (!marks) { peanut.setAlpha(0f); if (title != null) title.setAlpha(0f); }
+        if (lift != null) {   // nothing of the start screen before its first pose (Home's layer: only the cover, over its tile)
+            if (home) ground.setAlpha(0f);
+            peanut.setAlpha(0f);
+            if (title != null) title.setAlpha(0f);
+        }
     }
 
-    @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); if (card == null && !leaving) setAnimating(true); }
-    @Override protected void onDetachedFromWindow() { setAnimating(false); back.setRunning(false); super.onDetachedFromWindow(); }
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (lift != null) getViewTreeObserver().addOnPreDrawListener(posing);
+        if (card == null && !leaving) setAnimating(true);
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        getViewTreeObserver().removeOnPreDrawListener(posing);
+        setAnimating(false);
+        back.setRunning(false);
+        super.onDetachedFromWindow();
+    }
+
+    // ---- The start's motion (LaunchLift, LaunchPose) ----
+
+    /** Before every frame while the start's cover moves: the pose for now, then the next frame */
+    private final ViewTreeObserver.OnPreDrawListener posing = () -> { pose(); return true; };
+
+    /** The view that travels: the cover, or the letter tile of a game without one */
+    private View mover() { return img != null ? img : letter; }
+
+    private void pose() {
+        Lift l = lift;
+        View m = mover();
+        if (l == null || m == null) { endLift(); return; }
+        if (!l.measured && !measure(l, m)) { endLift(); return; }
+        float d = getResources().getDisplayMetrics().density;
+        LaunchPose p = LaunchPose.at(SystemClock.uptimeMillis() - l.at, l.from, l.restX, l.restY, l.restSize, l.restRadius, d, !Motion.on());
+        float s = p.size / l.restSize;
+        m.setPivotX(0f);
+        m.setPivotY(0f);
+        m.setScaleX(s);
+        m.setScaleY(s);
+        m.setTranslationX(p.x - l.restX);
+        m.setTranslationY(p.y - l.restY);
+        m.setTranslationZ(p.z - PUi.dp(a, ELEVATION_DP));
+        if (m == img) { round.r = p.radius / s; img.invalidateOutline(); }
+        m.setAlpha(m == letter ? p.letter * p.cover : p.cover);
+        if (home) ground.setAlpha(p.ground);
+        float mark = letter != null ? 1f - p.letter : p.mark;
+        if (marks) {
+            peanut.setAlpha(mark);
+            peanut.setTranslationY(letter != null ? 0f : p.rise);
+            if (title != null) { title.setAlpha(p.mark); title.setTranslationY(p.rise); }
+        }
+        if (p.done) endLift();
+        else postInvalidateOnAnimation();
+    }
+
+    /**
+     * Where the cover rests here, from the layout; false when this window is not the size the start was measured on (the screen turned between Home and the
+     * game: a phone held upright), and the start screen simply rests
+     */
+    private boolean measure(Lift l, View m) {
+        if (getWidth() <= 0 || m.getWidth() <= 0) return false;
+        if (Math.abs(getWidth() - l.screenW) > 2 || Math.abs(getHeight() - l.screenH) > 2) return false;
+        int[] at = new int[2];
+        ((View) m.getParent()).getLocationOnScreen(at);
+        l.restX = at[0] + m.getLeft();
+        l.restY = at[1] + m.getTop();
+        l.restSize = m.getWidth();
+        l.restRadius = m == img ? PUi.dp(a, RADIUS_DP) : PUi.dp(a, 16);
+        l.measured = true;
+        return true;
+    }
+
+    /** Everything at its place (the pose's end, or no pose to follow) */
+    private void endLift() {
+        if (rested) return;
+        lift = null;
+        rested = true;
+        getViewTreeObserver().removeOnPreDrawListener(posing);
+        View m = mover();
+        if (m != null) {
+            m.setScaleX(1f); m.setScaleY(1f); m.setTranslationX(0f); m.setTranslationY(0f); m.setTranslationZ(0f);
+            m.setAlpha(m == letter ? 0f : 1f);
+        }
+        if (img != null) { round.r = PUi.dp(a, RADIUS_DP); img.invalidateOutline(); }
+        ground.setAlpha(1f);
+        peanut.setTranslationY(0f);
+        peanut.setAlpha(marks ? 1f : 0f);
+        if (title != null) { title.setTranslationY(0f); title.setAlpha(marks ? 1f : 0f); }
+    }
+
+    private boolean rested;   // the start's motion is over here (endLift ran)
+
+    /** The cover's rounded corners, which the start's motion changes as the cover grows */
+    private static final class Round extends ViewOutlineProvider {
+        float r;
+        Round(float r) { this.r = r; }
+        @Override public void getOutline(View v, Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), r); }
+    }
+
+    // ---- The breath ----
 
     private void setAnimating(boolean on) {
         boolean run = on && Motion.on() && isAttachedToWindow();

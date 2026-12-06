@@ -78,10 +78,19 @@ typedef struct {
     uint32_t nres_levels; dm_pf_res_levels_t res_levels[DM_PROFILE_RES_LEVELS_CAP];
 
     uint32_t event_wait, occlusion_split_pass, low_ram_place_part_mb, low_ram_img_cache_max_mb, low_ram_app_pool_mb, place_join_mb, pso_prep_mem_mb, pso_prep_max, vk_opt, vk_opt_pad;   // PEANUTS(plus): the last four (8 bytes each pair, the alignment after them unchanged)
+    uint32_t push_desc_qcom_old_off;   // game.tsv push_desc_qcom_old off (vka_pso.c layout_slow)
     char render_default_out[16]; uint32_t render_quality[4];
     uint32_t nrender_cfg; dm_pf_render_cfg_t render_cfg[DM_PROFILE_RENDER_CFG_CAP];
     uint32_t nrt_pool; dm_pf_rt_pool_t rt_pool[DM_PROFILE_RT_POOL_CAP];
     char vk_tune[512];   // PEANUTS(plus): game.tsv vk_tune, the replay's switch defaults (vka_ctl.c)
+    uint64_t tex_pool_range;   // PEANUTS: game.tsv tex_pool_range (hle_nvn.c texpool_range)
+    uint32_t avc_low_latency;   // PEANUTS: game.tsv avc_low_latency (movie_avc_android.c)
+    uint32_t movie_nv12_colorspace;   // PEANUTS: game.tsv movie_nv12_colorspace (hle_movie.c)
+    uint32_t sb_gw;   // PEANUTS: game.tsv sb_gw on (vka_draw.c stage_writes)
+    uint32_t image_raw32;   // PEANUTS: profile image_raw32 (vka_tex.c id_view)
+    uint32_t tbuf_copy_off;   // PEANUTS: game.tsv tbuf_copy off (vka_draw.c tbuf_view)
+    uint32_t sparse_plain_all;   // PEANUTS: profile sparse_plain_all (vka_tex.c storage_mode / vka_tex_mirror_mip)
+    uint32_t avc_reorder;   // PEANUTS: game.tsv avc_reorder (movie_avc_android.c open_codec)
 } dm_game_profile_t;
 
 // A few checkpoints along the layout (found in review), so a field inserted or resized in the wrong place fails the build here, at the

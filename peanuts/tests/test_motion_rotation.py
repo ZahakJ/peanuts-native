@@ -35,7 +35,7 @@ class Wiring(unittest.TestCase):
         self.assertIn('rotationWatch.pause()', method(t, 'protected void onPause()'))
         self.assertIn('rotationWatch.pause()', method(t, 'protected void onDestroy()'))
         self.assertIn('rotationWatch.now()', method(t, 'public void onConfigurationChanged('))
-        self.assertIn('if (resumedNow) rotationWatch.resume(); else rotationWatch.now();', method(t, 'private void hostSetup()'))
+        self.assertIn('if (resumedNow) { Native.lifecycle(3); rotationWatch.resume(); } else rotationWatch.now();', method(t, 'private void hostSetup()'))   # PEANUTS: #1245 tells the host it is resumed here too
 
     def test_watch_listens_to_its_own_display(self):
         w = WATCH.read_text(encoding='utf-8')

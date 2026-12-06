@@ -94,6 +94,13 @@ int main(void) {
     printf("vk_tune=%s\n", DM_GAME_VK_TUNE);   // PEANUTS(plus)
     printf("pso_prep_max=%d\n", (int)DM_GAME_PSO_PREP_MAX);   // PEANUTS(plus)
     printf("vk_opt=%d\n", (int)DM_GAME_VK_OPT);   // PEANUTS(plus)
+    printf("push_desc_qcom_old_off=%d\n", (int)DM_GAME_PUSH_DESC_QCOM_OLD_OFF);
+    printf("tex_pool_range=%d\n", (int)DM_GAME_TEX_POOL_RANGE);   // PEANUTS
+    printf("avc_low_latency=%d\n", (int)DM_GAME_AVC_LOW_LATENCY);   // PEANUTS
+    printf("avc_reorder=%d\n", (int)DM_GAME_AVC_REORDER);   // PEANUTS
+    printf("movie_nv12_colorspace=%d\n", (int)DM_GAME_MOVIE_NV12_COLORSPACE);   // PEANUTS
+    printf("sb_gw=%d\n", (int)DM_GAME_SB_GW);   // PEANUTS
+    printf("tbuf_copy_off=%d\n", (int)DM_GAME_TBUF_COPY_OFF);   // PEANUTS
     { static const int q[4] = DM_GAME_RENDER_QUALITY; printf("render_quality=%d,%d,%d,%d\n", q[0], q[1], q[2], q[3]); }
     printf("nrender_cfg=%d\n", (int)DM_GAME_NRENDER_CFG);
     { static const struct { const char *build; unsigned long long table; unsigned n, stride, out_off, ren_off, sz[8][4], ow, oh, mw, mh, min; } r[] = DM_GAME_RENDER_CFG;
@@ -109,6 +116,8 @@ int main(void) {
           for (unsigned k = 0; k < t[i].nt && k < 4; k++) printf(",%u=%ux%u", t[i].mb[k], t[i].w[k], t[i].h[k]);
           printf("\n");
       } }
+    printf("image_raw32=%d\n", (int)DM_GAME_IMAGE_RAW32);   // PEANUTS
+    printf("sparse_plain_all=%d\n", (int)DM_GAME_SPARSE_PLAIN_ALL);   // PEANUTS
 #ifdef DM_GAME_NVN_API_MAJOR
     printf("has_nvn_api=1\n"); printf("nvn_api_major=%d\n", (int)DM_GAME_NVN_API_MAJOR); printf("nvn_api_minor=%d\n", (int)DM_GAME_NVN_API_MINOR);
 #else

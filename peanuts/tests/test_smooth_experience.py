@@ -52,7 +52,7 @@ class Names(unittest.TestCase):
         titles = re.findall(r'new Item\((?:START_LOG|WARM|SKIP), "([^"]+)"', read(SMOOTH / 'SmoothItems.java'))
         self.assertEqual(titles, ['Start screen', 'Preparing graphics notice', 'Graphics driver notice'])
         extras = re.search(r'new Group\("Extras", (.*?)\)\)\),', table, re.S).group(1)
-        self.assertEqual(re.findall(r'r\("([^"]+)"', extras), ['Smooth Experience'] + titles)
+        self.assertEqual(re.findall(r'r\("([^"]+)"', extras), ['Smooth Experience'] + titles + ["Play with other apps' sound"])   # #819's row after the parts
         for t in titles:
             self.assertIn(f'put(m, "{t}", "Part of Smooth Experience: ', help_)
             self.assertIn(f'smoothPart(a, smoothBox, new PUi.Setting(a, "", "{t}", null)', lib)
@@ -87,7 +87,7 @@ class Defaults(unittest.TestCase):
 
 
 class Hooks(unittest.TestCase):
-    """Each hook in an upstream file is one marked line (upstream-update.sh --check holds the hunks to it; this holds the calls)"""
+    """Each hook in a Banana Native file is one marked line"""
     SITES = {
         UP / 'GameActivity.java': ['dev.peanuts.ui.StartCover.add(this, rootView, rootView.indexOfChild(pausedView), overlay, this::end);',
                                    'dev.peanuts.ui.StartCover.tail(this, overlay, drawing, failed, TouchControls.showLog(this));',
@@ -173,7 +173,7 @@ class StartScreen(unittest.TestCase):
         for t in ('"The game stopped while starting"', '"Share log"', '"Close"'):
             self.assertIn(t, s)
         ga = read(UP / 'GameActivity.java')
-        self.assertIn('if (text.contains("CRASH sig=") || text.contains("FATAL")) failed = true;', ga)   # what tail() calls a failure
+        self.assertIn('if (LogDigest.runFailed(text, from > 0)) failed = true;', ga)   # what tail() calls a failure (a host FATAL or a crash report, not a game's own FATAL text)
 
     def test_bottom_screen_in_step(self):
         g = read(UI / 'GameScreen.java')

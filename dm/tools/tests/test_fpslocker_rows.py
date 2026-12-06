@@ -63,6 +63,29 @@ int main(void) {
         fpw_apply(&r,base,rate,read_guest,write_guest);
         uint32_t integer;memcpy(&integer,mem+0x700,4);assert(integer==(unsigned)rate);
     }
+    // PEANUTS: The engine interval stays an integer while the host paces non-divisor rates.
+    const int rates[] = {20, 30, 40, 45, 60, 90, 120};
+    const uint32_t vsyncs[] = {3, 2, 1, 1, 1, 1, 1};
+    assert(fpw_parse("9fe60a212cff9b9a3656ab63d4f882e5,vsync_floor_u32,@0x700,1,0",bid,&r)==1);
+    for (unsigned i=0; i<sizeof rates/sizeof *rates; i++) {
+        fpw_apply(&r,base,rates[i],read_guest,write_guest);
+        uint32_t interval; memcpy(&interval,mem+0x700,4);
+        assert(interval==vsyncs[i]);
+    }
+    assert(fpw_parse("9fe60a212cff9b9a3656ab63d4f882e5,vsync_floor_u32,@0x700,1,1:1",bid,&r)==-1);
+    assert(fpw_parse("9fe60a212cff9b9a3656ab63d4f882e5,time_ratio_f32,@0x700,1,30:1",bid,&r)==1);
+    fpw_apply_context(&r,base,0,20,0.01,read_guest,write_guest);
+    assert(val(0x700)==1.0f);
+    // Both timing rows honor the ceiling when it lies below the nominal step.
+    const char *bounded =
+        "9fe60a212cff9b9a3656ab63d4f882e5,time_ratio_f32,@0x700,1,1:0.0625;"
+        "9fe60a212cff9b9a3656ab63d4f882e5,elapsed_fps_f32,@0x704,1,1:0.0625";
+    assert(fpw_parse(bounded,bid,&r)==2);
+    assert(fpw_clamp_step(.01,1.0/14.0,.0625)==.0625);
+    assert(fpw_apply_context(&r,base,0,15,.01,read_guest,write_guest)==2);
+    assert(val(0x700)==.0625f && val(0x704)==16.0f);
+    assert(fpw_apply_context(&r,base,0,14,.01,read_guest,write_guest)==0);
+    assert(val(0x700)==.0625f && val(0x704)==16.0f);
     // PEANUTS: a dynamic clock must agree across ratio, reciprocal FPS and seconds,
     // including slow GPU frames, startup, and a movie's 32-bit state flag.
     const char *dynamic =
@@ -226,6 +249,15 @@ int main(void) {
     memcpy(&count,mem+0x120,4);assert(count==3 && fabsf(val(0x620)-.21f)<.00001f);
     assert(fpw_apply(&r,base,40,read_guest,write_guest)==0 && fabsf(val(0x620)-.21f)<.00001f);
     assert(fpw_apply(&r,base,60,read_guest,write_guest)==3 && fabsf(val(0x620)-.07f)<.00001f);
+    // PEANUTS: vsync_index_u32, 60 / fps - 1 (Kirby Star Allies' interval index: 0 at 60, 1 at 30, 3 at 15); no factors, whole vsync divisors only
+    const char *allies = "9fe60a212cff9b9a3656ab63d4f882e5,vsync_index_u32,0x100/0x0,1,0";
+    memset(mem,0,sizeof mem);bind(0x100,0x200);
+    assert(fpw_parse(allies,bid,&r)==1 && fpw_rate_ok(&r,15) && fpw_rate_ok(&r,60) && !fpw_rate_ok(&r,45) && !fpw_rate_ok(&r,120));
+    assert(fpw_parse("9fe60a212cff9b9a3656ab63d4f882e5,vsync_index_u32,0x100/0x0,1,1:1",bid,&r)==-1);
+    assert(fpw_parse(allies,bid,&r)==1);
+    assert(fpw_apply(&r,base,15,read_guest,write_guest)==1);memcpy(&count,mem+0x200,4);assert(count==3);
+    assert(fpw_apply(&r,base,30,read_guest,write_guest)==1);memcpy(&count,mem+0x200,4);assert(count==1);
+    assert(fpw_apply(&r,base,60,read_guest,write_guest)==1);memcpy(&count,mem+0x200,4);assert(count==0);
     const char *clock = "9fe60a212cff9b9a3656ab63d4f882e5,time_ratio_f32,%0x0,1,30:2;"
                         "9fe60a212cff9b9a3656ab63d4f882e5,target_scaled_f32,%0x8,1,30:100;"
                         "9fe60a212cff9b9a3656ab63d4f882e5,flag_cap_u8,%0x10,1,0:30";

@@ -88,6 +88,13 @@ int main(int argc, char **argv) {
     printf("vk_tune=%s\n", p->vk_tune);   // PEANUTS(plus)
     printf("pso_prep_max=%d\n", (int)p->pso_prep_max);   // PEANUTS(plus)
     printf("vk_opt=%d\n", (int)p->vk_opt);   // PEANUTS(plus)
+    printf("push_desc_qcom_old_off=%d\n", (int)p->push_desc_qcom_old_off);
+    printf("tex_pool_range=%d\n", (int)p->tex_pool_range);   // PEANUTS
+    printf("avc_low_latency=%d\n", (int)p->avc_low_latency);   // PEANUTS
+    printf("avc_reorder=%d\n", (int)p->avc_reorder);   // PEANUTS
+    printf("movie_nv12_colorspace=%d\n", (int)p->movie_nv12_colorspace);   // PEANUTS
+    printf("sb_gw=%d\n", (int)p->sb_gw);   // PEANUTS
+    printf("tbuf_copy_off=%d\n", (int)p->tbuf_copy_off);   // PEANUTS
     printf("render_quality=%d,%d,%d,%d\n", (int)p->render_quality[0], (int)p->render_quality[1], (int)p->render_quality[2], (int)p->render_quality[3]);
     printf("nrender_cfg=%d\n", (int)p->nrender_cfg);
     for (int i = 0; i < (int)p->nrender_cfg; i++) {
@@ -103,6 +110,8 @@ int main(int argc, char **argv) {
         for (unsigned k = 0; k < t->nt && k < 4; k++) printf(",%u=%ux%u", t->mb[k], t->max_w[k], t->max_h[k]);
         printf("\n");
     }
+    printf("image_raw32=%d\n", (int)p->image_raw32);   // PEANUTS
+    printf("sparse_plain_all=%d\n", (int)p->sparse_plain_all);   // PEANUTS
     printf("has_nvn_api=%d\n", (int)p->has_nvn_api);
     printf("nvn_api_major=%d\n", (int)p->nvn_api_major);
     printf("nvn_api_minor=%d\n", (int)p->nvn_api_minor);

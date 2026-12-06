@@ -40,7 +40,7 @@ public final class UserImages {
     }
 
     private static void save(File f, Bitmap b) {
-        File d = f.getParentFile(), tmp = new File(f.getPath() + ".tmp");
+        File d = f.getParentFile(), tmp = new File(f.getPath() + "." + Thread.currentThread().getId() + ".tmp");   // its own: two saves of one user at once never share it
         try {
             if (!d.isDirectory() && !d.mkdirs()) throw new IOException("cannot create " + d);
             try (FileOutputStream o = new FileOutputStream(tmp)) { if (!b.compress(Bitmap.CompressFormat.JPEG, 90, o)) throw new IOException("JPEG"); }

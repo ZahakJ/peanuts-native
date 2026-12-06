@@ -23,7 +23,7 @@ Mods shows above Companion in the Game tab:
         options.rows.addView(dev.peanuts.settings.ModsSection.view(a, id, g.name, g.gameDir, g.packDir));   // PEANUTS: the Mods section, above Companion (...)
 ```
 
-`ModsSection` lists the game's mods (a switch and a bin each), installs one from a folder or a zip (`dev.peanuts.mods.ModImportUi`; the pickers' results come
+`ModsSection` lists the game's mods (a switch and a bin each), changes their order (Change order), installs one from a folder or a zip (`dev.peanuts.mods.ModImportUi`; the pickers' results come
 back through `MainActivity.onActivityResult` → `dev.peanuts.ui.LibrarySettings.result`, requests 69 and 70 → `ModsSection.pickedFolder` / `pickedZip`), and for
 code mods starts the build with mods (`dev.peanuts.build.ModBuildPipeline`) and shows its state. A second hook, at the top of
 `MainActivity.launch`, asks `ModsSection.packToPlay` for the pack of every start: the variant's while code mods are on and built, the normal one when no

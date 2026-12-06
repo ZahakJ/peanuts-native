@@ -10,6 +10,7 @@ import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -25,13 +26,19 @@ final class Upstream {
     private Upstream() {}
 
     /** Title ID → name of every game this APK runs (NX_PROFILES: one line per game, title ID then name, tab-separated; Profile.java) */
-    static Map<String, String> profiles() {
-        Map<String, String> out = new LinkedHashMap<>();
-        for (String line : BuildConfig.NX_PROFILES.split("\n")) {
-            String[] c = line.split("\t");
-            if (c.length >= 1 && c[0].matches("[0-9A-F]{16}")) out.put(c[0], c.length > 1 && !c[1].isEmpty() ? c[1] : c[0]);
+    static Map<String, String> profiles() { return Profiles.MAP; }
+
+    // NX_PROFILES is a compile-time constant: parse it once (Library asks hasProfile several times per row on every render)
+    private static final class Profiles {
+        static final Map<String, String> MAP;
+        static {
+            Map<String, String> out = new LinkedHashMap<>();
+            for (String line : BuildConfig.NX_PROFILES.split("\n")) {
+                String[] c = line.split("\t");
+                if (c.length >= 1 && c[0].matches("[0-9A-F]{16}")) out.put(c[0], c.length > 1 && !c[1].isEmpty() ? c[1] : c[0]);
+            }
+            MAP = Collections.unmodifiableMap(out);
         }
-        return out;
     }
 
     /** Profile.missing's sentence for a game this APK has no profile for (null when it has one) */
@@ -47,6 +54,19 @@ final class Upstream {
     }
 
     static boolean hasProfile(String titleId) { return titleId != null && profiles().containsKey(titleId.toUpperCase(Locale.ROOT)); }
+
+    /** The profile's shader count (Profile.shaderTotal: what a build makes), 0 when this app has no profile for the game or it does not say */
+    static int shaderTotal(String titleId) {
+        try {
+            Method m = Class.forName(P + "Profile").getDeclaredMethod("of", String.class);
+            m.setAccessible(true);
+            Object p = m.invoke(null, titleId);
+            if (p == null) return 0;
+            java.lang.reflect.Field f = p.getClass().getDeclaredField("shaderTotal");
+            f.setAccessible(true);
+            return Math.max(0, f.getInt(p));
+        } catch (Throwable t) { return 0; }
+    }
 
     /** A dump folder's or .nup's title ID (Pack.titleIdOf), null when it is neither */
     static String titleIdOf(File game) {

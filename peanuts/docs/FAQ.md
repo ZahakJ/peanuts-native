@@ -16,12 +16,12 @@ For version 0.1.9. Labels in **bold** are the words the app shows. "Settings" is
 
 You need three things from your own console first: your game dumps, your `prod.keys` and a firmware dump. Copy them to the device. Then:
 
-1. Install the APK and open the app. The first screen is the card **Set up your games**. It lists four steps: **1 Keys**, **2 Game folder**, **3 Updates & DLC**, **4 Firmware**.
-2. Tap **Keys** and pick your `prod.keys`. You should see the message **Keys accepted**, and the row reads **Added: prod.keys is in the app.**
-3. Tap **Game folder** and pick the folder that holds your dumps. The first time, a dialog **Allow file access** appears. Tap **Open settings**, turn on All files access for Peanuts Native, and go back to the app. You should see the folder's path in the row.
-4. Optional: tap **Updates & DLC** if your update or DLC files are in a folder of their own, and pick it. Skip this if everything is inside the game folder. More folders of either kind can be added later in Settings › Library › **Add folder**.
-5. Tap **Firmware**, then **Folder** or **Zip file**, and pick your firmware dump. The row reads **Reading the firmware…** and then **Firmware added from …**. Do this after the keys: the fonts cannot be read without them.
-6. Tap **Show my games**. You should see a grid of covers. A game that can be built has a **Build** label on its cover.
+1. Install the APK and open the app. The first screen is the setup's **Welcome**, with the app's peanut, still whole. Tap **Set up**. Four steps follow, one at a time; the peanut cracks a little further with each one you do (a step left for later cracks nothing). A controller works throughout: the D-pad, A, and B for the screen before.
+2. **Allow file access:** tap **Allow access**. Android opens its All files access page for Peanuts Native: turn the switch on and go back to the app. The step reads **File access allowed**; tap **Continue**. The app needs it to read your game and firmware folders, so this step cannot be left for later.
+3. **Add your keys:** tap **Choose prod.keys** and pick your `prod.keys`. The message **Keys loaded** comes, and the step reads **prod.keys added**. A file that is not a prod.keys is refused and changes nothing. **Later** goes on without keys: your games still show, and building asks for them.
+4. **Add your firmware:** tap **A folder** or **A .zip file** and pick your firmware dump. A bar shows while the app reads it, then the step reads **Firmware added**. Do this after the keys: the fonts cannot be read without them. **Later** works here too.
+5. **Where are your games?** Tap **Add a folder** and pick the folder that holds your dumps. Add as many folders as you have, on the phone and the SD card; each folder's chip says how many games it holds, and tapping it can remove it. If your update or DLC files are in folders of their own, add those with **Updates and DLC in a folder of their own? Add it too**. This is the one step you cannot leave out. Tap **Continue**.
+6. The peanut springs open, its halves fall away and its kernels after them, **Setting up Peanuts Native** shows for a moment while the app reads your folders, and then you see a grid of covers. A game that can be built has a **Build** label on its cover. Everything from the setup is in Settings › Library and Settings › Console later.
 7. Optional: install a GPU driver in Settings › Graphics › **GPU driver**. See [Which driver is recommended?](#which-driver-is-recommended)
 8. Tap a cover. Its sheet opens with the rows **Base**, **Update**, **DLC** and **Dual-screen companion**. Check them and tap **Build**. Android asks to allow notifications: allow it, so you can see the progress outside the app.
 9. Wait. The cover shows **Building · N %**. You can leave the app.
@@ -88,7 +88,7 @@ Both come from your own console. The app contains no keys and no firmware, and i
 
 ### How do I add my keys?
 
-1. Open Settings › Console › **Keys**. The same row is on the first-run card, and a game's sheet has **Add keys…** while keys are missing.
+1. Open Settings › Console › **Keys**. The first-run setup has the same as its second step, and a game's sheet has **Add keys…** while keys are missing.
 2. The file picker opens with the hint **Pick your prod.keys**. Pick the `prod.keys` file from your own console. A file larger than 1 MB is refused.
 3. The app checks the file and, when it is a usable `prod.keys`, keeps it in its own storage.
 
@@ -98,14 +98,14 @@ What you should see: the message **Keys loaded**. The row then reads **prod.keys
 
 The file you picked is not a usable `prod.keys` (the app's log names what is missing, for example **has no header_key**). Nothing was changed: keys you added before stay as they were. Pick the `prod.keys` from your own console.
 
-### A build stops with "prod.keys has no titlekek_…". What now?
+### A build stops with "prod.keys has no titlekek_…" or "prod.keys has no key_area_key_…". What now?
 
-Your keys do not have the key this game or update needs. This usually means the keys were dumped on an older firmware than the game needs. Dump the keys again from your own console after updating it, then pick the new file in Settings › Console › **Keys**.
+Your keys do not have the key this game, update or DLC needs. The card names the file. This usually means the keys were dumped on an older firmware than that file needs. Dump the keys again from your own console after updating it, then pick the new file in Settings › Console › **Keys** and tap Retry. A `prod.keys` that lists `master_key_<nn>` and the key sources (as a full key dump does) also works when the derived keys of that generation are missing from it: the app derives them.
 
 ### How do I add the firmware?
 
 1. Add your keys first. Without keys the firmware cannot be read.
-2. Open Settings › Console › **Firmware**. The same row is on the first-run card, and a game's sheet has **Choose firmware…** while fonts are missing.
+2. Open Settings › Console › **Firmware**. The first-run setup has the same as its third step, and a game's sheet has **Choose firmware…** while fonts are missing.
 3. A small sheet **Firmware** asks: **Folder** or **Zip file**.
    - **Folder**: pick the folder your firmware dump is extracted into (hint: **Pick your firmware folder**). The app looks for `.nca` files in it, up to three folders deep.
    - **Zip file**: pick the firmware `.zip` (hint: **Pick your firmware zip**), with the `.nca` files inside it.
@@ -146,13 +146,33 @@ Some games also need the fonts to start at all, for example Echoes of Wisdom. If
 
 ### How do I add and build my games?
 
-1. Open the app. The first screen is **Set up your games**.
-2. Add **Keys**, pick the **Game folder**, set **Updates & DLC** if those files are in other folders, and add **Firmware**.
-3. Tap **Show my games**.
+1. Open the app. The first screen is the setup's **Welcome**: tap **Set up**.
+2. Add your keys and your firmware, then your game folders, and the folders of your updates and DLC if they are in folders of their own.
+3. Tap **Continue**. Home shows your games after a moment.
 
 Then tap a game's cover to open its sheet. Check the **Base**, **Update**, **DLC** and **Dual-screen companion** rows and tap **Build**. The build imports the game, prepares it and installs the companion. Only one build runs at a time.
 
 Later, add or remove folders in Settings › Library. **Rescan** reads them again.
+
+### Does building a game use the internet?
+
+The first build of a game needs its build kit, a small file with the game's shader list and fixes (usually under 1 MB), from the Peanuts Native releases on GitHub. The app asks first: nothing is downloaded until you tap **Allow build kit downloads** on the build card (or on the Builds page, where the notification of the stopped build leads), or turn on **Download build kits** in Settings › App › **Build kits**. After that the app keeps the kits of your games ready on Wi-Fi, so a build starts at once and works without internet. A kit holds data only, never code, and the app takes the releases' list of kits only when it carries their signature. GitHub sees your IP address and which game's kit was downloaded, as it does for app updates. No files, keys or saves are sent. Playing never needs the internet. To build without it, download the kit on another device from the releases page and pick it with **Use a kit file…**.
+
+### How do I update the app, and what happens to my games?
+
+The app asks GitHub at each start. A newer version opens its page once, and a button in Home's header and Settings › App › **App update** lead back to it. **Update** downloads it, checks it and hands it to Android, which asks before it installs. Games, builds, saves, mods and settings stay. Nothing is downloaded or installed on its own.
+
+- **The download stopped:** tap **Go on**. It continues where it stopped, also after the app or the device was closed. On mobile data the app asks first.
+- **A game or a build is running:** installing closes the app, so close the game or wait for the build first.
+- **Not enough space:** the update needs about twice its size for a moment. The message says how much is missing.
+- **Signed by someone else, or it does not fit the installed app:** the file is not from the same source as your app, and it was not installed. Get it from the project's releases page. Do not uninstall the app to get around it, that can delete your saves.
+- **GitHub limits downloads:** GitHub allows a number of requests an hour for each address, and some networks share one. The message says when to try again.
+
+Android does not install an older version over a newer one.
+
+### Do my built games play after the app got smaller?
+
+Yes. From a version that carried the tables of all games to one that downloads build kits, games that are built keep playing without a kit and without internet. The app asks once whether to download the kits of your games; without a yes each build asks. Android does not install an older version over a newer one.
 
 ### Where does the app look for my games?
 
@@ -198,15 +218,15 @@ The usual causes and their fixes:
 |---|---|---|
 | No update file was found | **Update** reads **None found · Choose…**, **You have: v0** | Put the update from your own console in a game folder or an **Update and DLC folder**, then **Rescan**. Or tap the **Update** row and pick the file. |
 | The update is in a folder the app does not scan | The same | Add the folder in Settings › Library › **Add folder** › **Updates and DLC**, or tap the **Update** row and pick the file. |
-| Your update is newer or older than the supported ones | **You have** shows a version that is not in **This build supports** | Use the update the app lists, dumped from your own console. If you have it, tap the **Update** row (**Choose another…**) and pick it. |
+| Your update is newer or older than the supported ones | **You have** shows a version that is not in **This build supports** | Use the update the app lists, dumped from your own console. If you have it, tap **Update** on the game's Build page and pick it. Is the base game itself the supported version? Tap **Update** and pick **No update**. |
 | Keys are not added yet | Every version reads **v0** | Add **Keys**, then **Rescan**. |
 
 What you should see when it is fixed: a green line **Matches this build's shader tables.** and the button reads **Build**. A yellow line **Supported, but builds slower the first time** is also fine: the version is supported, the first build just takes longer.
 
 Two notes:
 
-- The file picker for **Choose another…** needs a file on the device's storage. A file from Recent or a cloud provider is refused.
-- The label on the cover looks at the newest update found in your folders. The sheet looks at the update you chose. If you keep a newer, unsupported update in the folder and choose the supported one in the sheet, the build is fine even though the cover still says **Wrong version** until it is built.
+- The file picker behind **Update** › **Pick a file…** needs a file on the device's storage. A file from Recent or a cloud provider is refused.
+- The label on the cover looks at the version the build would take: the newest update found in your folders, or what you chose under **Update**.
 
 ### How do I read the version numbers?
 
@@ -272,6 +292,34 @@ The games tested for 0.1.1 were Link's Awakening, Echoes of Wisdom, Fire Emblem:
 
 0.1.9 adds One Piece: Pirate Warriors 4, FINAL FANTASY XII THE ZODIAC AGE, FINAL FANTASY Pixel Remaster, Battle Brothers, The Hundred Line -Last Defense Academy-, DRAGON QUEST VII Reimagined, Sea of Stars, FANTASIAN Neo Dimension, CRISIS CORE FINAL FANTASY VII REUNION, Batman: Arkham Knight and OCTOPATH TRAVELER. Play The Hundred Line, Sea of Stars, CRISIS CORE and Batman: Arkham Knight with a Turnip driver: on Qualcomm's own driver The Hundred Line draws no 3D world, Sea of Stars draws broken graphics on drivers before 512.800, and CRISIS CORE and Batman: Arkham Knight crash. CRISIS CORE can look washed out white on its first start; start it again. DRAGON QUEST VII Reimagined was not tried on a phone yet. FANTASY LIFE i: The Girl Who Steals Time also supports update 2.2.0, and Trails in the Sky 1st Chapter supports update 1.0.8.
 
+0.1.10 adds Xenoblade Chronicles 2 and Xenoblade Chronicles 3. Both were checked on an AYN Thor with a Turnip driver (30 fps through the first battle); Qualcomm's own driver was not tried. Xenoblade Chronicles 3 was checked with its European release.
+
+0.1.10 also adds Cult of the Lamb, Super Smash Bros. Ultimate and OCTOPATH TRAVELER II, each checked on an AYN Thor with a Turnip driver at 60 fps. Cult of the Lamb's inventory menu draws wrong on one older Turnip build; Turnip 27.0.0-R2 and the system driver draw it right. Super Smash Bros. Ultimate crashed once on its first launch, after about 4 minutes, and not again. OCTOPATH TRAVELER II needs Turnip: on Qualcomm's own driver the game stops after New Game, and on a first launch Hikari's opening can draw bright green and white until the game's shaders are ready.
+
+0.1.10 also adds THE HOUSE OF THE DEAD: Remake and THE HOUSE OF THE DEAD 2: Remake, each checked on a Samsung Galaxy Tab S8+ with a Turnip driver at about 60 fps; Qualcomm's own driver was not tried. And Trails through Daybreak II, base game 1.0.0, an early version: it was checked on an AYN Odin 2 with Turnip from New Game through the opening and the first field tutorials, and it needs Turnip, because on Qualcomm's own driver it stops before the title screen. Its water is not drawn yet, and saves, battles and later areas were not checked.
+
+0.1.10 also adds Resident Evil 6, Ōkami HD, MotoGP 25, Bluey: The Videogame, DRAGON BALL FIGHTERZ and Crash Bandicoot N. Sane Trilogy. Resident Evil 6 and Bluey: The Videogame were checked on an AYN Thor with a Turnip driver and with Qualcomm's own driver, both at about 60 fps. Ōkami HD was checked on an AYN Thor at the game's own 30 fps and needs Turnip: on Qualcomm's own driver it stops within the first minute. MotoGP 25 was checked on a Samsung Galaxy S23 with 8 GB of RAM and a Turnip driver at 30 fps; Qualcomm's own driver was not tried. DRAGON BALL FIGHTERZ was checked on a POCO F7 with Turnip at 60 fps and plays offline only: choose Play offline on the title screen. Story Mode stops on its loading screen, and Qualcomm's own driver was not tried. Crash Bandicoot N. Sane Trilogy was checked on a Samsung Galaxy Tab S8+ with Turnip at 30 fps, and at 60 fps, which it holds in lighter areas; Qualcomm's own driver was not tried.
+
+0.1.10 also adds NARUTO X BORUTO Ultimate Ninja STORM CONNECTIONS, Mega Man Star Force Legacy Collection and Untitled Goose Game. NARUTO X BORUTO Ultimate Ninja STORM CONNECTIONS builds from update 1.70, in its European and its US release. The European release was checked on an AYN Odin 2 with a Turnip driver and with Qualcomm's own driver at the game's own 30 fps, in Free Battle's Practice fights; the US release was only booted unattended, for about 3 minutes of the tutorial fight on an AYN Thor with Turnip. Mega Man Star Force Legacy Collection was checked on an AYN Thor with Turnip at 60 fps and needs Turnip: on Qualcomm's own driver its 3D background stays black. Untitled Goose Game was checked on a OnePlus 13R with Turnip and with Qualcomm's own driver with frame rate caps from 30 to 120 fps; above 60 fps it falls short under heat, and 2-player mode was not tried.
+
+0.1.10 also adds Kirby Star Allies, Bayonetta 3 and Xenoblade Chronicles: Definitive Edition. Kirby Star Allies was checked on an AYN Thor with Turnip 27.0.0-R2: 19 minutes, 17 of them in play (World 1's first two stages, the first boss and a save), at 60 fps with the game at about 99.4 % of its speed, and a memory peak of 3.92 GB; its 30 and 20 fps caps were timed in short runs. On Qualcomm's own driver the app crashed after the first boss, in Android's own drawing library. Bayonetta 3 was checked on an AYN Thor with Turnip 27.0.0-R2 through Chapter 1, at the game's own 30 fps and at the 60 fps cap (about 54 fps in play, with two extra environment lines to keep the cutscene sound with the picture), and on a POCO Pad X1 for two chapters at 30 fps; on Qualcomm's own driver it stops at a loading screen after Chapter 1's Start. Xenoblade Chronicles: Definitive Edition was checked on an AYN Thor with Turnip v27.0.0-R1 at 30 fps, from the prologue to Colony 9; the profile turns on its Road fix option for the Colony 9 roads, and Qualcomm's own driver was not tried.
+
+0.1.10 also adds Bayonetta, Bayonetta 2 and Dead Cells. Dead Cells was checked on an AYN Odin 2 with Turnip T30: about 20 minutes of play at 60 fps with the game at 99.6 % of its speed and a memory peak of 2.2 GB, and on the same phone with Qualcomm's own driver for about 33 minutes; a Retroid Pocket Flip 2 with Turnip played it to the final boss. Bayonetta and Bayonetta 2 were checked on a POCO Pad X1 (8 GB) with a Turnip driver, Bayonetta also with Qualcomm's own driver: both at 60 fps in short runs (Bayonetta about five minutes of Chapter 1 per driver), so they are still little tested on Android.
+
+0.1.10 also adds SHIN MEGAMI TENSEI V: Vengeance. It was checked on an AYN Thor with Turnip 27.0.0-R2: about 40 minutes of play from a new game to the first battle in Da'at, at 60 fps with the game at its full speed and a memory peak of 5.2 GB, and its 60, 45, 40, 30 and 20 fps caps each held in a timed walk. Its first launch prepares its shaders for about a minute.
+
+0.1.10 also adds Hollow Knight and Hollow Knight: Silksong. Both were played on an AYN Odin 2 with a Turnip driver (Hollow Knight about 20 minutes, Silksong 28.6 minutes) at 60 fps with memory peaks of 1.7 and 2.4 GB, and on the same phone with Qualcomm's own driver and on a Retroid Pocket Flip 2 with Turnip. On an AYN Thor with Turnip 27.0.0-R2, their 30, 60 and 120 fps caps and the game's own pacing were timed from a new game and kept full speed.
+
+0.1.10 also adds Mega Man 11, Ori and the Will of the Wisps, Europa, No More Heroes 3, Master Detective Archives: RAIN CODE, Captain Tsubasa: Rise of New Champions, Mina the Hollower, One Piece Odyssey Deluxe Edition, The Binding of Isaac: Afterbirth+, AI: THE SOMNIUM FILES - nirvanA Initiative, DRAGON QUEST XI S and Hades. All twelve were checked on one device only, an AYN Thor (Snapdragon 8 Gen 2, Android 13) with Turnip 27.0.0-R2, and none with Qualcomm's own driver. Hades played for 10 minutes at 60 fps with a memory peak of 2.1 GB. The other runs were shorter, most under 10 minutes, and stayed in each game's opening: Mega Man 11 about 7 minutes into Block Man's stage at 60 fps (3.1 GB); Ori about 8 minutes into the forest at 60 fps, dropping to 36 to 45 fps in Swallow's Nest (4.1 GB); Europa, RAIN CODE and One Piece Odyssey to their first free walking at 60 fps (3.6, 3.6 and 3.5 GB); No More Heroes 3 only its prologue at 60 fps (2.4 GB); Rise of New Champions to its tutorial match, which runs the game's own 30 fps mode (1.8 GB); Mina the Hollower to the ship prologue at 60 fps; The Binding of Isaac to its first rooms at 50 to 60 fps; nirvanA to its first investigation at 60 fps; DRAGON QUEST XI S to Cobblestone Tor at 47 to 52 fps (2.6 GB). Game speed was timed per frame rate cap, at 40, 45 and 90 fps only on five of the games, and held at every cap the profiles offer; Rise of New Champions' 20 and 30 fps caps were not measured. nirvanA offers only 60 fps, since its camera turns by a step per frame, and so does Mega Man 11, since a 30 fps cap runs it slow. Ori and RAIN CODE prepare their shaders for about two minutes on their first launch.
+
+0.1.10 also adds Metroid Prime Remastered, GrimGrimoire OnceMore, Broforce, Mario & Luigi: Brothership, BALL x PIT, Dispatch, Donkey Kong Country Returns HD, FINAL FANTASY RESONANCE (Asian release), Pepper Grinder and Mighty Morphin Power Rangers: Rita's Rewind. Contributors played each on an Adreno phone with a Turnip driver. Use Turnip for Metroid Prime Remastered, Mario & Luigi: Brothership, BALL x PIT and Dispatch: Qualcomm's own driver crashes or draws them wrong.
+
+0.1.10 also adds Paper Mario: The Thousand-Year Door, TRIANGLE STRATEGY, DEAD OR ALIVE Xtreme 3 Scarlet, K-Pop Rising - Dream to Shine and six PICROSS games (S2, S5, S8, S, S4 and S6). Contributors played each on an Adreno phone, the PICROSS games for only a few puzzles and on Qualcomm's own driver alone. Use Turnip for TRIANGLE STRATEGY and K-Pop Rising: Qualcomm's own driver draws them wrong.
+
+0.1.10 also adds four more PICROSS games (S3, S7, S9 and the GENESIS & Master System edition) and ASTLIBRA Revision. Contributors played each on an Adreno phone, the PICROSS games for only a few puzzles on Qualcomm's own driver alone, ASTLIBRA Revision for about 20 minutes on both Qualcomm's own driver and Turnip.
+
+0.1.10 also adds Hades II and Tiebreak: Official Game of the ATP and WTA, both played on an AYN Thor with a Turnip driver.
+
 The 0.1.5 verification build was checked on an AYN Thor with Turnip v26.2.0 R5. Demon Slayer 2 reached the playable rooftop fight against Daki at about 30 fps. Tears of the Kingdom reached the opening cave and responded to movement. Kirby and the Forgotten Land prepared all 418 pipeline keys on its first launch, then reused the cache on relaunch. The other six additions have earlier, game-specific device checks.
 
 Settings › **About** › **Games** lists the games of the app you have installed, each with the version it builds.
@@ -290,12 +338,12 @@ While a build runs or waits, the home screen has a **Screens off** button left o
 
 Yes. While a game builds, the sheet's button says **Add to queue**: the game waits in the build queue and starts when the games before it are done, one at a time. You can queue your games, put the device on its charger and go to sleep. **Build all…** on the home screen (beside Find) asks first, then queues every game that needs a build: those that say **Build needed**, those whose build stopped, and built games whose build is of an earlier version of the app. Games whose file is gone or whose version this app does not list are left out: their sheet asks first.
 
-- A waiting game's cover says **Queued** and its place, such as **Queued, 3 of 5**. The **Building** filter lists them under **Up next**, each with **Remove**; the game's sheet (hold the cover, or Y) has **Remove from queue** too. Removing changes none of its files.
+- A waiting game's cover says **Queued** and its place, such as **Queued, 3 of 5**. The **Builds** page lists them under **Up next**, each with **Remove**; the game's sheet (hold the cover, or Y) has **Remove from queue** too. Removing changes none of its files.
 - While a game builds, the build pauses when the phone gets too hot and goes on by itself once it has cooled, from where it stopped. The card says so. If it keeps pausing (a phone on its charger heats up more), tap **Go on anyway** on the card: the build then goes on without pausing for heat, and later builds on this device do too.
 - Before each game the queue waits while the device is hot, while the battery is below 20 % and not charging, while you play a game, while a build with mods runs, and while a pack of the next game is being imported (Import pack…). It goes on by itself. The notification says what it waits for.
 - A game whose build fails, crashes or hangs, or that you stop, is marked **Build stopped**, and the next game starts by itself. A build that makes no progress and does no work for 30 minutes counts as hung, and so does a build with mods. Its card says why and offers **Resume** or **Retry**, and **Dismiss** removes the card. What the build made so far is kept, so **Resume** goes on from there.
 - Before a game starts, the app checks that its `.nup` fits the free space, and that the pack has at least 0.5 GB to be made in. If not, it stops that game before writing anything and goes on with the next.
-- **Stop** on the card, or **Cancel** in the notification, stops the game that builds; the queue goes on. **Cancel all** in the notification, or **Stop all** on the Up next card, stops everything. **Pause** on the Prepare card pauses the whole queue; **Resume** on the Up next card goes on where it stopped.
+- **Stop** on the card, or **Cancel** in the notification, stops the game that builds; the queue goes on. **Cancel all** in the notification, or **Stop all** on the Builds page, stops everything. **Pause** on the Prepare card pauses the whole queue; **Resume** on the Up next card goes on where it stopped.
 - If Android ends the app, or you restart the device, the queue goes on when Android starts the app's build service again or when you next open the app. The game that was building starts again where it stopped. If the app ended three times while building the same game, or crashed while importing its files, that game is marked **Build stopped** and the queue goes on without it.
 
 ### What notifications does a build show?
@@ -369,6 +417,12 @@ The dumps must still be in their folders. If one is missing, the app names it an
 
 The new file is written beside the old one, so for a while both are on the storage. If there is not enough room, the app says how much is needed. When deleting the old file first would make room, it offers that as a second choice. The risk: if the import then fails or is stopped, the game has no `.nup` and cannot be played until a build from its sheet has made one.
 
+### The build says a game file is cut off or damaged
+
+The import checks every part of the game against the sizes and the checksums the game's own files carry, as it reads them. A file that was copied or downloaded only in part ("is cut off"), or whose bytes changed on the way ("is damaged"), stops the build with its name, and nothing is changed. The check adds about a second to the import of a 6 GB game on an AYN Thor. Retry would stop at the same place, so the card offers the game's sheet instead: copy the file again from where you keep your dumps, or dump it again from your console, then build again.
+
+A game imported with an older version of the app was not checked this way. If its build stops at **Finding the shaders** with "A game file is damaged", the damage is inside its `.nup`: put good files in place and tap **Import again** on the game's sheet.
+
 ### Can I build from NSZ or XCZ files?
 
 Yes. Files compressed with nsz (`.nsz`, `.xcz`) build like `.nsp` and `.xci`, also mixed with them: a compressed base with an uncompressed update, for example. You do not need to keep an uncompressed copy of the game. The game's `.nup` comes out the same as from the uncompressed files.
@@ -396,7 +450,9 @@ Yes. A game's pack is what Build makes: its code for this app and its shaders. *
 
 ### How do updates and DLC work?
 
-Put them in a game folder, or add the folders they are in with Settings › Library › **Add folder** › **Updates and DLC** (as many as you have). They are matched to their games by title ID. The sheet shows the update it will use, the newest one found unless you chose another (**Choose another…** picks a different file), and the DLC it found (**Add…** picks more).
+Put them in a game folder, or add the folders they are in with Settings › Library › **Add folder** › **Updates and DLC** (as many as you have). They are matched to their games by title ID. The game's Build page shows the update it will use, the newest one found unless you chose another, and the DLC it found.
+
+Tap **Update** to pick another update or **No update**, and **DLC** to leave some out. This works for one file that holds the game, its update and its DLC too: what you leave out of it does not go into the build, and the file stays as it is. **Pick a file…** and **Add a file…** take one from elsewhere. If the game's `.nup` was made with another choice, **Build** imports the game files again first. For a game that is built, use **Import again…** (it says what it leaves out and asks first).
 
 For a game that is built already, the cover says when it found a newer update the app knows for the game, or DLC its `.nup` does not hold yet: an **Update** mark, and "Update 3.0.4 found" or "An add-on found" in its state. A tap asks first: **Build** takes them in with Import again, **Play** plays the game as it is, **Not now** asks no more for these (the mark then reads **Update later**). Nothing is built without the tap. Such a build keeps what did not change since the last build of the game (its shaders, its code, the game files the shader search read) and makes only the rest, so it takes a fraction of a first build; its ready message says what came from earlier builds. Later, while the device is plugged in and no game runs, the app checks every shader it kept against a translation made from the start.
 
@@ -479,7 +535,7 @@ It works on the app's side, so it is there for every game, but not every part of
 
 ### Can I change how the overlay looks?
 
-Yes. Settings › Graphics › **Overlay**, then tap the row. **Style** is **Table** (the default), **Pill** or **Classic**. The pill is one line that floats at the top centre: the frame rate, a short graph of the newest frames and the temperature, and more with the **Full** preset. **Preset** is **Minimal**, **Normal**, **Full** or **Custom** (each item by hand). **Position** has six places, **Size** goes from 75% to 200%, and **With bottom stats** hides the overlay while the second screen shows the game's stats.
+Yes. Settings › Graphics › **Overlay**, then tap the row. **Style** is **Table** (the default), **Pill** or **Classic**. The pill is one line that floats at the top centre, in the in-game menu's colours: the frame rate in a segment of its own (yellow while the game keeps its pace, orange or red when it is slow) and the temperature; the **Full** preset adds a short graph of the newest frames, the 1% low, the battery and RAM. **Preset** is **Minimal**, **Normal**, **Full** or **Custom** (each item by hand: tap **Items** to open the list). **Position** is top or bottom, and left, centre or right; **Size** is a slider from 75% to 200%, and **With bottom stats** hides the overlay while the second screen shows the game's stats.
 
 ### What do Fit, Stretch and Fill the screen do?
 
@@ -487,7 +543,7 @@ The game's page › **Graphics** › **Display** (the **Performance** tab on a n
 
 ### Is there a CRT look?
 
-Yes. Settings › Graphics › **CRT filter** is **Off**, **Scanlines**, **CRT** (scanlines, a mask and a vignette) or **Curved CRT** for every game; each game can have its own in its page's **Graphics** area. The in-game panel's **Display** tab changes it while you play.
+Yes. Settings › Graphics › **CRT filter** is **Off**, **Scanlines**, **CRT** (scanlines, a mask and a vignette), **Curved CRT**, **Dot matrix** (a handheld LCD's round dots) or **LCD3x** (an LCD's red, green and blue subpixels) for every game; each game can have its own in its page's **Graphics** area. On a phone with two screens (the AYN Thor), **CRT filter on the bottom screen** draws the same look on a game's companion screen too (Android 13 and later). The in-game panel's **Display** tab changes it while you play.
 
 ### Can I play on a TV or monitor?
 
@@ -835,7 +891,13 @@ The catalog is read from the internet each time. Offline:
 
 ### What kinds of mods work?
 
-Local mods only: `romfs` file replacements, cheats, `exefs` code and IPS patches (in `exefs_patches`, or beside the code in `exefs`). The app downloads nothing and has no mod catalog.
+Local mods only: `romfs` file replacements, cheats, `exefs` code and IPS patches (in `exefs_patches`, or beside the code in `exefs`). The emulators' `.pchtxt` text patches in `exefs` work as they are, without turning them into IPS first: the app applies their `@enabled` patches to the build their `@nsobid-` line names. The app downloads nothing and has no mod catalog.
+
+A mod whose code is made for a 32-bit version of a game cannot run, because the app plays only the games' 64-bit versions; the app refuses it and says why. A mod the game's profile has a port for installs as that port lays it out, without its code. Mario Kart 8 Deluxe has one for CTGP Deluxe 1.1.1 (support by davdxpx): add the download as it comes from ctgpdx.com, and its tracks race in 4.0.1's cups. Its conversion is a mod kit with a version of its own: the app gets the kit when you add the mod, and Mods & Cheats shows it, with What's new, and updates it when you say so. CTGP Deluxe added by an earlier version of the app is converted where it is: Mods & Cheats and Play offer it ([the game's note](../../dm/games/0100152000022000/README.md#ctgp-deluxe-android)).
+
+A mod for one of the game's DLC keeps its files in a folder named after the DLC's title ID (for Fire Emblem: Three Houses `010055D009F78000`, its second DLC is `010055D009F79002`). The app installs those files for that DLC, and the mod's row says **DLC 2 files**. They are read when the game opens that DLC, never in place of the game's own files. A mod installed before this change with such a folder was laid over the game's files: delete it and add it again.
+
+A mod whose zip has other folders beside `atmosphere/`, such as Cobalt's `engage/` for Fire Emblem Engage, keeps them as files of the game's SD card, and its row says **SD card files**. A zip with nothing but such folders installs the same way: Cobalt's mods, made to be extracted to the card's root (`engage/mods/<name>/`). The game sees these files only when its code opens the SD card, which mods with code do; what it writes there goes into the game's own SD card folder. A plugin among them (an `.nro` file) makes the mod one with code, prepared by the [build with mods](#what-is-a-build-with-mods).
 
 ### How do I add or remove a mod?
 
@@ -852,17 +914,17 @@ To remove a mod, tap the bin at the end of its row and confirm with **Delete**. 
 
 ### How do I turn a mod on or off?
 
-Use the switch in the mod's row. A change applies at the game's next start. When the switch changes which code mods are on, their build starts by itself. When two mods that are on touch the same file, the one higher in the list wins. The list is in the order the mods were installed.
+Use the switch in the mod's row. A change applies at the game's next start. When the switch changes which code mods are on, their build starts by itself. When two mods that are on touch the same file, the one higher in the list wins. A new mod goes to the end of the list. To move a mod up or down, tap **Change order** under the list, move it with the arrows and tap **Save**. The new order applies at the game's next start. When it changes the order of the code mods that are on, their build starts by itself.
 
 ### What is a build with mods?
 
-File mods and cheats apply without a build. A mod that carries code reads **Code: needs a build with mods**. You do not start that build yourself: it starts when the mod is installed, and again whenever a switch or a delete leaves a set of code mods that has no build yet. The **Build with mods** row in the same **Mods** section shows the progress, then **Ready**, or **Failed** with the reason (tap the row to read all of it). The build is a separate variant: the normal build is kept as it is.
+File mods and cheats apply without a build. A mod that carries code reads **Code: needs a build with mods**. You do not start that build yourself: it starts when the mod is installed, and again whenever a switch, a new order or a delete leaves a set of code mods that has no build yet. The **Build with mods** row in the same **Mods** section shows the progress, then **Ready**, or **Failed** with the reason (tap the row to read all of it). The build is a separate variant: the normal build is kept as it is.
 
 Only one build runs at a time. If another build is running, or a mod is still being installed or deleted, the row reads **Waiting** and the build starts when that has finished. Keep the app open while it waits. If the app was closed in between, open the game's **Mods** section again and the build starts.
 
 A build that failed or was cancelled does not start again by itself. Tap **Build with mods** to try again, or change which code mods are on.
 
-A mod that hooks the game through an `.ips` patch and a module of its own can work this way: Luminescent Platinum on Pokémon Brilliant Diamond builds and runs. A mod that patches the game's code while the game runs (exlaunch-style hooks) does not work yet. The section then shows **A module's hooks will not run** before you build. If a set of mods cannot be built at all, it shows **Cannot build with these mods** and the reason.
+A mod that hooks the game through an `.ips` patch and a module of its own can work this way: Luminescent Platinum on Pokémon Brilliant Diamond builds and runs. A mod that patches the game's code while the game runs (exlaunch-style hooks) can work too: Pokémon Compass on Pokémon Scarlet builds and runs. The section then shows **A hook module: it changes the game's code while the game runs** with what to expect. A hook on a part of the code this app converts differently does not take effect, and the game's log names it in a `[RED] hooks:` line. If a set of mods cannot be built at all, it shows **Cannot build with these mods** and the reason.
 
 Once it reads **Ready**, every start of the game uses the mods that are on: the page's **Play**, a tap on the cover, a home screen shortcut. Turn a mod off or delete it and the game starts without it. While code mods are on but their build is not ready (it is running, waiting or failed, or it was made by an older version of the app and is made again), **Play** does not start the game. It says how far the build is and when it should be ready, and starts the build if it has not started yet. A home screen shortcut or a frontend opens the app's home screen with the same message. The game without its code mods can read the save you made with the mods and write over it at its start, before its first picture: Pokémon Brilliant Diamond does this to a Luminescent Platinum save. **Play without mods** in that message starts the game without them once, after a warning. Nothing of a code mod is used then, not its files or cheats either: they belong to its code. Mods that are only files or cheats apply either way. If you change which code mods are on, the new set is built by itself, and a set that was built before is used again as it is. After you rebuild the game itself, replace a mod's files or update the app, tap **Rebuild with mods**: it redoes the parts that changed and keeps the rest.
 
@@ -870,7 +932,15 @@ Once it reads **Ready**, every start of the game uses the mods that are on: the 
 
 Open the game's page › **Mods & Cheats**. Cheats that come with the app are listed there. **Add** takes a cheat file (`.txt`), a `.zip` or a folder, in the Atmosphère, Eden, Yuzu or Ryujinx layout. Each cheat has a switch; a switch works at once while the game runs and is kept for its next start. A file made for another game is refused, and one for another version of the game asks first.
 
+To take your cheats with you, tap the name they were added under and pick **Save as a ZIP**. It holds your files as you added them, in Atmosphère's folders (`atmosphere/contents/<title ID>/cheats/<build ID>.txt`), for your Switch or for **Add** on another device.
+
 While you play, the quick menu has **Cheats** and **Mods** tabs with the same switches, each with its state (**Running**, the buttons it waits for, **Not possible here** or **Next start**). A cheat that sets a number has a field to change it; the cheat file itself is never changed. Settings › App › **Mods tab** turns the tabs off.
+
+### What happens to my cheats after a game update?
+
+A cheat file is for one version of the game. While **Mods & Cheats** is open on that version, Peanuts notes the code around each cheat's place (**Getting ready for game updates.**). After an update, open **Mods & Cheats** once: Peanuts looks each place up in the new version, and a cheat runs there only where the code is the code it was made for. Such a cheat reads **Moved**. The others are listed, off, with the reason. To keep one cheat to the version it was made for, hold it (or press **Y** on it) and pick **Only for** that version.
+
+Your cheat files are never changed or deleted by this. A file for the new version is always used as it is.
 
 ## Troubleshooting
 

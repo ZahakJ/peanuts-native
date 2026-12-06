@@ -4,6 +4,30 @@ Update 1.0.3 (v196608) over the base cartridge dump. Atlus, Unreal Engine 4.27 (
 
 Status (2026-10-26): opening gameplay tested on the Mac with the capped memory layout: new game on Normal, Canon of Creation, classroom movement, NPC dialogue, saving and loading that save in a fresh process, the Tokyo map, then Shinagawa Station with movement, right-stick camera control, a second save and the station event that follows. 60 fps on the Mac (30 on the Switch) by the host's writes of Unreal's frame limits: [Frame rate](#frame-rate). iOS and combat are untested.
 
+## Android (Peanuts Native) <!-- PEANUTS -->
+
+<!-- PEANUTS: the Android build and test status of this profile; Banana Native's note above covers the Mac. -->
+
+- **Status (2026-11-30): plays on Android; on the release list from 0.1.10** (`peanuts/release-titles.txt`, so in the default APK), with no readiness row. The pack was built on a PC: From the base, the 1.0.3 update and the seven add-ons: the `.nup` (update package alone, 13.74 GiB, `verify` ok) and the Android pack (494.9 MiB) in 11 min 45 s on x86-64 Linux. <!-- PEANUTS -->
+- **Shaders:** the PC builder decodes the paks' Oodle blocks with the `unoodle` worker (`PC_DECODE` in `peanuts/scripts/peanuts_build.py`). The targeted split scans the 2 of 18 RomFS files that hold shaders and finds all 19,746 of the profile's keys and no other, its tables the profile's byte for byte; 34,457 Vulkan modules, every one valid for `spirv-val --target-env vulkan1.3`, library 391.3 MB. No `[RED]` line in the pack log. <!-- PEANUTS -->
+- **Rewrite:** the Android rewrite of `main` finds what the Mac port relies on: the four console variables by name (`t.MaxFPS` `0x7ad5848`, `rhi.SyncInterval` `0x796de10`, `r.Streaming.PoolSize` `0x7ad3f00`, `Project.FrameRateLimit` `0x6d6d5d0`), FMallocBinned3 (constructor call `0x1f2f63c`, vtable `0x5a7f0a8`) and the engine region's size store at `0x1b89034`. <!-- PEANUTS -->
+- **Frame rate method:** the profile's `fps_target 60` through `Project.FrameRateLimit` (method C in `peanuts/docs/FPS-METHODS.md`); the Mac walk test shows Unreal steps by elapsed time. The [FPSLocker Warehouse](https://github.com/masagrator/FPSLocker-Warehouse) has a patch for this exact `main` (`010069C01AB82000/0A4F14A5C12F470A.yaml`: `r.DynamicRes.FrameTimeBudget`, `r.VSync` 0, `t.MaxFPS`, and a `nop` at `main+0x3780DD0` that keeps the game from applying `t.MaxFPS` again), a fallback (method D) if the by-name writes do not hold every cap on a phone. <!-- PEANUTS -->
+- **Tested on an AYN Thor (Snapdragon 8 Gen 2, Adreno 740, 12 GB, Android 13), Turnip 27.0.0-R2** (Mesa 27.0.0-devel git-2648b2059f, driver ID 18), dev-0.1.10 9d4bd3452: a new game on Normal from the classroom through Shinagawa Station, Takanawa Tunnel and Da'at to the first battle (won), about 40 minutes of play in one cold session, with name entry, saves and a warm relaunch. No crash, hang or low-memory kill in nine runs; the only `[RED]` lines are the 13 `mtl_* not yet on Android` statistics. The seven add-ons mount and the game shows all seven notices. Audio: a few underruns at boot only. <!-- PEANUTS -->
+- **Frame rate on the Thor (Turnip):** each cap a fresh start from the same save and about 150 s of walking; game speed 1.0 at every cap (a 4 s walk covers the same minimap distance, and the in-game clock kept to the wall clock over the 40-minute session, as Unreal steps by elapsed time). <!-- PEANUTS -->
+
+| Cap | Median frame time | Median p95 | Slowest |
+|---|---|---|---|
+| Game owned | 16.87 ms | 21.3 ms | 56.7 ms |
+| 60 | 16.88 ms | 19.3 ms | 39.3 ms |
+| 45 | 22.22 ms | 22.3 ms | 22.6 ms |
+| 40 | 25.32 ms | 25.4 ms | 25.8 ms |
+| 30 | 33.42 ms | 33.5 ms | 47.0 ms |
+| 20 | 50.63 ms | 50.8 ms | 51.2 ms (19.7 fps) |
+
+- **Memory on the Thor:** peak 5.23 GB PSS at the end of the 50-minute session (RSS 5.46 GB, graphics 2.21 GB; the host's own peak 4,576 MiB); 3.9 to 4.0 GB in the cap runs. <!-- PEANUTS -->
+- **First launch:** 7,966 programs prepared in 53.9 s, the first frame at 59 s; a warm start draws its first frame at 5 s. Scene loads hold single frames of 2 to 9 s. <!-- PEANUTS -->
+- **Open:** a first-launch seed (the run's `vk_pipelines.keys` is kept for it), Qualcomm's own driver, later areas. <!-- PEANUTS -->
+
 ## What it needs
 
 | Setting | Where | Why |

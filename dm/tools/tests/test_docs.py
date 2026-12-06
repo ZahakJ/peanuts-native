@@ -16,7 +16,7 @@ sys.path.insert(0, str(REPO / 'dm/tools'))
 import docs_symptoms   # noqa: E402
 import docs_gallery   # noqa: E402
 import docs_patches   # noqa: E402
-sys.path.insert(0, str(REPO / 'peanuts/scripts'))   # PEANUTS: upstream docs may link to what Peanuts does not carry (peanuts/upstream-dropped.txt, the Switch 2 profiles)
+sys.path.insert(0, str(REPO / 'peanuts/scripts'))   # PEANUTS: upstream docs may link to what Peanuts does not carry (peanuts/scripts/dropped.py, the Switch 2 profiles)
 import dropped   # noqa: E402   PEANUTS
 
 SKIP = ('third_party', 'node_modules', 'wiki')   # wiki/ has its own link rules (page names, no .md): test_wiki.py

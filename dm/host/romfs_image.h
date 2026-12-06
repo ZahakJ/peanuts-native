@@ -16,6 +16,8 @@ _Static_assert(sizeof(img_ent) == 24, "RomFS image entry layout");
 typedef struct { int fd; uint64_t n, damaged; img_ent *e; const char *names; void *aux; void (*aux_free)(void *); } romfs_img;
 
 static void romfs_image_close(romfs_img *m) {
+    // PEANUTS: a shared image (dm/peanuts/peanuts_nsp.c) manages its own refcount and frees itself via aux_free(m) when fd == -2
+    if (m && m->fd == -2 && m->aux_free) { m->aux_free(m); return; }
     if (m) { close(m->fd); free(m->e); if (m->aux_free) m->aux_free(m->aux); free(m); }
 }
 static int romfs_image_read(int fd, void *buf, size_t size, off_t off) {

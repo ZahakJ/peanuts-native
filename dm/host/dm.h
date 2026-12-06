@@ -80,6 +80,7 @@ typedef struct {
     uint32_t nro_size;         // an NRO's file size (header +0x18), the bytes the hash covers
     uint8_t *pristine; size_t pristine_len;   // an NRO's initialized data as rewritten; reload restores this and zeroes its bss
     unsigned loads;            // how many times the game loaded it
+    int hook;                  // PEANUTS: the exlaunch-style hook module of a hook run (loader.c hook_pack): the only module svcSetProcessMemoryPermission may change
 } module_t;
 
 extern module_t *g_mod;         // allocated once from the NSO list and NRO manifest; module addresses stay stable
@@ -107,6 +108,14 @@ int dm_sdk_nvn2_item(unsigned item, int *out);   // a constant NVN2's own nvnDev
 int dm_game_imports(const char *prefix);   // main or an NRO imports a symbol whose name starts with prefix (loader.c)
 void *guest_sym(const char *name);
 module_t *module_of(const void *p);
+// PEANUTS: a run with an exlaunch-style hook module (loader.c hook_pack): the module arena is shared memory, so svcMapProcessMemory can make a writable view of code; a stand-in rtld
+// stands before main; svcQueryMemory answers whole free spans (hle_svc.c). 0 in every other run, which maps and answers as before
+extern int g_hook_pack;
+extern uint8_t *g_rtld;   // the stand-in rtld's three pages before main (code, read-only, data; RTLD_PAGE bytes each), or NULL
+#define RTLD_PAGE 0x4000
+// The hook guard: what a writable view changed in main's text [off, off + n), against the rewriter's tables; writes back the hooks it refuses and returns their words (hle_hooks.c)
+int dm_hook_guard(const module_t *m, uint64_t off, uint8_t *view, const uint8_t *before, size_t n);
+void svc_hook_views_check(void);   // the guard over the views of main still mapped (hle_svc.c), after each module's init
 // Gate dispatch: rewritten svc / timer reads come in through the common entry, ret_addr = the return point of that gate block, regs points to the saved x0..x30
 uint64_t gate_dispatch(uint64_t ret_addr, uint64_t *regs);
 // Observation gates (rewriter OBS tables in the profiles' patches.py, applied by patch_nso.py; numbering matches): read-only callbacks, called on a gate hit once attached
@@ -117,13 +126,15 @@ enum { OBS_UE_MALLOC = 21,                                       // Unreal's FMa
        OBS_UE_REGION = 26,                                             // the store of Unreal's engine region size before nninitStartup reserves it: the register its upper bits name (dm/tools/ue_region.py, hle_svc.c)
        OBS_SEAD_RATE = 27,                                             // sead's frame-rate controller's sdiv of 60 by its interval: dividend, divisor and controller registers in its upper bits (dm/tools/nso_code.py sead_find, hle_fpslock.c)
        // PEANUTS: 28-34 were Switch 2 games' gates (Pokopia, Ocarina of Time, Donkey Kong Bananza, Mario Kart World, Mario Tennis Fever), removed with
-       // their profiles and host files (Switch 1 only; peanuts/upstream-dropped.txt). The numbers stay taken: a rewritten module may still name them
+       // their profiles and host files (Switch 1 only; peanuts/scripts/dropped.py). The numbers stay taken: a rewritten module may still name them
        // PEANUTS(plus): Ocarina of Time's gate comes back with its profile (Peanuts Native+ keeps it, peanuts/upstream-dropped.txt)
        OBS_OOT_WIDE = 31,                                               // Ocarina of Time (main v131072): 3D camera projections about to be read (register in the parameter bits 0-4) and the 2D layer sites (kind in bits 5 up: HUD, movie, save picture) (android/oot_wide.c)
        // PEANUTS(plus): Donkey Kong Bananza's and Mario Kart World's gates come back with their profiles (Peanuts Native+ keeps them, peanuts/upstream-dropped.txt)
        OBS_DKB_WIDE = 32,                                               // Donkey Kong Bananza (main v458752): the scene camera's updater about to be read (register in the parameter bits 0-4) and, by the kind in bits 5 up, the UI projection copies, a pane just sized and a layout just built (android/dkb_wide.c)
        OBS_MKW_WIDE = 33,                                               // Mario Kart World (main 1.8.0): camera aspect stores (register in the parameter bits 0-4) and the 2D layer's projection reads (kind in bits 5 up) (android/mkw_wide.c)
-       OBS_MAX = 35 };   // PEANUTS: 28-34 have no callback here (the Switch 2 games' gates, above)
+       OBS_MK8_CUPS = 35,                                              // PEANUTS: Mario Kart 8 Deluxe 4.0.1's extra cups: the site's kind and registers in its upper bits (its patches.py, hle_mk8_cups.c)
+       OBS_MK8_HUD = 36,                                               // PEANUTS: Mario Kart 8 Deluxe 4.0.1's race HUD additions (CTGP Deluxe's speedometer): its patches.py, hle_mk8_hud.c
+       OBS_MAX = 37 };   // PEANUTS: 28-34 have no callback here (the Switch 2 games' gates, above)
 // A gate number's bits from 8 up are a parameter for its callback (OBS_REGION_GOT: the register that holds the address). Callbacks read the registers; a write to x0–x29 takes
 // effect when the gate returns (entry.S restores them from the frame), which OBS_STDALLOC_INIT and OBS_UE_REGION do
 void gate_obs_set(int id, void (*fn)(uint64_t *regs, int param));
@@ -224,4 +235,5 @@ void dm_gfx_suspend(int on);
 void dm_gfx_enter(void); void dm_gfx_leave(void);   // hle_nvn.c: the gate dm_gfx_suspend closes, for graphics layers other than NVN (dm/gfx/vk)
 void dm_gfx_shot_at(long k, const char *path);
 void dm_shot_written(const char *path, int ok);   // The graphics side finished writing a screenshot to disk (diag.c: DM_TICK_HOLD=E:SHOT unfreezes on this)
+void diag_flush_repeats(int try_only);   // PEANUTS: #976, prints the game log's pending "(last message repeated N times)" (hle_sdk16.c; crash.c holds a weak no-op for builds without it); try_only: skip if its lock is held
 void dm_host_shutdown(const char *why);   // Graceful exit (crash.c): stop background threads and audio, drain graphics, then _exit(0); used by SIGTERM and the iOS App termination callback   // graphics side: screenshot of the k-th frame after the current presented frame (nvn_mtl.m)

@@ -1,4 +1,4 @@
-"""The bottom screen's peanuts pop when tapped, and count, as the top screen's do (UPSTREAM-EDITS Round 43).
+"""The bottom screen's peanuts pop when tapped, and count, as the top screen's do.
 
 The launcher's page on the second display (dev.peanuts.ui.BottomPanel) draws upstream's BananaBackgroundView under its pages, but nothing routed a tap to
 its popAt: tapping the peanuts there did nothing. The tap test (dev.peanuts.ui.BackgroundTap: a press on the background that moves no more than the slop and

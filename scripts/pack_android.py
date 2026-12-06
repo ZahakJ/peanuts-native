@@ -53,6 +53,36 @@ def write_lf(path, text):   # a text file with '\n' line ends in UTF-8 on every 
     with open(path, 'w', encoding='utf-8', newline='\n') as f: f.write(text)
 
 
+# PEANUTS: direct Vulkan titles supply shader modules themselves, not an NVN library.
+def verified_guest_bank(g, out, main_id):
+    vk = g.values('guest_vulkan')   # PEANUTS: SPIR-V from RomFS files (Hades): the main build alone identifies the guest Vulkan build
+    if vk:
+        if len(vk) != 1 or len(vk[0]) != 1 or vk[0][0] != main_id:
+            raise Error('guest_vulkan does not identify the rewritten main build')
+        print(f'guest Vulkan: main build {main_id} draws with its own SPIR-V (RomFS), no NVN shader library')
+        return True
+    rows = g.values('guest_spirv')
+    if not rows: return False
+    if len(rows) != 1 or len(rows[0]) != 4 or rows[0][0] != main_id:
+        raise Error('guest_spirv does not identify the rewritten main build')
+    _, offset, length, want = rows[0]
+    try: at, size = int(offset, 16), int(length, 16)
+    except ValueError: raise Error('guest_spirv offset and length must be hexadecimal') from None
+    main = out / 'main.patched.bin'
+    if at < 0 or size <= 0 or at + size > main.stat().st_size: raise Error('guest_spirv bank is outside the rewritten main')
+    with main.open('rb') as f:
+        f.seek(at)
+        digest = hashlib.sha256()
+        while size:
+            chunk = f.read(min(size, 1 << 16))
+            if not chunk: raise Error('short read in guest_spirv bank')
+            digest.update(chunk)
+            size -= len(chunk)
+    if digest.hexdigest() != want: raise Error('guest_spirv bank differs from the registered build')
+    print(f'guest Vulkan: verified embedded SPIR-V bank in main (SHA-256 {want})')
+    return True
+
+
 _stage_at = [0.0]
 
 
@@ -106,8 +136,8 @@ def child_env(**kw):
 # already in the environment wins (as the phone's ondevice/env.txt does). The phone's worker settings (DM_SPLIT_WORKER, DMSH_VK_WORKER) are left out: they stand in
 # for the process pools a computer's Python already has
 def peanuts_env(step):
-    """step 'split': DM_SPLIT_DIRECT=1 (the targeted split reads a file's recorded containers only); 'shaders': DMSH_VK_ZSTD_LEVEL=6 (the phone's level)"""
-    kw = dict(DM_SPLIT_DIRECT='1') if step == 'split' else dict(DMSH_VK_ZSTD_LEVEL='6')
+    """step 'split': DM_SPLIT_DIRECT=1 (the targeted split reads a file's recorded containers only); 'shaders': DMSH_VK_ZSTD_LEVEL=3 (the phone's level)"""
+    kw = dict(DM_SPLIT_DIRECT='1') if step == 'split' else dict(DMSH_VK_ZSTD_LEVEL='3')
     # PEANUTS: a desktop checkout can build the locked translator. The phone has its own native one.
     helper = REPO / 'peanuts/scripts'
     if step == 'shaders' and 'XLATE' not in os.environ and (helper / 'prepare_pc_translator.py').is_file():
@@ -323,10 +353,30 @@ def collect_nros(exe, romfs, work, in_process=False, aoc=()):   # PEANUTS(plus):
     return got
 
 
-def place_nros(coll, out):   # the collection's nro.tsv into the pack (after the NROs' rewrite), or none for a game without NROs
+def place_nros(coll, out, extra=()):   # the collection's nro.tsv into the pack (after the NROs' rewrite), or none for a game without NROs; PEANUTS: extra, the mods' rows (mod_nros)
     t = Path(out) / 'nro.tsv'
-    if coll is None or not (Path(coll) / 'nro.tsv').is_file(): t.unlink(missing_ok=True); return
-    tmp = Path(out) / 'nro.tsv.partial'; shutil.copyfile(Path(coll) / 'nro.tsv', tmp); os.replace(tmp, t)
+    have = coll is not None and (Path(coll) / 'nro.tsv').is_file()
+    if not have and not extra: t.unlink(missing_ok=True); return
+    text = (Path(coll) / 'nro.tsv').read_text(encoding='utf-8') if have else '# name\tsha256\tsize\tnrr\twhere\n'
+    tmp = Path(out) / 'nro.tsv.partial'; write_lf(tmp, text + ''.join(r + '\n' for r in extra)); os.replace(tmp, t)
+
+
+# PEANUTS begin: NROs from mods (--mod-nro): code a mod's code loads at run time with nn::ro (Cobalt's plugins, sd:/engage/mods/<mod>/<name>.nro; Skyline's,
+# romfs/skyline/plugins/). The game's NRRs do not list them, so they are not collected from the RomFS: each is rewritten like the game's NROs and listed in the pack's
+# nro.tsv with its SHA-256, by which the host's LoadModule finds it (hle_ro.c). A file that is no NRO is left out with a line, as the console's loader refuses it
+def mod_nros(paths):
+    """({name: path}, [nro.tsv rows]) of the --mod-nro files: names mnro<i> in the order given (the mods' priority order), one per SHA-256"""
+    got, rows, seen = {}, [], set()
+    for p in map(Path, paths):
+        b = p.read_bytes() if p.is_file() else b''
+        if b[0x10:0x14] != b'NRO0': print(f'  [RED] {p}: not an NRO, left out'); continue
+        h = hashlib.sha256(b).hexdigest()
+        if h in seen: continue
+        seen.add(h); n = f'mnro{len(got)}'; got[n] = p
+        rows.append(f'{n}\t{h}\t{len(b)}\tmod\t{p}')
+    if got: print(f'  NROs: {len(got)} from mods ({", ".join(f"{n} {p.name}" for n, p in got.items())})', flush=True)
+    return got, rows
+# PEANUTS end
 
 
 def unfinished_nros(out):   # the pack's NROs whose rewrite did not finish: '<name> (<files> missing)'
@@ -822,23 +872,27 @@ def variants(g):
     return [(v[0], (v[1] if len(v) > 1 and v[1] else 'main').replace(',', ' ').split()) for v in g.values('variant') if v and v[0]]
 
 
-def rewrite_variants(py, srcs, out, g, in_process=False, modded=()):   # PEANUTS: modded
+def rewrite_variants(py, srcs, out, g, in_process=False, modded=(), xmod=None):   # PEANUTS: modded, xmod
     """Each variant row's modules rewritten again with DM_PATCH_VARIANT=<name> (patch_nso.py VARIANT_CUTS: a game's native 4:3 mod) into out/<name>/,
     keyed '<the module's rewrite_key> variant=<name>' (the launcher's PackCheck checks it the same way); a module whose key matches is kept. Both versions
     stay in the pack, so the launcher's Game settings › Aspect ratio switches between them without another Prepare: the host loads a module from
     out/<name>/ when DM_PATCH_VARIANT=<name> (loader.c)"""
+    xmod = xmod or {}   # PEANUTS: {module: layout file}, as rewrite() takes it
     for v, mods in variants(g):
         if not v.isalnum(): raise Error(f'{g.id}: variant name {v!r} is not a plain folder name')
         vout = out / v; vout.mkdir(exist_ok=True)
         for m in mods:
             if m not in srcs: raise Error(f'{g.id}: variant {v} names module {m}, which the profile does not have')
-            key = rewrite_key(srcs[m], g) + f' variant={v}'; kf = vout / f'{m}.android.key'
+            key = rewrite_key(srcs[m], g)
+            if m in xmod: key = xmod_keys([key], xmod[m])[0]   # PEANUTS: a module with cross-module branches, keyed as rewrite() keys it
+            key += f' variant={v}'; kf = vout / f'{m}.android.key'
             if (vout / f'{m}.patched.bin').is_file() and kf.is_file() and kf.read_text().strip() == key:
                 print(f'  {m} ({v}): unchanged, kept'); continue
             kf.unlink(missing_ok=True); shutil.rmtree(staging(vout, m), ignore_errors=True)
+            (vout / f'{m}.xmod.tsv').unlink(missing_ok=True)   # PEANUTS: an earlier build's table, which the loader would apply; this rewrite writes it again when m has one (cross_module removes the pack's own the same way)
             print(f'  {m} ({v}): rewriting', flush=True)
             t0, src, log = time.monotonic(), rewriter_src(srcs[m], out, m), vout / f'rewrite_{m}.log'
-            args = [str(src), str(staging(vout, m)), m, '--target', 'android']
+            args = [str(src), str(staging(vout, m)), m, '--target', 'android'] + (['--xmod', str(xmod[m])] if m in xmod else [])   # PEANUTS: its <m>.xmod.tsv in out/<name>/ too, which the loader reads there (xmod_apply)
             if in_process:
                 rc = pn_rewrite_worker(REPO / 'dm/tools/patch_nso.py', args, {'DM_GAME': g.id, 'DM_PATCH_VARIANT': v}, log)   # PEANUTS: on the fast cores, as the module's first rewrite (issue #120)
                 if rc is None: rc = run_in_process(REPO / 'dm/tools/patch_nso.py', args, {'DM_GAME': g.id, 'DM_REWRITE_J': '1', 'DM_PATCH_VARIANT': v}, log)
@@ -1115,7 +1169,7 @@ def pack_shaders(a, g, work, out, vdir, parts=None, aoc=()):
         print(f'shaders: building the Vulkan library {lib} from {pkg} with {py} (J={a.J}; about 10 minutes on DKB)', flush=True)
         swork = shader_work(a, work); swork.mkdir(parents=True, exist_ok=True)   # PEANUTS(upstream-candidate): beside a --shader-cache folder (shader_work)
         env = child_env(DM_GAME=g.id, J=str(a.J), WORK=str(swork))
-        env.update(peanuts_env('shaders'))   # PEANUTS: as the phone's shaders step (PackService): zstd 6
+        env.update(peanuts_env('shaders'))   # PEANUTS: as the phone's shaders step (PackService): zstd 3
         env.update(windows_shader_workers(py, a.J))   # PEANUTS(upstream-candidate): Windows, the shaders in worker processes
         keys = selected_keys(g.dir)   # a profile with a selected set (shader_seen.tsv): only its shaders, as the phone builds them (PackService, ShaderLibs.selection)
         if keys is not None:
@@ -1195,7 +1249,8 @@ def variant_cut_builds(g):
 def variant_overlays(g, romfs, out, ids):
     """The variants the pack holds complete, [(variant, its RomFS overlay folder in the pack or '-')]: each module of the variant row rewritten into out/<variant>/
     with its key, every one of them a build the variant has cuts for (variant_cut_builds), and its game.tsv variant_romfs rows (dm/tools/romfs_rows.py) applied to
-    this RomFS into out/<variant>/romfs/. Anything else (another game version, a build with code mods, rows that do not apply) is a line in the log and no row: the
+    this RomFS into out/<variant>/romfs/, the files they were applied to into out/<variant>/romfs-orig/ (Pack.variantOriginals: the launcher merges a mod's copy
+    of one of those files into the variant's, dev.peanuts.mods.VariantMerge). Anything else (another game version, a build with code mods, rows that do not apply) is a line in the log and no row: the
     launcher then does not start the variant (Pack.variantReady). The pack is made all the same"""
     rows = {r[0]: r[1] for r in g.values('variant_romfs') if len(r) > 1}
     out_rows = []
@@ -1206,16 +1261,16 @@ def variant_overlays(g, romfs, out, ids):
         if lacking or uncut:
             print(f'[YELLOW] variant {v} not offered: ' + '; '.join(([f'no rewritten {", ".join(lacking)}'] if lacking else [])
                   + ([f'no cuts for build {", ".join(ids[m] for m in uncut)} of {", ".join(uncut)}'] if uncut else [])), flush=True)
-            shutil.rmtree(vout / 'romfs', ignore_errors=True); continue
+            shutil.rmtree(vout / 'romfs', ignore_errors=True); shutil.rmtree(vout / 'romfs-orig', ignore_errors=True); continue
         if v not in rows: out_rows.append((v, '-')); continue
         label = next((r[2] for r in g.values('variant') if r and r[0] == v and len(r) > 2), v)
         stage(f'making the {label.replace("fps", " fps")} game data from your game files')
         sys.path.insert(0, str(REPO / 'dm/tools'))
         import romfs_rows
-        try: made = romfs_rows.make(g.dir / rows[v], str(romfs), vout / 'romfs')
+        try: made = romfs_rows.make(g.dir / rows[v], str(romfs), vout / 'romfs', vout / 'romfs-orig')   # the originals: what a mod's copy of a file is merged against at a start
         except (romfs_rows.Error, OSError) as e:
             print(f'[YELLOW] variant {v} not offered: its game data rows do not apply to these game files: {e}', flush=True)
-            shutil.rmtree(vout / 'romfs', ignore_errors=True); continue
+            shutil.rmtree(vout / 'romfs', ignore_errors=True); shutil.rmtree(vout / 'romfs-orig', ignore_errors=True); continue
         print(f'  variant {v}: {len(made)} game files made from yours ({", ".join(made)})', flush=True)
         out_rows.append((v, f'{v}/romfs'))
     return out_rows
@@ -1277,6 +1332,8 @@ def main():
                      help='a mod\'s exefs/NAME as that module\'s source, replacing the dump\'s own file or adding a module the dump does not have; repeatable')
     ap.add_argument('--mod-patches', action='append', default=[], metavar='NAME=DIR',
                      help='a mod\'s exefs_patches/NAME directory, applied (dm/tools/patch_ips.py) to NAME\'s image before the rewrite; repeatable')
+    ap.add_argument('--mod-nro', action='append', default=[], metavar='PATH',
+                     help="an NRO a mod's code loads at run time (a Cobalt or Skyline plugin): rewritten and listed in nro.tsv like the game's own; repeatable")
     # PEANUTS end
     a = ap.parse_args()
     if WINDOWS:
@@ -1388,21 +1445,24 @@ def main():
         else:
             work = folder.parent / f'{app:016X}-work'
             nros = collect_nros(exe, romfs, work, a.in_process, list(dlc.values()))   # PEANUTS(plus): the add-on contents' NROs too
+            modnros, modnro_rows = mod_nros(a.mod_nro)   # PEANUTS: NROs from mods
+            nros = nros | modnros
             try:
                 rewrite(sys.executable, srcs | nros, out, max(1, a.j), g, a.in_process, xmod_files)   # PEANUTS: xmod_files
                 for _m, _src in (srcs | nros).items():   # PEANUTS: what each module was made from, for the next build's rewrite_reuse.keep (issue #120)
                     if _m not in (xmod_files or {}): pn_reuse().record(_m, _src, out, g, REWRITER)
-                rewrite_variants(sys.executable, srcs, out, g, a.in_process, set(mod_exefs) | set(patched))   # game.tsv variant rows (a native 4:3 mod) into <pack>/<variant>/; PEANUTS: none of a mod's modules
+                rewrite_variants(sys.executable, srcs, out, g, a.in_process, set(mod_exefs) | set(patched), xmod_files)   # game.tsv variant rows (a native 4:3 mod) into <pack>/<variant>/; PEANUTS: none of a mod's modules
             finally: shutil.rmtree(out / '.nup-src', ignore_errors=True)   # the module copies a NUP game's rewrite read (rewriter_src)
-            place_nros(work / 'android-nro' if nros else None, out)
+            place_nros(work / 'android-nro' if nros.keys() - modnros.keys() else None, out, modnro_rows)   # PEANUTS: modnro_rows
         if a.code_only: print(f'done: the modules in {out} (--code-only: pack.tsv and the shaders unchanged)'); return
         if a.keep_code:
             coll = collected_nros(folder.parent / f'{app:016X}-work')   # the collected NROs the keys were made from, when this machine collected them
-            upgrade_keys(srcs | {n: coll / f'{n}.nro' for n in pack_nros(out) if coll and (coll / f'{n}.nro').is_file()}, out, g, xmod_files)   # PEANUTS: xmod_files. Before the copy below replaces the game.tsv an earlier key was made with (a rewrite run did it in rewrite)
+            upgrade_keys(srcs | {n: coll / f'{n}.nro' for n in pack_nros(out) if coll and (coll / f'{n}.nro').is_file()} | mod_nros(a.mod_nro)[0], out, g, xmod_files)   # PEANUTS: | the mods' NROs   # PEANUTS: xmod_files. Before the copy below replaces the game.tsv an earlier key was made with (a rewrite run did it in rewrite)
         shutil.copyfile(g.dir / 'game.tsv', out / 'game.tsv')
         place_cheats(g, out)
-        # a program n > 0 splits program 0's RomFS (its conorig) and the add-ons with its own main: its own RomFS holds no shaders (Wonder's program 1: one text file)
-        shaders = None if a.no_shaders else pack_shaders(a, g, work, out, vdir, (conorig, exe) if a.program else (romfs, exe), list(dlc.values()) if a.program else ())
+        # PEANUTS(upstream-candidate): pass DLC RomFS directories for program 0 as well as program n > 0 (e.g. Snowdrop DLC .sdfdata shader slices)
+        guest_vk = verified_guest_bank(g, out, ids.get('main'))  # PEANUTS: verify before omitting the NVN translation.
+        shaders = None if guest_vk or a.no_shaders else pack_shaders(a, g, work, out, vdir, (conorig, exe) if a.program else (romfs, exe), list(dlc.values()))
         scenes = scene_overlays(g, romfs, out)
         ready = variant_overlays(g, romfs, out, ids)   # PEANUTS: complete variants and their game data (pack.tsv variant rows)
         top = folder.parent if pack_dump.nup.is_nup(folder) else folder   # a NUP file's paths are `<name>.nup:<package>/...`, relative to its folder

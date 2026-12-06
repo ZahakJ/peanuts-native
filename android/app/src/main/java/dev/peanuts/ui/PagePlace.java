@@ -14,7 +14,7 @@ import java.util.List;
 /**
  * Where a launcher page is: its scroll position and the row a controller is on. MainActivity builds a page anew for every change (new views in a new
  * ScrollView), so Settings and a game's page came back at the top, the focus on the first row, after Advanced, a rotation or the activity made again.
- * A place is taken before the rebuild and put back once the new page is laid out (PEANUTS hooks in MainActivity, UPSTREAM-EDITS Round 41).
+ * A place is taken before the rebuild and put back once the new page is laid out (PEANUTS hooks in MainActivity).
  */
 public final class PagePlace {
     private static final String K_Y = "pn_place_y", K_WORD = "pn_place_word", K_NTH = "pn_place_nth", K_INDEX = "pn_place_index";

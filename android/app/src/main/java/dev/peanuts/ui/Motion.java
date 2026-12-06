@@ -71,6 +71,9 @@ final class Motion {
     /** Whether the decorative motion runs (scales, stagger, pop, shake): animators are enabled and motion is not reduced */
     static boolean on() { return enabled && !reduced; }
 
+    /** Whether anything animates at all: the fades stay under reduced motion, only the system's animator scale 0 takes them */
+    static boolean fades() { return enabled; }
+
     // ---- Focus and press (a cover's tile) ----
 
     /** A direction is held (key repeat), or no longer: the focus scale snaps while it is, see {@link #focus} */
@@ -322,6 +325,7 @@ final class Motion {
      */
     @SuppressWarnings("deprecation")   // overrideActivityTransition (API 34) is set by the activity that opens, which is upstream's GameActivity in another process
     static void launched(Activity a) {
+        if (LaunchLift.active(a)) return;   // the cover lifts into the start screen: its own window animation is set (LaunchLift.transition)
         if (fadeOut < 0) { fadeOut = id(a, "peanuts_fade_out", "anim"); hold = id(a, "peanuts_hold", "anim"); }
         if (fadeOut != 0 && hold != 0) a.overridePendingTransition(hold, fadeOut);
     }

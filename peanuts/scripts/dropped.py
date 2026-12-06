@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Upstream paths Peanuts Native does not carry (peanuts/upstream-dropped.txt: the Switch 2 profiles, dm/games/04*, and their host gates).
+"""Banana Native paths Peanuts Native does not carry (the Switch 2 profiles, dm/games/04*, and their host gates), listed in DROPPED below.
 
-Upstream notes and docs may still link to them; the doc checks that would otherwise fail on such a link (dm/tools/tests/test_docs.py, dm/tools/docs_gallery.py)
-excuse a target this module calls dropped. The pattern rule is upstream-update.sh's: a shell `case` pattern on the repo-relative path, where `*` also matches `/`
-(fnmatchcase reads it the same way).
+Notes and docs that came from Banana Native may still link to them; the doc checks that would otherwise fail on such a link (dm/tools/tests/test_docs.py,
+dm/tools/docs_gallery.py) excuse a target this module calls dropped. Each pattern is a shell `case` pattern on the repo-relative path, where `*` also
+matches `/` (fnmatchcase reads it the same way).
   dropped.py <path>...   prints each path that is dropped; exit 0 when all are, 1 otherwise
 """
 from fnmatch import fnmatchcase
@@ -11,12 +11,23 @@ from pathlib import Path
 import sys
 
 REPO = Path(__file__).resolve().parents[2]
-LIST = REPO / 'peanuts/upstream-dropped.txt'
+DROPPED = (   # (pattern, reason)
+    ('dm/games/04*', 'Switch 2 game profiles (title IDs 04...): Peanuts Native supports Switch 1 games only (owner, 2026-11-26)'),
+    ('dm/host/android/dkb_wide.c', 'Donkey Kong Bananza (Switch 2) aspect gates, OBS_DKB_WIDE'),
+    ('dm/host/android/mkw_wide.c', 'Mario Kart World (Switch 2) aspect gates, OBS_MKW_WIDE'),
+    ('dm/host/android/oot_wide.c', 'Ocarina of Time (Switch 2 profile 0400486024DEC000) aspect gates, OBS_OOT_WIDE'),
+    ('dm/host/android/mtf_size.c', 'Mario Tennis Fever (Switch 2) scene size gate, OBS_MTF_SIZE'),
+    ('dm/host/android/pkp_aspect.c', 'Pokopia (Switch 2) camera gates, OBS_PKP_*'),
+    ('dm/host/tests/t_dkb_wide.c', 'test of dkb_wide.c'),
+    ('dm/host/tests/t_mkw_wide.c', 'test of mkw_wide.c'),
+    ('dm/host/tests/t_oot_wide.c', 'test of oot_wide.c'),
+    ('dm/host/tests/t_mtf_size.c', 'test of mtf_size.c'),
+    ('dm/host/tests/t_pkp_aspect.c', 'test of pkp_aspect.c'),
+)
 
 
 def patterns():
-    if not LIST.is_file(): return []
-    return [l.split('\t')[0] for l in LIST.read_text(encoding='utf-8').splitlines() if l.split('\t')[0] and not l.startswith('#')]
+    return [pat for pat, _ in DROPPED]
 
 
 def dropped(path):

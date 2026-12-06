@@ -19,21 +19,56 @@ typedef struct pn_nsp {
     char what[320];
 } pn_nsp;
 
-// One open at a time: the importer's keys are one table for the process (nx_keys), read while the NCAs are opened and not after
+// Live shared images (host mount + companion provider share one open index and one set of FDs/tables for the same spec)
+#define PN_NSP_MAX_SHARED 16
+typedef struct pn_nsp_shared {
+    pn_nsp nsp;
+    romfs_img *img;
+    int refs;
+    uint64_t title_id;
+    char spec[1408];
+    char keys[1024];
+    char build[65];
+} pn_nsp_shared;
+
+// One open/close at a time: the importer's keys are one table for the process (nx_keys), and g_shared holds live images
 static pthread_mutex_t g_open = PTHREAD_MUTEX_INITIALIZER;
 static char g_keys_path[1024];
+static pn_nsp_shared *g_shared[PN_NSP_MAX_SHARED];
 
-static void nsp_free(void *p) {
-    pn_nsp *a = p; if (!a) return;
+static void nsp_destroy(pn_nsp *a) {
+    if (!a) return;
     if (a->has_upd) nx_nca_close(&a->upd);    // before its base: the cache's entries of both go with their tables
     if (a->has_base) nx_nca_close(&a->base);
     for (int i = 0; i < a->nc; i++) { free(a->ts[i]); nx_container_close(&a->c[i]); }
-    free(a);
 }
+
+static void nsp_shared_release(void *vp) {
+    romfs_img *m = vp; if (!m) return;
+    pn_nsp_shared *s = m->aux;
+    pthread_mutex_lock(&g_open);
+    if (!s || --s->refs > 0) { pthread_mutex_unlock(&g_open); return; }
+    for (int i = 0; i < PN_NSP_MAX_SHARED; i++) if (g_shared[i] == s) { g_shared[i] = NULL; break; }
+    pthread_mutex_unlock(&g_open);
+    free(m->e);
+    nsp_destroy(&s->nsp);
+    free(s);
+    free(m);
+}
+
+#ifdef NX_TEST_HOOKS
+int pn_nsp_shared_count(void) {
+    int n = 0;
+    pthread_mutex_lock(&g_open);
+    for (int i = 0; i < PN_NSP_MAX_SHARED; i++) if (g_shared[i]) n++;
+    pthread_mutex_unlock(&g_open);
+    return n;
+}
+#endif
 
 int pn_nsp_is_spec(const char *spec) { return spec && !strncmp(spec, "nsp:", 4); }
 const char *pn_nsp_last_error(void) { return nximport_last_error(); }
-const char *pn_nsp_describe(const romfs_img *m) { return m && m->aux_free == nsp_free ? ((const pn_nsp *)m->aux)->what : "none"; }
+const char *pn_nsp_describe(const romfs_img *m) { return m && m->aux_free == nsp_shared_release ? ((const pn_nsp_shared *)m->aux)->nsp.what : "none"; }
 
 static const char *leaf(const char *p) { const char *b = strrchr(p, '/'); return b ? b + 1 : p; }
 
@@ -133,12 +168,24 @@ static romfs_img *index_of(const NxNode *root, char *why, size_t wn) {
 }
 
 romfs_img *pn_nsp_open(const char *spec, uint64_t title_id, const char *main_build, char *why, size_t wn) {
-    pn_nsp *a = NULL; romfs_img *m = NULL; NxNode *tree = NULL; int e = EINVAL, aoc = -1; char parts[1400];
+    pn_nsp_shared *sh = NULL; pn_nsp *a = NULL; romfs_img *m = NULL; NxNode *tree = NULL; int e = EINVAL, aoc = -1; char parts[1400];
+    const char *mb = main_build ? main_build : "";
 #define BAD(...) do { snprintf(why, wn, __VA_ARGS__); goto bad; } while (0)
     pthread_mutex_lock(&g_open);
     if (!pn_nsp_is_spec(spec) || strlen(spec + 4) >= sizeof parts) BAD("not a dump spec (nsp:<file>[|<file>...])");
     if (keys_ready(why, wn)) { e = ENOKEY; goto bad; }
-    if (!(a = calloc(1, sizeof *a))) { e = ENOMEM; BAD("out of memory"); }
+    // Reuse a live shared image opened with the same spec, keys, title_id and build (e.g. host rom: mount + companion provider)
+    for (int i = 0; i < PN_NSP_MAX_SHARED; i++) {
+        pn_nsp_shared *s = g_shared[i];
+        if (s && s->refs > 0 && s->title_id == title_id && !strcmp(s->spec, spec) && !strcmp(s->keys, g_keys_path) && !strcasecmp(s->build, mb)) {
+            s->refs++;
+            romfs_img *hit = s->img;
+            pthread_mutex_unlock(&g_open);
+            return hit;
+        }
+    }
+    if (!(sh = calloc(1, sizeof *sh))) { e = ENOMEM; BAD("out of memory"); }
+    a = &sh->nsp;
     for (int i = 0; i < PN_NSP_FILES; i++) a->c[i].fd = -1;
     strcpy(parts, spec + 4);
     for (char *p = parts, *next; p; p = next) {
@@ -213,18 +260,23 @@ romfs_img *pn_nsp_open(const char *spec, uint64_t title_id, const char *main_bui
     if (!(tree = nx_romfs_tree(a->top, a->sec))) BAD("the RomFS cannot be read (wrong keys?): %s", nximport_last_error());
     if (!(m = index_of(tree, why, wn))) { e = errno; goto bad; }
     nx_node_free(tree);
-    m->aux = a; m->aux_free = nsp_free;
+    m->fd = -2; m->aux = sh; m->aux_free = nsp_shared_release;
+    sh->img = m; sh->refs = 1; sh->title_id = title_id;
+    snprintf(sh->spec, sizeof sh->spec, "%s", spec);
+    snprintf(sh->keys, sizeof sh->keys, "%s", g_keys_path);
+    snprintf(sh->build, sizeof sh->build, "%s", mb);
+    for (int i = 0; i < PN_NSP_MAX_SHARED; i++) if (!g_shared[i]) { g_shared[i] = sh; break; }
     pthread_mutex_unlock(&g_open);
     return m;
 bad:
-    nx_node_free(tree); nsp_free(a);
+    nx_node_free(tree); if (sh) { nsp_destroy(&sh->nsp); free(sh); }
     pthread_mutex_unlock(&g_open);
     errno = e; return NULL;
 #undef BAD
 }
 
 int pn_nsp_read(const romfs_img *m, const img_ent *e, uint64_t off, void *buf, size_t len) {
-    const pn_nsp *a = m->aux;
+    const pn_nsp *a = &((const pn_nsp_shared *)m->aux)->nsp;
     if (!len) return 1;
     errno = 0;
     if (nx_sec_read_tc(a->top, a->sec, e->a + off, buf, len, NULL)) { if (errno != EFAULT) errno = EIO; return 0; }   // EFAULT: buf is not writable (the host prepares it and reads again)

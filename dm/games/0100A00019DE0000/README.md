@@ -32,6 +32,20 @@ Base game v0 (the NACP's display version is 0.0.126424), SDK 19.3.9. Supergiant 
 - 88 BNSH files in `Shaders/NVN/bin` (`.vert` / `.frag`; the `.shader` files list each program's pair).
 - `romfs_marker` is `Audio/Switch/Music.bank`.
 
+<!-- PEANUTS: the 1.0 update on Android -->
+## Builds (Peanuts)
+
+| Version | Display | main | sdk |
+|---|---|---|---|
+| v0 | 0.0.126424 | `5219053e5eb156be80fbb2f303779531` | `d83a56a5558798414c78ec722867a7da` |
+| v655360 | 1.0.141667 | `a862861fa2eeedea1d873c94324fca7b` | `190030518b5d64e5d87b84bc54661af9` |
+
+- `package v655360`, `shader_versions v0 v655360`. The 1.0 update's RomFS keeps 55 of v0's 88 shaders (pixel 40, vertex 15) and adds none: a split of v0 and v655360 together gives v0's tables byte for byte in their rows, so the tables stay as upstream made them.
+- [`shader_optional.tsv`](shader_optional.tsv) lists the 33 keys only v0 has (their files, such as `Shaders/NVN/bin/Phantom.frag`, are gone in 1.0). A v655360 pack lists them in `_absent.tsv`; the targeted split reads 55 of 5,258 RomFS files.
+- PC pack of v655360: 105.2 MiB, 55 of 55 shaders translated, every module valid for spirv-val, shader library 0.1 MB, no red line. Targeted split 0.7 s against 8.2 s for the full scan, the same tables and package byte for byte.
+- **Android (AYN Thor, Snapdragon 8 Gen 2, Android 13, Turnip 27.0.0-R2 only; 2026-12-01):** title, a new save, the opening, Erebus with combat and the Crossroads, then a relaunch that continues the save: 59.2 fps, 0 audio underruns in play, no crash. Both the PC `.nup` + pack and a build from the NSPs read directly (Load NSP / XCI directly) played the same. The system driver was not run.
+- **Frame rate: time-based** (`present_interval display`, `fps_limit 60`, `fps_limit_max 120`, as Hades). Holding right for 1.0 s from the same Crossroads spot ends at the same place at 30 (29.9 fps), 60 (59.3) and 120 (118.5-120.3, 120 Hz panel). 20, 40, 45 and 90 were not measured.
+
 ## Mac routes
 
 - `DM_KEYS="f700:A,f900:A,f1100:A,f1300:A,f1500:A,f1800:A,f2100:A,f2400:A,f2700:A"` goes through Play, the first save slot and the opening into Erebus (control around frame 3000).
@@ -43,6 +57,8 @@ General host changes first needed here; each applies to every game:
 - **Combined texture slots past 31** (the combined table up to 0x168, 41 slots, sharing words with the image table; a bound texture written there when the image slot is unbound): [04, Find the binding layout by census](../../../docs/agents/04-graphics.md#3-find-the-binding-layout-by-census).
 - **The SDK 19 `nn::ro::LoadModule` form** and `ro::Finalize` hooked (`hle_ro.c`): [`nn::ro` and its port](../../../docs/reference/services.md#nnro-and-its-port).
 - **Fullscreen startup from another fullscreen app (resolved):** the NX2Apple reporter reproduced the rollback on four of four launches and confirmed the deferred request succeeds: [A game opened from a fullscreen app stays a window](../../../docs/reference/frame-rate.md#a-game-opened-from-a-fullscreen-app-stays-a-window).
+
+On the release list from 0.1.10 (`peanuts/release-titles.txt`, so in the default APK), with no readiness row. <!-- PEANUTS: on the 0.1.10 release list -->
 
 ## Open
 

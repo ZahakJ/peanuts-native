@@ -30,6 +30,12 @@ zip_store	.pak:.ttf:.txt:.ucas:.utoc:.metallib
 # the game by the time that really passed: DM_NVN_REGLUM traces of the same keys from the same save at 30 and 60 fps (59.8 fps, frame time p99 18 ms on the Mac) match from the load
 # through a 3 s walk (thumbnail difference ≤ 0.006). DM_FPS_TARGET=30 (Documents/env.txt on the iPhone) keeps the game's 30 and saves power
 fps_target	60
+# PEANUTS: the fire in the burning castle drawn blue-white and the picture strobing: the translucency lighting volume compute shader bdb8115dd17093e7 reads its RGBA16F
+# volumes through integer storage images and wrote NaN into them (igawa6/peanuts-native#489, docs/reference/shaders.md "Integer storage images bound to float textures").
+# AYN Thor, Turnip v27.0.0-R1, the issue's save: NaN in both volumes every frame with it off, none with it on; the same picture on Turnip 27.0.0-R2 either way
+option	DM_VK_IMG_FLOAT	Fire lighting fix	Reads the lighting volumes the way the Switch does so fire and smoke do not flash blue-white.	live
+# PEANUTS: recommended on every driver for the NaN lighting volume above (#489; docs/reference/shaders.md)
+recommend	any	option.DM_VK_IMG_FLOAT=on
 
 # ---- Memory ----
 # Unreal Engine 5.6.1: nninitStartup (main+0x13370) reserves one 62 GB region for the engine, and its FMallocBinned3

@@ -194,6 +194,14 @@ final class Prefs {
     }
     static boolean gameOption(Context c, String titleId, String env) { return of(c).getBoolean(gameKey("opt_" + env, titleId), Recommend.bool(rec(c, titleId, Recommend.OPTION + env), false)); }
     static void gameOption(Context c, String titleId, String env, boolean on) { of(c).edit().putBoolean(gameKey("opt_" + env, titleId), on).commit(); }
+    /** PEANUTS: an option group's choice (Profile.OptionGroup): the chosen member on and the others off, or every member off for Default (env null) */
+    static void gameOptionGroup(Context c, String titleId, String group, String env) {
+        Profile p = Profile.of(titleId);
+        if (p == null) return;
+        SharedPreferences.Editor e = of(c).edit();
+        for (Profile.Option o : Profile.groupMembers(p.options, group)) e.putBoolean(gameKey("opt_" + o.env, titleId), o.env.equals(env));
+        e.commit();
+    }
     static boolean hold60(Context c, String titleId) { return of(c).getBoolean(gameKey("hold60", titleId), Recommend.bool(rec(c, titleId, Recommend.HOLD60), false)); }
     static void hold60(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("hold60", titleId), on).commit(); }
     // PEANUTS(plus) begin: the 120 Hz screen and Steady frame rate (Game settings › Speed; recommend screen120=on, steady=on)
@@ -336,6 +344,7 @@ final class Prefs {
         if (BuildConfig.NX_LSFG && r.containsKey(Recommend.FRAMEGEN)) out.add(state(Recommend.FRAMEGEN, Lsfg.modeWord(c, titleId), Lsfg.ownMode(c, titleId), r));   // PEANUTS(plus)
         if (displayMaxHz(c) >= 90) out.add(state(Recommend.SCREEN120, Recommend.onOff(screen120(c, titleId)), own(c, "screen120", titleId), r));   // PEANUTS(plus)
         if (lim) out.add(state(Recommend.STEADY, Recommend.onOff(steady(c, titleId)), own(c, "steady", titleId), r));   // PEANUTS(plus)
+        out.add(state(Recommend.PSO_ASYNC, Recommend.onOff(psoAsync(c, titleId)), own(c, "vk_pso_async", titleId), r));   // PEANUTS(upstream-candidate)
         for (Profile.Option o : p.options) {
             String k = Recommend.OPTION + o.env;
             out.add(new Recommend.State(k, o.label, Recommend.onOff(gameOption(c, titleId, o.env)), own(c, "opt_" + o.env, titleId), r.get(k)));
@@ -597,7 +606,7 @@ final class Prefs {
     static void instancedDraws(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("vk_instance", titleId), on).commit(); }
     /** Game settings › Background pipelines (DM_VK_PSO_ASYNC): a pipeline the cache doesn't have yet is made on two background threads instead of on the frame,
      *  so a cold cache gives a short pop-in instead of a freeze (Bananza's heaviest area with an empty cache: worst frame 8.1 s → 3.7 s). On by default */
-    static boolean psoAsync(Context c, String titleId) { return of(c).getBoolean(gameKey("vk_pso_async", titleId), true); }
+    static boolean psoAsync(Context c, String titleId) { return of(c).getBoolean(gameKey("vk_pso_async", titleId), Recommend.bool(rec(c, titleId, Recommend.PSO_ASYNC), true)); }   // PEANUTS(upstream-candidate)
     static void psoAsync(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("vk_pso_async", titleId), on).commit(); }
     /**
      * RAM saver (per game, off by default; from Anka Native, NOTICE.md): DM_MEM_FILEBACK=1 with DM_MEM_FILEBACK_KINDS=shader,texture for the host (shader-code pools are

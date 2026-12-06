@@ -47,8 +47,10 @@ public final class GameHelp {
         m.put("Rumble", "Lets this game rumble the controller, or the phone when no controller is connected.");
         m.put("Button mapping", "Which button of your controller presses which Switch button, for this game. Default follows Settings.");
         m.put("Motion sensitivity", "How far the phone's gyro turns the aim. From the next start.");
+        m.put("amiibo", "Lets this game find your amiibo on Peanuts' own stand. Off, it finds none, as before. Default follows Settings › Users › amiibo. From the next start.");
         // Companion
-        m.put("Companion", "The second screen's page made for this game: install it, update it or remove it.");
+        m.put("Dual-screen companion", "The second screen's page made for this game: install it, update it or remove it.");
+        m.put("Install from file", "Installs a companion for this game from a .dsmod.zip on this device.");
         m.put("Second screen", "Whether the companion shows on the second screen while the game runs.");
         // Saves
         m.put("Back up saves", "Copies the save into a backup you can bring back. The game and its save stay as they are.");
@@ -56,8 +58,7 @@ public final class GameHelp {
         m.put("Import save", "Takes a save from a .zip or a folder. The save you have now is backed up first.");
         m.put("Copy to another user", "Gives this save to another user of this device. Their save is backed up first.");
         m.put("Delete save data", "Backs the save up, then deletes it, so the game starts from the beginning.");
-        // Files
-        m.put("Build again", "Opens the game's build: rebuild it after an update, or import the game again.");
+        // Build: the area's rows of upstream's Prepare
         m.put("Prepare again", "Makes the game's pack again from its dump, for what no longer fits.");
         m.put("Preparing", "The preparation of this game that runs now: forget it, or delete its files.");
         m.put("Export pack…", "Saves the game's pack as one .zip, in a folder you pick.");
@@ -84,8 +85,8 @@ public final class GameHelp {
 
     /** Rows that do something (a backup, a build, a share), whose value line says what they do rather than how they are set: the second screen shows no "Now" for them */
     private static final java.util.Set<String> ACTIONS = new java.util.HashSet<>(java.util.Arrays.asList(
-            "Back up saves", "Restore saves", "Import save", "Copy to another user", "Delete save data", "Build again", "Prepare again", "Preparing",
-            "Export pack…", "Import pack…", "Folders", "Add to home screen", "Share log…", "Share log", "Share build log"));
+            "Back up saves", "Restore saves", "Import save", "Copy to another user", "Delete save data", "Prepare again", "Preparing",
+            "Export pack…", "Import pack…", "Install from file", "Folders", "Add to home screen", "Share log…", "Share log", "Share build log"));
 
     /** Whether the row does something rather than hold a setting */
     public static boolean action(String title) { return title != null && ACTIONS.contains(title.trim()); }

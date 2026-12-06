@@ -57,12 +57,9 @@ fps_memory	421c5411b487eb4d049dd065fec95477	step_ticks_u32	%0x0	1	1000000000:833
 fps_plan	421c5411b487eb4d049dd065fec95477	m0x2b7a858	5481c039	f4031f2a
 fps_plan	421c5411b487eb4d049dd065fec95477	m0x92dd20	48ed01f0	p8:0x0
 fps_plan	421c5411b487eb4d049dd065fec95477	m0x92dd24	08e145f9	1f2003d5
-fps_plan	421c5411b487eb4d049dd065fec95477	m0xb83d1c	a8da01b0	p8:0x0
-fps_plan	421c5411b487eb4d049dd065fec95477	m0xb83d24	08e145f9	1f2003d5
-fps_plan	421c5411b487eb4d049dd065fec95477	m0xd96428	08ca01d0	p8:0x0
-fps_plan	421c5411b487eb4d049dd065fec95477	m0xd96430	08e145f9	1f2003d5
-fps_plan	421c5411b487eb4d049dd065fec95477	m0x27b49b8	28f90090	p8:0x0
-fps_plan	421c5411b487eb4d049dd065fec95477	m0x27b49bc	08e145f9	1f2003d5
+# PEANUTS: main+0xb83d1c, +0xd96428 and +0x27b49b8 also read the period table, but as a time base (a frame's elapsed time over its period: how many 1/60 s ticks it took),
+# PEANUTS: not as the frame period: they keep the game's own table. Redirected, entry 0 held the cap's period, so at 30 a frame counted 1 tick instead of 2 (cutscenes
+# PEANUTS: stopped and caught up), and at 60 the measured elapsed time over itself, always 1 (characters shook). Checked on the Thor 2026-11-29 (README)
 fps_plan	421c5411b487eb4d049dd065fec95477	m0x2b7b308	e8da00b0	p8:0x0
 fps_plan	421c5411b487eb4d049dd065fec95477	m0x2b7b30c	08e145f9	1f2003d5
 fps_plan	421c5411b487eb4d049dd065fec95477	m0x2b7b334	e8da00b0	p8:0x0

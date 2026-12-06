@@ -216,7 +216,7 @@ public final class ModdedBuild {
      */
     public static List<String> rewriteArgv(ModBuild.Plan plan) {
         List<String> out = new ArrayList<>();
-        if (plan == null || plan.refusal != null || plan.source == null || (plan.source.isEmpty() && plan.patchSets.isEmpty())) return out;
+        if (plan == null || plan.refusal != null || plan.source == null || (plan.source.isEmpty() && plan.patchSets.isEmpty() && plan.nros.isEmpty())) return out;   // PEANUTS: nros
         out.add("--modules");
         out.add(String.join(",", plan.modules));
         for (String name : plan.modules) {
@@ -226,6 +226,7 @@ public final class ModdedBuild {
             // every patch set is offered to every module: pack_android.py applies only the files named for that module's build ID (Plan.patchSets)
             for (File set : plan.patchSets) { out.add("--mod-patches"); out.add(name + "=" + set.getPath()); }
         }
+        for (File nro : plan.nros) { out.add("--mod-nro"); out.add(nro.getPath()); }   // PEANUTS: the mods' plugins (ModBuild.Plan.nros)
         return out;
     }
 
@@ -234,8 +235,8 @@ public final class ModdedBuild {
 
     /**
      * Point 4 of the mods build task: a warning for each module a mod supplies (added or replaced; never main) that looks like an exlaunch-style hook
-     * module, whose runtime hooks never take effect on this host (main is read-only once rewritten, {@code svcSetProcessMemoryPermission} is
-     * unimplemented) - never a build refusal, just a clear sentence for the build log/UI, one per such module, joined by a blank line. A module counts
+     * module, whose runtime hooks the host installs, except those on code its rewriter changed (dm/host/hle_hooks.c; the host finds such a module
+     * by the same test, loader.c hook_pack) - never a build refusal, just a clear sentence for the build log/UI, one per such module, joined by a blank line. A module counts
      * when its own bytes hold an ASCII "exlaunch" or "exl::" marker (the framework's loader strings and its namespace in the names it exports), under
      * any name: a mod may ship its hook module as subsdk1 as well. {@code subsdk9} also counts when the profile did not already have one (an ADDED
      * subsdk9 is the shape exlaunch itself takes by default). Null when no supplied module gives a signal: a plain replacement, or an added module
@@ -250,9 +251,11 @@ public final class ModdedBuild {
             if (name.equals("main") || mod == null) continue;
             boolean added = name.equals("subsdk9") && (profileModules == null || !profileModules.contains(name));
             if (!added && !containsExlaunchMarker(new File(mod.exefs(), name))) continue;
-            out.add(name + " (from " + mod.name + ") looks like an exlaunch-style hook module. Its hooks do not work in this app: it loads and runs, "
-                    + "but what it means to change in the game's code while the game runs does not happen.\n"
-                    + "Technical: main is read-only once converted, and svcSetProcessMemoryPermission, which exlaunch's hooking needs, is not implemented.");
+            out.add(name + " (from " + mod.name + ") looks like an exlaunch-style hook module. It changes the game's code while the game runs. "
+                    + "A change to a part of the code this app converts differently does not take effect, and the game's log names it. "
+                    + "The log (Share log) shows whether it ran: a \"hooks:\" line for each change; with none, the game started without this module.\n"
+                    + "Technical: the host gives the module real writable views of the code (svcMapProcessMemory over memfd-backed modules); a hook on a word "
+                    + "main.changed.tsv lists is a [RED] hooks line, and a far hook over such a word is written back (dm/host/hle_hooks.c).");
         }
         return out.isEmpty() ? null : String.join("\n\n", out);
     }

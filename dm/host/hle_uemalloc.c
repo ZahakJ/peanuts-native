@@ -18,6 +18,12 @@
 // 23 DumpAllocatorStats, 24 IsInternallyThreadSafe, 25 ValidateHeap, 26 GetDescriptiveName, 27-29 OnMallocInitialized / OnPreFork / OnPostFork, 30-31 the free cached memory sizes (main+0x67df800;
 // the base FMalloc vtable main+0x67dff48 has 0 for the three pure slots 6 / 8 / 10, its 7 / 9 call +0x30 / +0x40, and its 11 and 12 are one function: +0x30, then memset). The zeroed slots
 // keep the guest's function, which calls Malloc through the vtable
+// PEANUTS(upstream-candidate): Unreal Engine 4.20 (BORDERLANDS 3; the getter at slot 17) has no TryMalloc / TryRealloc, which came later in Unreal Engine 4: 0-1 destructors, 2 Exec, 3 Malloc, 4 Realloc,
+// 5 Free, 6 QuantizeSize, 7 GetAllocationSize, 8 Trim, 9 SetupTLSCachesOnCurrentThread, 10 ClearAndDisableTLSCachesOnCurrentThread, 11 InitializeStatsMetadata, 12 UpdateStats,
+// 13 GetAllocatorStats, 14 DumpAllocatorStats, 15 IsInternallyThreadSafe, 16 ValidateHeap, 17 GetDescriptiveName. Measured on BORDERLANDS 3's update main (build
+// ae2768797e3337ee209d7eab9574d475) from the game's own FMemory wrappers: slot 3 is called with (size, 0) from FMemory::Malloc, slot 5 with one pointer from FMemory::Free;
+// slots 11-13 are a bare ret, 15 and 16 return 1, 17 is the name getter. Slot 5 read as Realloc made every Free pass its pointer as a size (a Free of slot 5's first call
+// aborted the fit-out on a 2^57-byte Realloc), so the order matters.
 // Unreal Engine 3 (Batman: Arkham Knight, with a backported binned allocator) takes UE3's 32-bit sizes (DWORD Count / Alignment) and has no TryMalloc / TryRealloc: 0-1 destructors, 2 Exec,
 // 3 QuantizeSize, 4 Malloc, 5 Realloc, 6 Free (call sites by vtable offset: 4 / 5 / 6 at 8090 / 8423 / 20308; malloc main+0xb2e3d0 calls +0x20 with alignment 16), 13 the TLS cache flush,
 // 14 IsInternallyThreadSafe (1), 20 GetAllocationSize (stores a 32-bit size), 21 the TLS cache setup, 22 Trim (main+0x329a408). Its object is in the bss and its constructor is inlined into
@@ -27,13 +33,14 @@
 #include <stdatomic.h>
 
 // Slot layouts: which slots the host fills and which do nothing (up to 6; 0 ends the list); the others keep the guest's own functions
-enum { UE5, UE4_27, UE5_6, UE3 };
+enum { UE5, UE4_27, UE5_6, UE3, UE4_20 };   // PEANUTS(upstream-candidate): UE4_20
 // name: the slot of the name getter, which the rewriter reports (UE_MALLOC_SLOT); size32: the size arguments and results are 32-bit (UE3); try_malloc / try_realloc 0: no such slot
 static const struct { int name, nslot, malloc_, try_malloc, realloc_, try_realloc, free_, quantize, get_size, nothing[6]; bool size32; } k_lay[] = {
     [UE5] = { 22, 26, 6, 7, 8, 9, 10, 11, 12, { 13, 14, 15, 19 } },      // Trim, the TLS cache setup and teardown, DumpAllocatorStats
     [UE4_27] = { 19, 21, 3, 4, 5, 6, 7, 8, 9, { 10, 11, 12, 16 } },
     [UE5_6] = { 26, 32, 6, 7, 8, 9, 10, 13, 14, { 15, 16, 17, 18, 19, 23 } },   // Trim, the four TLS cache calls, DumpAllocatorStats
     [UE3] = { -1, 25, 4, 0, 5, 0, 6, 3, 20, { 13, 21, 22 }, true },   // the TLS cache flush and setup, Trim
+    [UE4_20] = { 17, 18, 3, 0, 4, 0, 5, 6, 7, { 8, 9, 10, 14 } },   // PEANUTS(upstream-candidate): Trim, the two TLS cache calls, DumpAllocatorStats; no TryMalloc / TryRealloc
 };
 static const struct { const char *build, *what; int layout; uint64_t obj, vtable, cut; uint32_t cut_insn; } k_ue[] = {   // cut_insn: the instruction the cut leaves
     // Batman: Arkham Knight 1.0.5: the allocator object (main+0x51818c0, bss), its vtable (main+0x329a408, 25 slots), the cut (main+0x192ec14: a branch past the inlined constructor)
@@ -153,8 +160,10 @@ void dm_ue_heap_why(uint64_t a, uint64_t n, char *buf, size_t len) {
 }
 
 // The host's vtable over the guest's (the trivial slots stay the guest's), and the zone behind it
+static int g_layout = -1;   // PEANUTS: the slot layout fill() installed (-1: none)
 static void fill(const uint8_t *vtable, int L, const char *what) {
-    ue4_page_allocations = L == UE4_27;   // PEANUTS: #236
+    g_layout = L;
+    ue4_page_allocations = L == UE4_27 || L == UE4_20;   // PEANUTS: #236 (BORDERLANDS 3 measures the same virtual-page allocator with its own vtable)
     memcpy(g_vt, vtable, sizeof g_vt[0] * k_lay[L].nslot);
     bool s32 = k_lay[L].size32;
     g_vt[k_lay[L].malloc_] = s32 ? (void *)m_Malloc32 : (void *)m_Malloc; g_vt[k_lay[L].realloc_] = s32 ? (void *)m_Realloc32 : (void *)m_Realloc;
@@ -190,3 +199,6 @@ void dm_ue_malloc_install(void) {
         }
     }
 }
+
+// PEANUTS: whether the host allocator runs with the UE 4.20 layout (BORDERLANDS 3); set by host_preload before any guest code (hle_nvn.c hostseg_take)
+int dm_ue_malloc_ue4_20(void) { return g_layout == UE4_20; }

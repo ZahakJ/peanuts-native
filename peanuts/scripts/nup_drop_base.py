@@ -66,7 +66,7 @@ def plan(n):
 class Layout:
     """The new .nup: head (superblock + TOC, padded to the blob), runs [(old offset, new offset, length)] to copy, the meta bytes at meta_off, size end"""
 
-    def __init__(self, n, keep, top, metas):
+    def __init__(self, n, keep, metas):
         roots = [p.root for p in keep]
         # node ids as nximport.c write_nup gives them: every directory breadth first from the package roots, then the files in directory order. A directory
         # reached twice (shared by two packages) is written twice: new ids are places in this list, not old nodes
@@ -94,7 +94,7 @@ class Layout:
         ext, runs, at = {}, [], blob
         for off, stored in olds:
             if runs and off == ((runs[-1][0] + runs[-1][2] + 15) & ~15):
-                o0, n0, l0 = runs[-1]; new = n0 + (off - o0); runs[-1] = (o0, n0, off + stored - o0)
+                o0, n0, _ = runs[-1]; new = n0 + (off - o0); runs[-1] = (o0, n0, off + stored - o0)
             else:
                 new = (at + 15) & ~15; runs.append((off, new, stored))
             ext[(off, stored)] = new; at = new + stored
@@ -130,7 +130,7 @@ def layout_of(n, read):
     rd = lambda i: (lambda o, s: read(o, s) if o and s else b'')(*meta_at(n, i))
     base_meta = rd(base.index)
     metas = [merged_meta(base_meta, rd(p.index)) if p is top else rd(p.index) for p in keep]
-    return Layout(n, keep, top, metas), keep
+    return Layout(n, keep, metas), keep
 
 
 def write_local(n, src, lay, out):

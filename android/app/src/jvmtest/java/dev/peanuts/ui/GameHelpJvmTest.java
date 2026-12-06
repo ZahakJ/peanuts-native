@@ -22,9 +22,9 @@ public final class GameHelpJvmTest {
         yes(GameHelp.of(null) == null, "null has no help");
         yes(GameHelp.of(" Upscaler ") != null, "the title is trimmed");
         // actions: their line says what they do, not how they are set
-        yes(GameHelp.action("Back up saves") && GameHelp.action("Build again") && GameHelp.action("Share log…"), "actions");
+        yes(GameHelp.action("Back up saves") && GameHelp.action("Prepare again") && GameHelp.action("Share log…"), "actions");   // PEANUTS: Build again is the Build area's Rebuild
         yes(!GameHelp.action("Upscaler") && !GameHelp.action("Played") && !GameHelp.action(null), "settings and facts are not actions");
-        for (String t : new String[] {"Back up saves", "Restore saves", "Import save", "Copy to another user", "Delete save data", "Build again", "Prepare again",
+        for (String t : new String[] {"Back up saves", "Restore saves", "Import save", "Copy to another user", "Delete save data", "Prepare again",
                 "Preparing", "Export pack…", "Import pack…", "Folders", "Add to home screen", "Share log…", "Share log", "Share build log"})
             yes(GameAreas.titles().contains(t) && GameHelp.action(t), t + " is an action the areas know");
         System.out.println("ok " + n);

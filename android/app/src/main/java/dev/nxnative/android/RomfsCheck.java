@@ -77,6 +77,11 @@ final class RomfsCheck {
             Nup.Node x = nup.lookup(p, (r.sub.isEmpty() ? "romfs" : r.sub) + "/" + path);
             if (x == null || x.dir) throw new IOException(romfs + "/" + path + " is not there");
             b = nup.read(x, 1 << 20);   // a text file's first lines; not a whole big file
+        // PEANUTS begin: direct NSP/XCI RomFS (nsp:... or .../nsp-direct.tsv:romfs)
+        } else if (DumpLayout.Direct.isSpec(romfs)) {
+            b = DumpLayout.Direct.readFile(romfs, path, 1 << 20);
+            if (b == null) throw new IOException(romfs + "/" + path + " is not there");
+        // PEANUTS end
         } else {
             File f = new File(romfs, path);
             if (!f.isFile()) throw new IOException(f + " is not there");

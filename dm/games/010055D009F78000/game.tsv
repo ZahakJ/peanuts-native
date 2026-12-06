@@ -78,3 +78,9 @@ aspect_plan	89048449ba238c8cf565518b83bf02d3	ratio_f32	m0xcb801c	398ee33f
 aspect_plan	89048449ba238c8cf565518b83bf02d3	nop	m0x55a6c4	bb611394
 aspect_plan	89048449ba238c8cf565518b83bf02d3	nop	m0x5653f8	6e361394
 # PEANUTS end
+# PEANUTS: Android: the clustered light culling (compute 6797af67f88a4ddd, 20x12x16 groups) stores each cluster's light list through a storage buffer bound with a size,
+# and the lighting reads the lists as buffer textures through an image binding in the same submission. Read as the row image of the CPU's bytes they were an earlier
+# frame's lists: whole screen tiles lost their lights for a frame while the camera moved (black flicker in battles and at the monastery; issue #281). On an AYN Thor in
+# the last battle of Cindered Shadows the black tiles were gone with the sized storage buffer's stores counted, on the system driver and on Turnip, 60 fps, GPU 7.3 ms a
+# frame, and came back at once without (#833). DM_VK_SB_GW still overrides it
+sb_gw	on

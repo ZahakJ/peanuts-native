@@ -54,7 +54,10 @@ public final class Screens {
             return;
         }
         GameReturn.startedOn(launcher, Display.INVALID_DISPLAY);
-        launcher.startActivity(intent);
+        boolean lift = dev.peanuts.ui.LaunchLift.go(launcher, intent);   // Home's cover lifts into the start screen while the game starts
+        try { launcher.startActivity(intent); }
+        catch (RuntimeException e) { if (lift) dev.peanuts.ui.LaunchLift.cancel(); throw e; }
+        if (lift) dev.peanuts.ui.LaunchLift.transition(launcher);
     }
 
     /**
@@ -112,6 +115,15 @@ public final class Screens {
         return null;
     }
 
+    /** Whether a TV or monitor is connected besides the activity's own display (Settings › Screens' picture of the device) */
+    public static boolean tvConnected(Activity a) { return tv(a, displayOf(a)) != null; }
+
+    /** Whether the device's second screen is a clip-on one, above the built-in screen (#131): Android lists it as a display on a cable, the Thor's as built in */
+    public static boolean clipOn(Context c) {
+        Display d = otherScreen(c);
+        return d != null && type(d) == ScreenRole.EXTERNAL;
+    }
+
     /** Whether the activity is on a TV or monitor (a game Play on the TV started there) */
     public static boolean onTv(Activity a) { return role(a, a.getDisplay()) == ScreenRole.TV; }
 
@@ -123,6 +135,7 @@ public final class Screens {
         if (d == null) return ScreenRole.NONE;
         if (d.getDisplayId() == Display.DEFAULT_DISPLAY) return ScreenRole.DEVICE;
         int type = type(d);
+        if (copyOfDefault(c, d, type)) return ScreenRole.NONE;
         return ScreenRole.of(type, (d.getFlags() & Display.FLAG_PRIVATE) != 0, productInfo(d) != null, inches(d),
                 PeanutsPrefs.swapScreens(c), type == ScreenRole.VIRTUAL || type == ScreenRole.UNKNOWN ? emulatorScreen(d) : false);
     }
@@ -157,6 +170,18 @@ public final class Screens {
         DisplayMetrics m = new DisplayMetrics();
         d.getRealMetrics(m);
         return ScreenRole.inches(m.widthPixels, m.heightPixels, m.xdpi, m.ydpi);
+    }
+
+    /** A second built-in display that copies the default one and that nobody sees (ScreenRole.copyOfDefault): the AYN Odin 2's display 4 (#774, #1049) */
+    @SuppressWarnings("deprecation")
+    private static boolean copyOfDefault(Context c, Display d, int type) {
+        DisplayManager dm = c.getSystemService(DisplayManager.class);
+        Display main = dm == null ? null : dm.getDisplay(Display.DEFAULT_DISPLAY);
+        if (main == null) return false;
+        DisplayMetrics m = new DisplayMetrics(), mm = new DisplayMetrics();
+        d.getRealMetrics(m);
+        main.getRealMetrics(mm);
+        return ScreenRole.copyOfDefault(type, d.getName(), m.widthPixels, m.heightPixels, main.getName(), mm.widthPixels, mm.heightPixels);
     }
 
     /** The Android emulator's extra display (Extended controls › Displays), the second built-in screen of the development setup */

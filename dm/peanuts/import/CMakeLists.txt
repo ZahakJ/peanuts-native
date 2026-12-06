@@ -18,8 +18,10 @@ set(NXIMPORT_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/nx_lz4.c
     ${CMAKE_CURRENT_SOURCE_DIR}/nx_nca.c
     ${CMAKE_CURRENT_SOURCE_DIR}/nx_ncz.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/nx_verify.c
     ${CMAKE_CURRENT_SOURCE_DIR}/nx_icon.c
     ${CMAKE_CURRENT_SOURCE_DIR}/nx_zip.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/nx_direct.c
     ${CMAKE_CURRENT_SOURCE_DIR}/nximport.c
     ${NX_ZSTD})
 if(ANDROID)
@@ -29,9 +31,11 @@ if(ANDROID)
 else()
   find_package(Threads REQUIRED)   # the writer's pipeline (pthreads; bionic has them in libc)
   find_package(ZLIB REQUIRED)      # a deflated member of a firmware .zip (nximport.c font_try_zip_deflate)
-  if(NOT WIN32)
-    add_library(nximport SHARED ${NXIMPORT_SOURCES})
-    target_link_libraries(nximport PRIVATE Threads::Threads ZLIB::ZLIB)
+  add_library(nximport SHARED ${NXIMPORT_SOURCES})
+  target_link_libraries(nximport PRIVATE Threads::Threads ZLIB::ZLIB)
+  if(WIN32)
+    target_compile_definitions(nximport PRIVATE NXIMPORT_BUILDING_DLL)
+    target_link_options(nximport PRIVATE -static-libgcc -Wl,-Bstatic -lpthread -lz -Wl,-Bdynamic)
   endif()
   add_executable(nximport_cli ${CMAKE_CURRENT_SOURCE_DIR}/nximport_cli.c ${NXIMPORT_SOURCES})   # the sources themselves: its ncainfo command uses the internals
   target_include_directories(nximport_cli PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -60,6 +64,14 @@ else()
   enable_testing()
   add_test(NAME crypto_test COMMAND crypto_test)
   add_test(NAME lz4_test COMMAND lz4_test)
+  add_executable(direct_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/direct_test.c ${NXIMPORT_SOURCES})
+  target_include_directories(direct_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(direct_test PRIVATE Threads::Threads ZLIB::ZLIB)
+  target_compile_options(direct_test PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -Wno-misleading-indentation)
+  if(WIN32)
+    target_link_options(direct_test PRIVATE -static)
+  endif()
+  add_test(NAME direct_test COMMAND direct_test)
   if(NOT WIN32)
     add_executable(font_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/font_test.c ${NXIMPORT_SOURCES})
     target_include_directories(font_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -79,7 +91,27 @@ else()
     target_include_directories(ncz_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(ncz_test PRIVATE Threads::Threads ZLIB::ZLIB ${CMAKE_DL_LIBS})
     target_compile_options(ncz_test PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -Wno-misleading-indentation)
+    target_compile_definitions(ncz_test PRIVATE NX_TEST_HOOKS)   # nx_ncz_test_unlinked_refuses (issue #829)
     add_test(NAME ncz_test COMMAND ncz_test)
+    # A plain NCA checked against its own hash layers (nx_verify.c, GitHub issue #561): the fixture's dumps with IVFC and PFS0 hash layers import, every block
+    # of the patched RomFS is checked, and damaged copies (cut short, a byte flipped in the base, the update, a hash level, an fs header) are refused; no game data
+    add_executable(verify_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/verify_test.c ${NXIMPORT_SOURCES})
+    target_include_directories(verify_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(verify_test PRIVATE Threads::Threads ZLIB::ZLIB ${CMAKE_DL_LIBS})
+    target_compile_options(verify_test PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -Wno-misleading-indentation)
+    add_test(NAME verify_test COMMAND verify_test)
+    # what goes into a .nup by the player's choice (nximport_write_nup_take, issue #867): tests/take_test.c, over the same dumps
+    add_executable(take_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/take_test.c ${NXIMPORT_SOURCES})
+    target_include_directories(take_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(take_test PRIVATE Threads::Threads ZLIB::ZLIB ${CMAKE_DL_LIBS})
+    target_compile_options(take_test PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -Wno-misleading-indentation)
+    add_test(NAME take_test COMMAND take_test)
+    # keys a prod.keys derives from its master keys (issue #1427): a DLC whose meta NCA is of a key generation the file does not list; no game data
+    add_executable(keys_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/keys_test.c ${NXIMPORT_SOURCES})
+    target_include_directories(keys_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(keys_test PRIVATE Threads::Threads ZLIB::ZLIB ${CMAKE_DL_LIBS})
+    target_compile_options(keys_test PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -Wno-misleading-indentation)
+    add_test(NAME keys_test COMMAND keys_test)
     # A game card's XCI with update, normal, secure and logo partitions (GitHub issue #280): the game is taken from secure only; no game data
     add_executable(xci_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/xci_test.c ${NXIMPORT_SOURCES})
     target_include_directories(xci_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

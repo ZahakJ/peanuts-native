@@ -6,7 +6,7 @@ import java.util.List;
 
 /**
  * The in-app updater's decisions (UpdateCheck) on the JVM (no Android): version numbers and their order, the release it picks (drafts, pre-releases, tags that are
- * not vX.Y.Z, releases without an APK, the list's order), the asset digest, the cache-busting of the list's URL and the popup's notes. Run by dm/tools/tests/test_android_update.py; prints "ok &lt;n&gt;"
+ * not vX.Y.Z or vX.Y.Z.W, releases without an APK, the list's order), the asset digest, the cache-busting of the list's URL and the popup's notes. Run by dm/tools/tests/test_android_update.py; prints "ok &lt;n&gt;"
  * and exits 0, or the first failure and exits 1.
  */
 public final class UpdateCheckJvmTest {
@@ -209,7 +209,12 @@ public final class UpdateCheckJvmTest {
         eq(null, v(UpdateCheck.tagVersion("v0.1.3-1a")), "PEANUTS: a suffix with a letter");
         eq(null, v(UpdateCheck.tagVersion("v0.1")), "two parts");
         eq(null, v(UpdateCheck.tagVersion("nightly")), "name");
-        eq(null, v(UpdateCheck.tagVersion("v0.1.4.1")), "four parts");
+        eq("0.1.4.1", v(UpdateCheck.tagVersion("v0.1.4.1")), "PEANUTS: four parts, a hotfix");
+        eq("0.1.11.1", v(UpdateCheck.tagVersion("v0.1.11.1-1")), "PEANUTS: a hotfix with a numeric suffix");
+        eq("0.1.11", v(UpdateCheck.tagVersion("v0.1.11.0")), "PEANUTS: hotfix 0 is the release itself");
+        eq(null, v(UpdateCheck.tagVersion("v0.1.11.1.1")), "PEANUTS: five parts");
+        eq(null, v(UpdateCheck.tagVersion("v0.1.11-1.1")), "PEANUTS: a hotfix after the suffix");
+        eq(null, v(UpdateCheck.tagVersion("v0.1.11.")), "PEANUTS: a dot alone");
         eq(null, v(UpdateCheck.tagVersion("")), "empty");
         eq(null, v(UpdateCheck.tagVersion(null)), "null");
         eq("0.1.3", v(UpdateCheck.appVersion("0.1.3")), "app version");
@@ -220,6 +225,58 @@ public final class UpdateCheckJvmTest {
         eq(1, Integer.signum(UpdateCheck.compare(UpdateCheck.tagVersion("v1.0.0"), UpdateCheck.tagVersion("v0.99.99"))), "major first");
         eq(-1, Integer.signum(UpdateCheck.compare(UpdateCheck.tagVersion("v0.2.0"), UpdateCheck.tagVersion("v0.10.0"))), "minor numeric");
         eq(0, UpdateCheck.compare(UpdateCheck.tagVersion("v0.1.3"), UpdateCheck.appVersion("0.1.3")), "equal");
+        // PEANUTS: hotfixes (vX.Y.Z.W) and the "-<number>" that is no part of a version
+        eq("0.1.11.1", v(UpdateCheck.appVersion("0.1.11.1")), "PEANUTS: a hotfix app");
+        eq("0.1.11.2", v(UpdateCheck.appVersion("0.1.11.2-test")), "PEANUTS: a hotfix app with a suffix");
+        String[] order = {"v0.1.10-1", "v0.1.11-1", "v0.1.11.1", "v0.1.11.2-1", "v0.1.11.10", "v0.1.12-1", "v0.2.0-1", "v0.2.0.1", "v0.10.0", "v1.0.0"};
+        for (int i = 0; i + 1 < order.length; i++)
+            eq(-1, Integer.signum(UpdateCheck.compare(UpdateCheck.tagVersion(order[i]), UpdateCheck.tagVersion(order[i + 1]))), "PEANUTS: " + order[i] + " below " + order[i + 1]);
+        eq(0, UpdateCheck.compare(UpdateCheck.tagVersion("v0.1.11-2"), UpdateCheck.appVersion("0.1.11")), "PEANUTS: -2 does not count");
+        eq(0, UpdateCheck.compare(UpdateCheck.tagVersion("v0.1.11.1-3"), UpdateCheck.tagVersion("v0.1.11.1")), "PEANUTS: nor on a hotfix");
+        eq(0, UpdateCheck.compare(UpdateCheck.tagVersion("v0.1.11.0"), UpdateCheck.appVersion("0.1.11")), "PEANUTS: a missing fourth number is 0");
+        int[] p11 = UpdateCheck.appVersion("0.1.11"), p111 = UpdateCheck.appVersion("0.1.11.1");
+        eq("v0.1.11.1", pick(p11, rel("v0.1.11-1", false, true, apk("v0.1.11-1")), rel("v0.1.11.1", false, true, apk("v0.1.11.1"))), "PEANUTS: 0.1.11 is offered its hotfix");
+        eq("v0.1.11.1-1", pick(p11, rel("v0.1.11.1-1", false, true, apk("v0.1.11.1-1"))), "PEANUTS: the hotfix with a suffix too");
+        eq(null, pick(p11, rel("v0.1.11-2", false, true, apk("v0.1.11-2"))), "PEANUTS: 0.1.11 is not offered v0.1.11-2");
+        eq(null, pick(p111, rel("v0.1.11.1", false, true, apk("v0.1.11.1")), rel("v0.1.11-1", false, true, apk("v0.1.11-1"))), "PEANUTS: 0.1.11.1 is up to date");
+        eq("v0.1.12-1", pick(p111, rel("v0.1.11.1", false, true, apk("v0.1.11.1")), rel("v0.1.12-1", false, true, apk("v0.1.12-1"))), "PEANUTS: and is offered 0.1.12");
+        eq("v0.1.11.2", pick(UpdateCheck.appVersion("0.1.10"), rel("v0.1.11.2", false, true, apk("v0.1.11.2")), rel("v0.1.11-1", false, true, apk("v0.1.11-1"))), "PEANUTS: this code takes the highest, a hotfix too");
+        // PEANUTS: Beta updates (pick's beta): off, a pre-release is left out and the newest full release wins; on, it counts; a draft never does
+        List<UpdateCheck.Release> chan = Arrays.asList(rel("v0.1.12-1", false, true, apk("v0.1.12-1")), rel("v0.1.11.1", false, false, apk("v0.1.11.1")), rel("v0.1.13-1", true, false, apk("v0.1.13-1")));
+        UpdateCheck.Update b0 = UpdateCheck.pick(chan, p11, false), b1 = UpdateCheck.pick(chan, p11, true);
+        eq("v0.1.11.1", b0 == null ? null : b0.tag(), "PEANUTS: beta off: the full release, not the newer pre-release");
+        eq("v0.1.12-1", b1 == null ? null : b1.tag(), "PEANUTS: beta on: the pre-release");
+        eq(null, UpdateCheck.pick(chan.subList(0, 1), p11, false), "PEANUTS: beta off and only a pre-release: no update");
+        eq(null, UpdateCheck.pick(chan.subList(2, 3), p11, true), "PEANUTS: a draft not even with beta on");
+        UpdateCheck.Update all = UpdateCheck.pickAll(Arrays.asList(chan.subList(0, 1), chan.subList(1, 2)), p11, false);
+        eq("v0.1.11.1", all == null ? null : all.tag(), "PEANUTS: pickAll passes beta on");
+        // PEANUTS: the kits release (tag "kits", a pre-release: build kits, manifests, mod kits) is never an app update, not even with Beta updates on and an .apk in it
+        UpdateCheck.Release kitsRel = rel("kits", false, true, apk("kits"), new UpdateCheck.Asset("kits-0.1.11.tsv", "https://github.com/igawa6/peanuts-native/releases/download/kits/kits-0.1.11.tsv", 900, "sha256:" + HEX));
+        for (boolean beta : new boolean[] {true, false}) {
+            eq(null, UpdateCheck.pick(Arrays.asList(kitsRel, rel("modkits", false, true, apk("modkits")), rel("modkit-0100152000022000-ctgp", false, true, apk("modkit-0100152000022000-ctgp"))), p11, beta), "PEANUTS: kits and mod kit releases, beta " + beta);
+            UpdateCheck.Update withKits = UpdateCheck.pick(Arrays.asList(kitsRel, rel("v0.1.11.1", false, false, apk("v0.1.11.1"))), p11, beta);
+            eq("v0.1.11.1", withKits == null ? null : withKits.tag(), "PEANUTS: beside the kits release the app release wins, beta " + beta);
+        }
+        eq("v0.1.12-1", pick(p11, chan.get(0)), "the two-argument pick (Banana Native's, every release a pre-release) still takes pre-releases");
+        // PEANUTS: ownBeta: whether the version that runs is listed as a pre-release (the update page says "a beta"); a draft and other versions do not count
+        int[] p12 = UpdateCheck.appVersion("0.1.12");
+        eq(true, UpdateCheck.ownBeta(Arrays.asList(chan), p12), "PEANUTS: 0.1.12 runs a beta");
+        eq(false, UpdateCheck.ownBeta(Arrays.asList(chan), p111), "PEANUTS: 0.1.11.1 runs a full release");
+        eq(false, UpdateCheck.ownBeta(Arrays.asList(chan), p11), "PEANUTS: a version the sources do not list is no beta");
+        eq(false, UpdateCheck.ownBeta(Arrays.asList(chan), UpdateCheck.appVersion("0.1.13")), "PEANUTS: a draft is not counted");
+        eq(false, UpdateCheck.ownBeta(Arrays.asList(Arrays.asList(rel("v0.1.12-1", false, false, apk("v0.1.12-1")))), p12), "PEANUTS: promoted, the same tag is no beta any more");
+        eq(true, UpdateCheck.ownBeta(Arrays.asList(null, chan), p12), "PEANUTS: a source that failed is passed over");
+        eq(false, UpdateCheck.ownBeta(null, p12), "PEANUTS: no lists");
+        eq(false, UpdateCheck.ownBeta(Arrays.asList(chan), null), "PEANUTS: no version");
+        // PEANUTS: the released apps' own tag patterns (git show v0.1.1, v0.1.2: no suffix; v0.1.3-1 to v0.1.10-1: "-<number>"), each matched whole (matches()):
+        // a hotfix tag is no release to any of them, so none offers it or opens its page (0.1.1 and 0.1.2 close on that page on Android 13 and older)
+        java.util.regex.Pattern bare = java.util.regex.Pattern.compile("[vV]?(\\d{1,6})\\.(\\d{1,6})\\.(\\d{1,6})"), dash = java.util.regex.Pattern.compile("[vV]?(\\d{1,6})\\.(\\d{1,6})\\.(\\d{1,6})(?:-\\d{1,4})?");
+        for (String t : new String[] {"v0.1.11.1", "v0.1.11.1-1", "0.1.11.1"}) {
+            eq(false, bare.matcher(t).matches(), "PEANUTS: 0.1.1 and 0.1.2 do not see " + t);
+            eq(false, dash.matcher(t).matches(), "PEANUTS: 0.1.3 to 0.1.10 do not see " + t);
+        }
+        eq(false, bare.matcher("v0.1.11-1").matches(), "PEANUTS: nor v0.1.11-1 (0.1.1 and 0.1.2)");
+        eq(true, dash.matcher("v0.1.11-1").matches(), "PEANUTS: which 0.1.3 to 0.1.10 take");
 
         // picking
         int[] cur = UpdateCheck.appVersion("0.1.3");
@@ -293,6 +350,20 @@ public final class UpdateCheckJvmTest {
         eq(false, UpdateCheck.allowedImage("ftp://github.com/x.png", ighub), "no other scheme");
         eq(false, UpdateCheck.allowedImage(null, ighub), "null url");
         eq(false, UpdateCheck.allowedImage("https://github.com/x.png", null), "null source");
+        // PEANUTS begin: a GitHub attachment's redirect to GitHub's own storage, and nothing else of that host
+        String att = "https://github.com/user-attachments/assets/1234", store = "https://" + UpdateCheck.GITHUB_ATTACHMENTS + "/1/x.webp?X-Amz-Signature=1";
+        eq(true, UpdateCheck.allowedImageRedirect(null, att, ighub), "the attachment");
+        eq(true, UpdateCheck.allowedImageRedirect(att, store, ighub), "its storage");
+        eq(false, UpdateCheck.allowedImageRedirect(null, store, ighub), "the storage named directly");
+        eq(false, UpdateCheck.allowedImage(store, ighub), "not in a body");
+        eq(false, UpdateCheck.allowedImageRedirect("https://github.com/a/b/raw/x.png", store, ighub), "not from another page of github.com");
+        eq(false, UpdateCheck.allowedImageRedirect("https://raw.githubusercontent.com/user-attachments/assets/1", store, ighub), "not from another host");
+        eq(false, UpdateCheck.allowedImageRedirect(att, "https://evil.s3.amazonaws.com/x.png", ighub), "not another bucket");
+        eq(false, UpdateCheck.allowedImageRedirect(att, store.replace("https", "http"), ighub), "no cleartext");
+        eq(false, UpdateCheck.allowedImageRedirect(att, "https://" + UpdateCheck.GITHUB_ATTACHMENTS + "@evil.org/x.png", ighub), "no user part");
+        eq(false, UpdateCheck.allowedImageRedirect(att, "https://" + UpdateCheck.GITHUB_ATTACHMENTS + ":8443/x.png", ighub), "no other port");
+        eq(false, UpdateCheck.allowedImageRedirect("https://git.eden-emu.dev/user-attachments/assets/1", store, iforge), "not Forgejo's");
+        // PEANUTS end
         eq("117.7 MB", UpdateCheck.mb(123456789), "size text");
 
         System.out.println("ok " + n);

@@ -278,20 +278,22 @@ static void scan_poll(void) {
 }
 
 // ---- snapshot ----
+// The next write position after snprintf returned n at p: a line that did not fit leaves p on the buffer's last byte (its terminator), so later lines are dropped
+static char *snap_adv(char *p, char *e, int n) { return n < 0 ? p : (size_t)n >= (size_t)(e - p) ? e - 1 : p + n; }
 static void refresh(void) {
     load_chains();
     for (int i = 0; i < g_nchains; i++) read_chain(&g_chains[i]);
     scan_poll();
     module_t *main_mod = module_named("main");
     char *p = g_snapshot, *e = g_snapshot + sizeof g_snapshot;
-    p += snprintf(p, e - p, "frames=%" PRIu64 "\nbuild=%s\nmain=%#" PRIx64 "\nchains=%s\n", g_frames, dm_main_build(), main_mod ? (uint64_t)(uintptr_t)main_mod->base : 0, g_file_state);
-    for (int i = 0; i < g_nchains && p < e; i++) p += snprintf(p, e - p, "%s=%s\n", g_chains[i].name, g_chains[i].value);
-    if (g_rt) { char st[256]; pn_rt_status(g_rt, st, sizeof st); p += snprintf(p, e - p, "rt=%s\n", st); }   // also in logcat on each page change via the runtime's own log
+    p = snap_adv(p, e, snprintf(p, (size_t)(e - p), "frames=%" PRIu64 "\nbuild=%s\nmain=%#" PRIx64 "\nchains=%s\n", g_frames, dm_main_build(), main_mod ? (uint64_t)(uintptr_t)main_mod->base : 0, g_file_state));
+    for (int i = 0; i < g_nchains && p < e - 1; i++) p = snap_adv(p, e, snprintf(p, (size_t)(e - p), "%s=%s\n", g_chains[i].name, g_chains[i].value));
+    if (g_rt) { char st[256]; pn_rt_status(g_rt, st, sizeof st); if (p < e - 1) p = snap_adv(p, e, snprintf(p, (size_t)(e - p), "rt=%s\n", st)); }   // also in logcat on each page change via the runtime's own log
     if (pthread_mutex_trylock(&g_scan_mu) == 0) {   // a running scan keeps its lines until it is done
-        p += snprintf(p, e - p, "scan=%s\n", g_scan_state);
-        for (int i = 0; i < g_scan_nlines && p < e; i++) p += snprintf(p, e - p, "cand%d=%s\n", i, g_scan_lines[i]);
+        if (p < e - 1) p = snap_adv(p, e, snprintf(p, (size_t)(e - p), "scan=%s\n", g_scan_state));
+        for (int i = 0; i < g_scan_nlines && p < e - 1; i++) p = snap_adv(p, e, snprintf(p, (size_t)(e - p), "cand%d=%s\n", i, g_scan_lines[i]));
         pthread_mutex_unlock(&g_scan_mu);
-    } else p += snprintf(p, e - p, "scan=%s\n", g_scan_state);
+    } else if (p < e - 1) p = snap_adv(p, e, snprintf(p, (size_t)(e - p), "scan=%s\n", g_scan_state));
 }
 
 void peanuts_tick(void) {
@@ -404,11 +406,14 @@ static void rt_orig_load(uint64_t main_base) {
     g_or = r; g_orig = b; g_or_lo = r[0].a; g_or_hi = r[n - 1].a + r[n - 1].len; g_nor = n;
     __android_log_print(ANDROID_LOG_INFO, "peanuts", "companion: main's code is read as its file has it (%d rewritten runs, %u bytes from main.orig.bin)", n, pos);
 }
+static int orig_first_after(uint64_t addr) {   // the first rewritten run that ends after addr (g_nor when none does)
+    int lo = 0, hi = g_nor;
+    while (lo < hi) { int mid = (lo + hi) / 2; if (g_or[mid].a + g_or[mid].len <= addr) lo = mid + 1; else hi = mid; }
+    return lo;
+}
 static void rt_orig_apply(uint64_t addr, uint8_t *buf, size_t len) {
     if (!g_nor || addr >= g_or_hi || addr + len <= g_or_lo) return;
-    int lo = 0, hi = g_nor;   // the first run that ends after addr
-    while (lo < hi) { int mid = (lo + hi) / 2; if (g_or[mid].a + g_or[mid].len <= addr) lo = mid + 1; else hi = mid; }
-    for (int i = lo; i < g_nor && g_or[i].a < addr + len; i++) {
+    for (int i = orig_first_after(addr); i < g_nor && g_or[i].a < addr + len; i++) {
         uint64_t a = g_or[i].a > addr ? g_or[i].a : addr, b = g_or[i].a + g_or[i].len < addr + len ? g_or[i].a + g_or[i].len : addr + len;
         memcpy(buf + (a - addr), g_orig + g_or[i].pos + (a - g_or[i].a), (size_t)(b - a));
     }
@@ -418,8 +423,7 @@ static int rt_code_rewritten(void *u, uint64_t addr, size_t len) {
     (void)u;
     if (!g_nor) return 1;
     if (addr >= g_or_hi || addr + len <= g_or_lo) return 0;
-    int lo = 0, hi = g_nor;
-    while (lo < hi) { int mid = (lo + hi) / 2; if (g_or[mid].a + g_or[mid].len <= addr) lo = mid + 1; else hi = mid; }
+    int lo = orig_first_after(addr);
     return lo < g_nor && g_or[lo].a < addr + len;
 }
 // The game's heap for a module's get_heap_begin (Pokemon Sword's companion reads everything from the heap's start)
@@ -847,7 +851,7 @@ static void rt_start(void) {
 static inline uint32_t swz(uint32_t p) { return (p & 0xff00ff00u) | ((p >> 16) & 0xffu) | ((p & 0xffu) << 16); }
 static void rt_ui_rect(uint32_t w, uint32_t h, const uint32_t *px, int x0, int y0, int rw, int rh) {
     pthread_mutex_lock(&g_frame_mu);
-    if (w != g_frame_w || h != g_frame_h) { free(g_frame); g_frame = malloc((size_t)w * h * 4); g_frame_w = w; g_frame_h = h; x0 = 0; y0 = 0; rw = (int)w; rh = (int)h; }
+    if (w != g_frame_w || h != g_frame_h) { free(g_frame); g_frame = malloc((size_t)w * h * 4); g_frame_w = g_frame ? w : 0; g_frame_h = g_frame ? h : 0; x0 = 0;   /* a failed allocation is tried again at the next publish */ y0 = 0; rw = (int)w; rh = (int)h; }
     if (g_frame) {
         if (x0 < 0) { rw += x0; x0 = 0; } if (y0 < 0) { rh += y0; y0 = 0; }
         if (x0 + rw > (int)w) rw = (int)w - x0; if (y0 + rh > (int)h) rh = (int)h - y0;

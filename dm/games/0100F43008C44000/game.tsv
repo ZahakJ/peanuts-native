@@ -46,34 +46,22 @@ shader_note	Pokémon Legends: Z-A shaders
 # PEANUTS: prefer installed Turnip on the Thor GPU and Qualcomm driver that aborted in the opening (README.md, AYN Thor).
 recommend	gpu.device=0x43050a01,driver.id=8,driver.version=0x802a4035	driver=18
 
-# PEANUTS begin: use the elapsed SDK tick for Trinity's per-frame nanosecond period.
+# PEANUTS begin: use a constant/discrete host-supplied nanosecond period for Trinity (avoids Havok hair/collision jitter from raw GetSystemTick deltas).
 # The five-period table is copied to private writable storage. Its four fallback periods stay stock.
-# The first tick uses the selected cap. A long pause is bounded by the slowest stock period.
+# The code cave copies the host-maintained period at d0x30 (step_ticks_u32) into entry 0 and selects index 0.
 present_interval	display
+# PEANUTS: the "Experimental" badge and note on the frame rate cap stay: the period now follows the cap (#1247), but frame-counted movement (ladders, dodge, dash) is
+# reported wrong above 30 (GitHub issues #373, #588, #632, #634). With fps_limit set, this row only adds the badge and note (Prefs.presentOnly). The default stays 30.
+fps_limit_present	1
 fps_limit	30
 fps_limit_max	120
 fps_memory	b1f12fd919eae86ab8a978317677e64b	step_ticks_u32	%0x30	1	1000000000:1
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x0	-	u0x3160900
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x4	-	p9:0x0
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x8	-	2a1540f9
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0xc	-	201500f9
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x10	-	0b000acb
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x14	-	2c4e80d2
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x18	-	6b7d0c9b
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x1c	-	8c0180d2
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x20	-	6b09cc9a
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x24	-	2c3140b9
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x28	-	5f0100f1
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x2c	-	8b018b9a
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x30	-	2c1140f9
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x34	-	7f010ceb
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x38	-	6b318c9a
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x3c	-	4b0000b5
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x40	-	2b0080d2
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x44	-	2b0100f9
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x48	-	f4031f2a
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x4c	-	f6031f2a
-fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x50	-	t0x1b296e8
+fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x0	-	p9:0x0
+fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x4	-	2c3140b9
+fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x8	-	2c0100f9
+fps_plan	b1f12fd919eae86ab8a978317677e64b	c0xc	-	f4031f2a
+fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x10	-	f6031f2a
+fps_plan	b1f12fd919eae86ab8a978317677e64b	c0x14	-	t0x1b296e8
 fps_plan	b1f12fd919eae86ab8a978317677e64b	m0x1b296d8	3481c039	b0x0
 fps_plan	b1f12fd919eae86ab8a978317677e64b	m0x1b296f8	682240f9	t0x1b29738
 fps_plan	b1f12fd919eae86ab8a978317677e64b	m0x11304c	09940190	p9:0x0

@@ -8,8 +8,10 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -30,10 +32,12 @@ public final class CheatImportUi {
     private CheatImportUi() {}
 
     public static final int REQ_FILE = CheatsBridge.REQ_FILE, REQ_FOLDER = CheatsBridge.REQ_FOLDER;   // the cheat rows' codes: this page replaces those rows
+    private static final int REQ_SAVE = 93;
     private static boolean waiting;   // a pick of this page is open (the rows' sheet uses the same codes)
+    private static String saving;     // the source whose zip the open picker is for
 
     /** Add: a file or a folder */
-    static void add(Activity a, String titleId) {
+    public static void add(Activity a, String titleId) {
         LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
         AlertDialog[] d = new AlertDialog[1];
@@ -57,8 +61,47 @@ public final class CheatImportUi {
         catch (android.content.ActivityNotFoundException e) { Toast.makeText(a, "This device has no file picker.", Toast.LENGTH_LONG).show(); }
     }
 
-    /** LibrarySettings.result (PEANUTS: Mods & Cheats' pickers, asked before CheatsBridge's): true when the request was Add's, the one this page started */
+    /** A source's sheet › Save as a ZIP: the system's file picker makes the file, named as the source so an import names it the same ({@link #save}) */
+    static void saveZip(Activity a, CheatSources.Source s) {
+        saving = s.id;
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
+                .putExtra(Intent.EXTRA_TITLE, s.name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "-") + ".zip");
+        try { a.startActivityForResult(i, REQ_SAVE); }
+        catch (android.content.ActivityNotFoundException e) { Toast.makeText(a, "This device has no file picker.", Toast.LENGTH_LONG).show(); }
+    }
+
+    /** The zip is made whole before the picked file is opened, so a source that cannot be read leaves no half zip */
+    private static void save(Activity a, Uri to) {
+        CheatsPage.Game g = CheatsPage.shown();
+        CheatSources.Source s = g == null || saving == null ? null : CheatSources.find(CheatsBridge.folder(a, g.titleId), saving);
+        saving = null;
+        if (s == null) { Toast.makeText(a, "Not saved. Open the game's Mods & Cheats again and save once more.", Toast.LENGTH_LONG).show(); return; }
+        android.content.Context app = a.getApplicationContext();
+        new Thread(() -> {
+            String msg;
+            ByteArrayOutputStream zip = new ByteArrayOutputStream();
+            try {
+                int n = CheatSources.exportSource(zip, g.titleId, s);
+                try (OutputStream os = app.getContentResolver().openOutputStream(to, "wt")) {
+                    if (os == null) throw new IOException("the folder took no file");
+                    zip.writeTo(os);
+                }
+                msg = "Saved " + CheatsPage.count(n, "file") + " of " + s.name + ".";
+            } catch (IOException | RuntimeException e) {
+                android.util.Log.w("peanuts", "cheats: save a source: " + e);
+                msg = "Not saved: the file could not be written. " + s.name + " is as it was.";
+            }
+            String fm = msg;
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> Toast.makeText(app, fm, Toast.LENGTH_LONG).show());
+        }, "peanuts-cheats-save").start();
+    }
+
+    /** LibrarySettings.result (PEANUTS: Mods & Cheats' pickers, asked before CheatsBridge's): true when the request was Add's or Save's, the ones this page started */
     public static boolean result(Activity a, int request, int result, Intent data) {
+        if (request == REQ_SAVE) {
+            if (result == Activity.RESULT_OK && data != null && data.getData() != null) save(a, data.getData());
+            return true;
+        }
         if (request != REQ_FILE && request != REQ_FOLDER || !waiting) return false;
         waiting = false;
         if (result != Activity.RESULT_OK || data == null || data.getData() == null) return true;

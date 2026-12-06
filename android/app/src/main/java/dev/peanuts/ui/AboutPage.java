@@ -33,7 +33,7 @@ import dev.nxnative.android.R;
  * cracked, the app's own peanut cracked open (CrackedPeanut) over the count.</li>
  * <li>Games: the games this version includes (the game catalog, peanuts/games.json, copied into the app as a raw resource), All, the ones new in this
  * version and the ones with a companion, each a card with its letter, name, version and tag.</li>
- * <li>Credits: the makers of the three projects, and the contributors, davdxpx first (AboutData).</li>
+ * <li>Credits: the makers of the three projects, and up to ten contributors, the rest behind Everyone on GitHub (AboutData).</li>
  * <li>Licenses: what Peanuts Native is built on and what it carries, each opening its page or notice.</li>
  * </ul>
  * The tab and the Games filter are kept while the app runs. Upstream's own About card (its build tag, "Bananas Popped" and list of games) is left out:
@@ -88,7 +88,7 @@ final class AboutPage {
         LinearLayout info = new LinearLayout(a);
         info.setOrientation(LinearLayout.VERTICAL);
         LinearLayout top = PUi.row(a);
-        top.addView(PUi.badge(a, 68));
+        top.addView(Themes.badge(a, 68));
         LinearLayout names = new LinearLayout(a);
         names.setOrientation(LinearLayout.VERTICAL);
         names.setPadding(PUi.dp(a, 14), 0, 0, 0);

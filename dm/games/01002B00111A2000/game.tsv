@@ -53,12 +53,17 @@ fps_target	60
 fps_hold	off
 # PEANUTS: Android offers Game owned, 30 and 60 only: the frame step takes DM_FPS_TARGET 0, 30 or 60 (20 and 15 fell back to the game's own 30). Thor, Turnip:
 # the stubs' vsync counter gave game speed 0.99 at the 60 cap (59.5 updates a second while battle presents ran 46-56 fps) and 1.00 at the 30 cap
+# PEANUTS: measured before the clock stub stepped by the measured time (2026-11-25); that counter now follows wall time and reads about 1.00 by construction, so it is no speed check
 fps_limit	60
 fps_modes	30,60
 # KTGL binds whole mesh pools (up to ~590,000 vertices) and its soldiers' Half2 / Short2 attributes feed integer shader inputs, which the replay converts on the CPU:
 # over the bound ranges that was millions of vertices a frame in battle (26 fps at any target on the Mac); only over the vertices each draw reads. Shadow vertex inputs
 # (nvn_mtl.m vin_on) now take those attributes on the GPU; this still serves the draws that keep the CPU conversion (transform feedback, DM_NVN_VCONV_CPU=1)
 vconv_range	on
+# PEANUTS: Android: the clustered lighting stores its light list (a 4 MB buffer texture the lit draws read through an image binding) from a dispatch through a storage
+# buffer bound with a size, in the same submission. Read as the row image of the CPU's bytes, it held leftover memory in the save menu's first frame and the GPU timed out
+# at 60 fps on an AYN Thor with Turnip (7 of 12 quick entries to the menu on dev; 0 of 12 with the key; README.md). DM_VK_SB_GW still overrides it
+sb_gw	on
 
 # ---- Shader split ----
 shader_groups	/asset/system.rdb=system /asset/MaterialEditor.rdb=material /asset/FieldEditor4.rdb=field /asset/CharacterEditor.rdb=character /asset/EventMaker3.rdb=event /asset/ScreenLayout.rdb=layout /asset/RRPreview.rdb=preview /asset/KIDSSystemResource.rdb=kids

@@ -603,7 +603,7 @@ void nvn_cap_present(const tex_t *t, const int crop[4]) {
     if (t) { p.tex = cap_tex_obj(t); cap_flush_objs(g_cap_cur_submit); cap_reg_write(g_cap_cur_submit); }
     if (crop) memcpy(p.crop, crop, sizeof p.crop);
     p.frame = (uint32_t)g_cap_frame;
-    if (!t || !vcap_digest(t, p.sha256, &p.bytes, &p.width, &p.height, &p.pixfmt, png, vka_origin_ll(), &px)) cap_fail("the presented texture could not be read back");
+    if (!t || !vcap_digest(t, p.sha256, &p.bytes, &p.width, &p.height, &p.pixfmt, png, vka_present_origin_ll(), &px)) cap_fail("the presented texture could not be read back");   // PEANUTS: the presented window's origin
     g_cap_ns += now_ns() - t0; p.capture_ms = g_cap_ns / 1e6;
     cap_put(&g_cap_w, CAP_PRES, g_cap_cur_submit, &p, sizeof p, 0);
     if (px.n) cap_put(&g_cap_w, CAP_LPIX, g_cap_cur_submit, px.p, px.n, 0);

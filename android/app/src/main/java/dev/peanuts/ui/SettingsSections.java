@@ -53,62 +53,68 @@ public final class SettingsSections {
 
     public static final List<Section> ALL = Collections.unmodifiableList(java.util.Arrays.asList(
             new Section("library", "Library", "library", "Where the app finds your games, the space they take and the time you played.",
-                    new Group("Folders", r("Game folder", "folder"), r("Update and DLC folder", "update"), r("Build folder", "build"), r("Add folder", "add"),
+                    new Group("Folders", r("Game folder", "folder-games"), r("Update and DLC folder", "addons"), r("Build folder", "folder-build"), r("Frontend pictures", "picture"), r("Frontend folder", "external"), r("Add folder", "add"),
                             r("Folders", "folder"), r("Rescan", "search")),
-                    new Group("Space", r("Free up space", "trash"), r("Storage", "storage")),
+                    new Group("Builds", r("Only while charging", "battery"), r("Overnight", "sleep")),
+                    new Group("Space", r("Load NSP / XCI directly", "storage"), r("Free up space", "trash"), r("Storage", "storage")),
                     new Group("Play time", r("Played", "clock"))),
             new Section("console", "Console", "console", "What games find on a console of their own: its keys, its firmware and its clock.",
-                    new Group("Keys and firmware", r("Keys", "key"), r("Firmware", "driver")),
+                    new Group("Keys and firmware", r("Keys", "key"), r("Firmware", "firmware")),
                     new Group("Clock", r("Time of day", "clock"))),
             new Section("graphics", "Graphics", "driver", DEFAULTS,
                     new Group("Driver", r("GPU driver", "driver")),
-                    new Group("Picture", r("Console mode", "game"), r("Resolution", "search"), r("Resolution scale", "search"), r("Upscaler", "search"),
-                            r("FSR sharpness", "search"), r("CRT filter", "screen-landscape"), r("Dynamic resolution", "gauge")),
-                    new Group("Speed", r("Frame rate cap", "gauge"), r("Frame generation", "gauge"), r("Use fast cores", "gauge"), r("Overlay", "list"))),
+                    new Group("Picture", r("Console mode", "docked"), r("Resolution", "resolution"), r("Resolution scale", "scale"), r("Upscaler", "upscale"),
+                            r("FSR sharpness", "contrast"), r("CRT filter", "crt"), r("CRT filter on the bottom screen", "crt"), r("Dynamic resolution", "dynamic")),
+                    new Group("Speed", r("Frame rate cap", "gauge"), r("Frame generation", "frame-gen"), r("Use fast cores", "cores"), r("Overlay", "list"))),
             new Section("controls", "Controls", "controller", DEFAULTS,
-                    new Group("Buttons", r("Button mapping", "controller")),
-                    new Group("Touch", r("On-screen controls", "game"), r("Show / hide button", "game")),
-                    new Group("Controller", r("Controller: in-game panel", "controller"), r("Quick menu button", "controller"), r("Rumble", "controller"))),
-            new Section("screens", "Screens", "companion", "What each screen shows, and when the screen stays on.",
-                    new Group("Second screen", r("Bottom screen", "companion"), r("Games without a companion", "screens-cover"), r("Swap screens", "swap-off"),
-                            r("Dual-screen companions", "companion")),
+                    new Group("Buttons", r("Button mapping", "buttons")),
+                    new Group("Touch", r("On-screen controls", "touch-controls"), r("Show / hide button", "eye")),
+                    new Group("Controller", r("Controller: in-game panel", "controller"), r("Quick menu button", "menu"), r("Rumble", "rumble"))),
+            // Screens: a device without a second screen builds no row of Second screen (LibrarySettings), so the group is not there (ScreensCard names its rows)
+            new Section("screens", "Screens", "companion", "What each screen shows, where the companion goes, and when the screen stays on.",
+                    new Group("Second screen", r("Bottom screen", "companion"), r("Games without a companion", "screens-cover"), r("Swap screens", "swap-off")),
+                    new Group("Companion", r("Companion beside the game", "beside"), r("Companion on a TV", "tv-companion"), r("Dual-screen companions", "companion")),
                     new Group("TV", r("TV and monitors", "tv")),
                     new Group("Display", r("Screen rotation", "screen-landscape"), r("Keep the screen on while preparing", "awake"))),
-            new Section("users", "Users", "user", "Who plays, and the Miis games can use.",
+            new Section("users", "Users", "user", "Who plays, and the Miis and amiibo games can use.",
                     new Group("Users", r("Users", "user")),
-                    new Group("Miis", r("Miis", "user"))),
-            new Section("app", "App", "settings", "How the app feels, its in-game panel, and its updates.",
-                    new Group("Feel", r("Haptics", "controller"), r("Motion", "play")),
+                    new Group("Miis", r("Miis", "mii")),
+                    new Group("amiibo", r("amiibo", "amiibo"), r("amiibo pictures", "amiibo"))),
+            new Section("app", "App", "settings", "How the app looks and feels, its pop-ups, its in-game panel, and its updates.",
+                    new Group("Look", r("Home view", "library"), r("Theme", "contrast")),
+                    new Group("Feel", r("Haptics", "haptics"), r("Motion", "motion"), r("Sounds", "sound")),
+                    new Group("Pop-ups", r("Pop-ups", "info"), r("Pop-up place", "aim"), r("Pop-up time", "clock"), r("Pop-up size", "scale"),
+                            r("Pop-ups at once", "layers"), r("Pop-up sound", "sound")),
                     new Group("In-game panel", r("Mods tab", "mods")),
-                    new Group("Updates", r("Check for updates", "download")),
+                    new Group("Updates", r("App update", "download"), r("Check for updates", "update"), r("Changelog", "log"), r("Beta updates", "update"), r("Build kits", "kit"), r("Mod kits", "kit")),
                     new Group("Extras", r("Smooth Experience", "peanut"), r("Start screen", "play"), r("Preparing graphics notice", "hourglass"),
-                            r("Graphics driver notice", "driver"))),
+                            r("Graphics driver notice", "driver"), r("Play with other apps' sound", "audio"))),
             new Section("help", "Help", "info", "Checks for this device, the log, and answers to common questions.",
-                    new Group("Checks", r("Readiness check", "check"), r("Graphics self-test", "play")),
-                    new Group("Questions and logs", r("Questions and answers", "info"), r("Share log", "share"))),
-            new Section("developer", "Developer", "build", "For testing and for adb. Leave these as they are unless you were asked to change one.",
-                    new Group("Testing", r("Advanced", "settings"), r("Tester settings", "build"), r("ADB control (debug)", "build"), r("Developer view", "terminal"))),
+                    new Group("Checks", r("Readiness check", "check"), r("Graphics self-test", "self-test")),
+                    new Group("Questions and logs", r("Questions and answers", "question"), r("Share log", "share"))),
+            new Section("developer", "Developer", "developer", "For testing and for adb. Leave these as they are unless you were asked to change one.",
+                    new Group("Testing", r("Advanced", "settings"), r("Tester settings", "flask"), r("ADB control (debug)", "usb"), r("Developer view", "terminal"))),
             new Section("about", "About", "peanut", "The app, the games in it and the people who made it.")));
 
     /** What each section holds, in a few words: a tablet's tile of it (SettingsPage's hub) */
     private static final String[][] SUMMARY = {
             {"library", "Game, update and DLC folders, builds, space and play time"}, {"console", "Keys, firmware and the clock"},
             {"graphics", "GPU driver, picture and speed"}, {"controls", "Buttons, touch controls and the controller"},
-            {"screens", "Both screens, a TV, rotation, keeping the screen on"}, {"users", "Users and Miis"},
-            {"app", "Haptics, motion, the in-game panel, updates and Smooth Experience"},
+            {"screens", "Both screens, the companion, a TV, rotation, keeping the screen on"}, {"users", "Users, Miis and amiibo"},
+            {"app", "Home view, theme, haptics, motion, sounds, pop-ups, the in-game panel, updates, Smooth Experience and other apps' sound"},
             {"help", "Readiness check, self-test, log and answers"}, {"developer", "Advanced, tester settings, adb and Developer view"},
             {"about", "The app, its games, credits, licenses and Peanuts cracked"}};
 
-    /** A section's few words of what it holds; its line when there are none. twoScreens: the device has a second screen (Screens says so) */
-    public static String summary(Section s, boolean twoScreens) {
-        if (s.key.equals("screens") && !twoScreens) return "Rotation, a TV, keeping the screen on, and a second screen";
+    /** A section's few words of what it holds; its line when there are none. Screens' on a device without a second screen speaks of one screen */
+    public static String summary(Section s, DeviceScreens.Kind kind) {
+        if (s.key.equals("screens") && kind != DeviceScreens.Kind.TWO_SCREENS) return "The companion beside the game, a TV, rotation, keeping the screen on";
         for (String[] x : SUMMARY) if (x[0].equals(s.key)) return x[1];
         return s.line;
     }
 
-    /** A section's icon on this device: Screens shows two screens on a device with a second one, one screen on any other */
-    public static String icon(Section s, boolean twoScreens) {
-        return s.key.equals("screens") && !twoScreens ? "screen-landscape" : s.icon;
+    /** A section's icon on this device: Screens shows this kind of device (two screens, a phone, a tablet, a foldable, a handheld) */
+    public static String icon(Section s, DeviceScreens.Kind kind) {
+        return s.key.equals("screens") ? kind.icon : s.icon;
     }
 
     /**
@@ -119,9 +125,12 @@ public final class SettingsSections {
             {"Bottom screen", "On", "companion", "Off", "screens-android"},
             {"Games without a companion", "The game's cover", "screens-cover", "Stats", "gauge", "Android's", "screens-android", "Needs", "screens-android"},
             {"Swap screens", "On", "swap-on", "Off", "swap-off"},
+            {"Companion beside the game", "on", "beside", "off", "screen-landscape"},
+            {"Companion on a TV", "on", "tv-companion", "off", "tv"},
             {"Screen rotation", "Automatic", "screen-rotate", "Landscape", "screen-landscape"},
             {"Keep the screen on while preparing", "on", "awake", "off", "sleep"},
-            {"Console mode", "Docked", "docked", "Handheld", "console"}};
+            {"Console mode", "Docked", "docked", "Handheld", "console"},
+            {"Show / hide button", "on", "eye", "off", "eye-off"}};
 
     /** Whether the row's icon follows its value (BY_VALUE) */
     public static boolean followsValue(String title) {

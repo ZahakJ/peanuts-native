@@ -1,5 +1,6 @@
-// PNRT shim for Eden's core/perf_stats.h: the runtime 21 @perf.* source reads GetTotals(). The
-// host has no frame counters for the guest here (they stay at zero -> no @perf values published).
+// PNRT shim for Eden's core/perf_stats.h: the runtime 21 @perf.* source reads GetTotals(), which
+// returns the host's frame counters (PnShim::ReadPerfTotals over pn_host_perf_totals; zero, so no
+// @perf values, on a host that does not define it).
 #pragma once
 
 #include <chrono>
@@ -21,7 +22,6 @@ public:
         const auto t = PnShim::ReadPerfTotals();
         return {t.game_frames, t.system_frames, std::chrono::nanoseconds{t.frametime_ns}};
     }
-    Totals totals{};
 };
 
 } // namespace Core

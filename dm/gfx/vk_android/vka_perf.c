@@ -75,7 +75,8 @@ static void session_update(void) {   // g_mu held
     if (H.cfg_create && H.cfg_tids && H.cfg_target && H.cfg_pipeline && H.create_cfg && VKA_ENV("DM_VK_ADPF_PIPELINE", 1)) {
         void *c = H.cfg_create();
         if (c) { H.cfg_tids(c, g_tid, (size_t)g_nt); H.cfg_target(c, g_target); H.cfg_pipeline(c, 1);
-                 int r = H.create_cfg(H.get(), c, &g_s); if (r || !g_s) { static int n; if (n++ < 2) VRED("ADPF graphics pipeline session of %d threads not made (%d): a plain one", g_nt, r); g_s = NULL; } else pipe = 1;
+                 // PEANUTS(upstream-candidate): plain ADPF fallback is expected when the platform refuses the graphics-pipeline flag; real session creation failure still logs VRED below
+                 int r = H.create_cfg(H.get(), c, &g_s); if (r || !g_s) { static int n; if (n++ < 2) VLOG("ADPF graphics pipeline session of %d threads not made (%d): a plain one", g_nt, r); g_s = NULL; } else pipe = 1;
                  if (H.cfg_release) H.cfg_release(c); }
     }
     if (!g_s) g_s = H.create(H.get(), g_tid, (size_t)g_nt, g_target);
@@ -133,8 +134,13 @@ static void pace_tick(double period_s);
 void vka_perf_frame(double period_s) {
     pace_tick(period_s);
     if (period_s > 0.004 && period_s < 0.2) {   // the shortest period the game asked for (vka_dev.c vka_floor_period_ns)
+        // PEANUTS: a period counts once 60 presents in a row asked for it (within 2 %): a single present at one vsync of a 120 Hz tick (8.3 ms) during a menu or a load
+        // had set the GPU floor's period for the rest of the session, so DM_VK_GPU_FLOOR_AUTO aimed at 8.3 ms in a game presenting every 16.7 ms (Super Mario Bros.
+        // Wonder on the Thor, 2026-11-30); a game that steps between intervals holds each for far longer than 60 presents
+        static int64_t cand; static int run;
         extern _Atomic int64_t vka_period_min_ns; int64_t p = (int64_t)(period_s * 1e9), m = atomic_load_explicit(&vka_period_min_ns, memory_order_relaxed);
-        if (!m || p < m) atomic_store_explicit(&vka_period_min_ns, p, memory_order_relaxed);
+        if (cand && p >= cand - cand / 50 && p <= cand + cand / 50) run++; else { cand = p; run = 1; }
+        if (run >= 60 && (!m || cand < m)) atomic_store_explicit(&vka_period_min_ns, cand, memory_order_relaxed);
     }
     if (!avail()) return;
     vka_perf_thread(0);

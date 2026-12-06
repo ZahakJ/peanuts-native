@@ -1,13 +1,14 @@
 # Notes for agents
 
-Peanuts Native is an overlay on [Banana Native](https://git.eden-emu.dev/moceure/BananaNative) that adds a
+Peanuts Native is built on [Banana Native](https://git.eden-emu.dev/moceure/BananaNative) and adds a
 dual-screen companion (Eden Duo's package/runtime format) on the second display of a dual-screen Android handheld
 (developed on the AYN Thor). Full narrative status and the day-by-day log: `PEANUTS.md` at the repo root. Full
-contributor guide (prose): `peanuts/docs/CONTRIBUTING.md` beside this file. Current inventory of every upstream file
-this project has touched, and which edits are marked / queued for a Banana Native PR / still open:
-`peanuts/UPSTREAM-EDITS.md` — read it before touching any upstream file, not just before adding a new hook.
+contributor guide (prose): `peanuts/docs/CONTRIBUTING.md` beside this file.
 
-## Where code goes — no exceptions
+Peanuts Native is no longer synced from Banana Native: it was detached on 2026-12-02. No `PEANUTS` markers or
+upstream edit rows are needed for new changes. Leave the `PEANUTS` comments already in the code as they are.
+
+## Where code goes
 
 - `android/app/src/main/java/dev/peanuts/` — launcher side (Java).
 - `android/app/src/peanuts/` — the Peanuts flavor source set (icons, strings, manifest fragment); does not exist
@@ -15,37 +16,24 @@ this project has touched, and which edits are marked / queued for a Banana Nativ
 - `dm/peanuts/` — host side (plain C): companion loader, guest readers, tick, input, importer, `.nup` RomFS
   provider, the companion runtime port (`dm/peanuts/rt/`).
 - `peanuts/` — companion packages, docs, tests, scripts.
-- Any touch to an upstream Banana Native file must carry a `PEANUTS` marker **on every hunk it introduces**, not
-  just somewhere in the file. It is one of: a minimal marked hook (the common case); a block-marked
-  `PEANUTS begin`/`PEANUTS end` feature that genuinely can't be a hook; a `PEANUTS(upstream-candidate)` general fix
-  queued as its own PR to Banana Native; or a marked single-key game-tweak in a `game.tsv` (until the
-  `peanuts.tsv` overlay file exists — see `peanuts/docs/UPSTREAM.md` §4). Check the current allowed hook list in
-  `PEANUTS.md` before adding a new hook site; add the new site to that list in the same commit. Never reformat,
-  restyle, or "fix" anything else in an upstream file — a general fix is its own upstream-candidate commit, not
-  folded into an unrelated change. Run `peanuts/scripts/upstream-update.sh --check` to verify every hunk you just
-  added is marked, before committing — it's read-only and doesn't require a rebase to run. A file that structurally
-  cannot be marked (today: the two shader-digest files, `dm/gfx/tools/vk_android_build.py` and
-  `dm/gfx/tools/vk_android_same.tsv`) goes on the explicit allow-list `peanuts/upstream-unmarked.txt`, with a reason
-  — never silently skipped in the checker itself.
-- A fix that's true for every title belongs in the core (`dm/peanuts/`, or upstream). A fix true only for one
-  title's own code goes in that title's Banana Native profile (`dm/games/<title ID>/patches.py`, gated by build ID,
-  **and still carries a `PEANUTS` marker** — `patches.py` is an upstream file, not a Peanuts one) — never as a
-  per-title branch in shared code.
+- A change to a file that came from Banana Native is fine where it belongs. Keep it to what the change needs; never
+  reformat, restyle, or "fix" anything else in the file as part of an unrelated change.
+- A fix that's true for every title belongs in the core (`dm/peanuts/`, or the shared host code). A fix true only
+  for one title's own code goes in that title's profile (`dm/games/<title ID>/patches.py`, gated by build ID), never
+  as a per-title branch in shared code.
 - **The shader chain is one chain.** `dm/gfx/tools/dmsh_*.py` and `dm/gfx/tools/vk_android_*.py` are not
   independent of each other (`DMSH_VK_CHAIN` covers `DMSH_CHAIN`). Never touch any file in either without the full
-  regenerate-and-byte-compare procedure in `peanuts/docs/UPSTREAM.md` §3.3, and never add a `vk_android_same.tsv`
+  regenerate-and-byte-compare procedure in `peanuts/docs/CONTRIBUTING.md` ("The shader chain is one thing, not two"), and never add a `vk_android_same.tsv`
   row without an evidence string that names an actual build and an actual byte comparison — "by inspection" does
   not count as evidence for this file.
 
 ## Before touching anything
 
-1. Read `PEANUTS.md`'s rules section and its latest status entries, and `peanuts/UPSTREAM-EDITS.md` — know what's
-   already verified, what's already marked, and what's open.
+1. Read `PEANUTS.md`'s code map and its latest status entries: know what's already verified and what's open.
 2. Identify which of these you're doing, since they're different jobs:
-   - Getting a title running at all under plain Banana Native → that's upstream's problem; fix it there, bring it
-     back by rebase.
-   - Fixing or completing a title's Banana Native **profile** (`dm/games/<id>/`: `game.tsv`, shader tables,
-     `patches.py`) → edit the profile, not shared code, and mark the edit.
+   - Getting a title running at all → a host problem; fix it in the host code where the bug is.
+   - Fixing or completing a title's **profile** (`dm/games/<id>/`: `game.tsv`, shader tables, `patches.py`) → edit
+     the profile, not shared code.
    - Companion work (loading, matching, native module, RomFS reads) → `dm/peanuts/` + `dev/peanuts/`.
 3. Never write game files, keys, `.nup`s, packs, or anything extracted from a game into the repository, the chat, a
    commit, or an issue. Keys and game data stay on the device/build machine, with the game's own dump folder. Keep
@@ -92,15 +80,11 @@ this project has touched, and which edits are marked / queued for a Banana Nativ
 - Never change a shader-chain file (`dmsh_*.py`, `vk_android_*.py`, `dmsh_abi_vk.h`) without the full
   regenerate-and-byte-compare procedure — see "Where code goes" above.
 - Never touch this repository's git state beyond reading it (no commit/reset/stash/checkout/restore/rebase/
-  merge/push) unless explicitly asked, and even then, never run `peanuts/scripts/upstream-update.sh`'s rebase step
-  on your own initiative — that is the owner's call, run by the owner, following `peanuts/docs/UPSTREAM.md`'s
-  workflow. The read-only report/diff scripts in `peanuts/scripts/upstream/` exist precisely so an agent can gather
-  everything needed to brief the owner without touching history.
+  merge/push) unless explicitly asked.
 
 ## Diffs and commits
 
-- Small, single-concern, independently verifiable. A large speculative change is both hard to review and hard to
-  rebase past Banana Native's next release.
+- Small, single-concern, independently verifiable. A large speculative change is hard to review.
 - Commit message states the symptom, the cause, the fix, and what was checked on-device — cite the evidence (log
   line, crash address + symbol, frame-rate number, screenshot filename), don't just assert it works.
 - Commit and push only when explicitly asked. `origin` is a local bare repo; the GitHub repository is private and
@@ -110,15 +94,13 @@ this project has touched, and which edits are marked / queued for a Banana Nativ
 - **No private data:** no LAN or adb addresses, home or mount paths, work-folder paths, or personal e-mails in any
   committed file or message; use placeholders (`<work dir>`, `<device ip>`).
 - `sh peanuts/scripts/check-publish.sh` must print "clean" before any push.
+- Run `sh peanuts/scripts/install-hooks.sh` once in every clone (worktrees share its hooks): the `commit-msg` and `pre-push` hooks then refuse an AI trailer and run `check-publish.sh` on every push, so the rules above are checked, not only read. `CLAUDE.md` at the root links to this file and `CLAUDE.md` here to the `AGENTS.md` beside it, for agents that read only that name; the repository-wide notes are in `AGENTS.md` at the root. A Windows checkout with `core.symlinks=false` gets a one-line text file holding the target path instead of the link: open that path yourself.
 
 ## Where findings go
 
 - A fact about one title (why its profile needs a key, a measured frame rate, a known gap) → that title's own note
   (`dm/games/<id>/README.md` if Banana Native has the convention there).
-- A fact about an upstream file's marking status (marked / needs a marker / queued as an upstream-candidate PR) →
-  `peanuts/UPSTREAM-EDITS.md`. Don't let this drift out of sync with the actual tree — if you mark a hunk, update
-  the inventory in the same commit.
 - A general mechanism (true for every title) → the relevant doc in Banana Native's own `docs/reference/` if it's a
-  Banana Native-level fact, `peanuts/docs/UPSTREAM.md` if it's about the sync workflow, or `PEANUTS.md`'s status log
+  Banana Native-level fact, or `PEANUTS.md`'s status log
   if it's Peanuts-specific and not yet stable enough for its own doc section.
 - Don't repeat a finding in two places — link to it.

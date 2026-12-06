@@ -47,6 +47,15 @@ public final class StatsCapJvmTest {
         check(!FrameRateCaps.ownedBefore(plain) && !FrameRateCaps.ownedBefore(null), "a profile's own fps_limit stays its default");
         check(so2r.fpsMode(0) == 0 && so2r.fpsMode(FrameRateCaps.GAME_OWNED) == FrameRateCaps.GAME_OWNED, "Star Ocean: 60 and Game owned are its modes");
 
+        // PEANUTS: a profile fps_target default holds
+        // a game with a profile fps_target starts at it unless the player set the main screen's cap (fps_target is column 41)
+        Profile tgt = line("0100000000000004", "target 30", "", "", "", "", "");
+        tgt.fpsTarget = 30;
+        check(FrameRateCaps.targetDefault(tgt, null) == -1, "no main screen cap set: the profile's fps_target (-1, passed as nothing)");
+        check(FrameRateCaps.targetDefault(tgt, -1) == -1, "main screen on Default: the profile's fps_target");
+        check(FrameRateCaps.targetDefault(tgt, 60) == 60, "a main screen cap the player set still applies");
+        check(FrameRateCaps.targetDefault(plain, null) == 60 && FrameRateCaps.targetDefault(null, null) == 60, "no fps_target: the main screen's default 60");
+
         // the settings file as Android writes it (XmlUtils.writeMapXml)
         String xml = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <string name=\"fps_cap_list@010065301A2E0000\">limit</string>\n"
                 + "    <int name=\"fps_cap@010065301A2E0000\" value=\"0\" />\n    <int name=\"fps_cap@0100F7E00C70E000\" value=\"-2\" />\n</map>\n";

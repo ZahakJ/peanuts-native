@@ -36,6 +36,17 @@ On the Mac: the opening rooms at 60 fps with movement, jumping and audio; item p
 - `main` has about 537 MB of bss, counted by the existing big-module memory rule.
 - During a four-minute Mac run, resident memory stayed near 855 MB and Metal allocations at 159 MB.
 
+## Android <!-- PEANUTS: Android bring-up record; the profile itself is unchanged. -->
+
+**Runs on the current `dev` host on both GPU drivers, no game-specific change.** <!-- PEANUTS --> The profile's registered build (update 1.0.10, v655360, main `6a6ec42ffb98642a…`) packed from `.nup` through the targeted split (its library stamps the profile's own inputs, 46 shaders, 57 modules) and ran on the test app `dev.nxnative.android.peanutstest`, started from the library, on an AYN Thor (Android 13, Adreno 740): <!-- PEANUTS -->
+
+- **System driver** (Qualcomm Adreno Vulkan Driver, Driver Build 69e13475cb, Vulkan 1.3.128): gameplay reached (opening area, inventory open); the host's own windows read 62.3 fps presented at the title and `timing up to frame 300: frame time p50 16.92 / p95 17.19 / max 54.48 ms`, with the one 54 ms outlier at start; pace windows say interval 1 at 100%, ~59.6 fps. <!-- PEANUTS -->
+- **Turnip T30** (Turnip Adreno Driver T30 Mr Purple 666, PurpleVK 26.3.0-devel git-62ac221a33, Vulkan 1.4.359): 62.7 fps presented; `frame time p50 16.92 / p95 17.22 / max 17.70 ms`; GPU busy p50 0.7 ms; pace windows interval 1 at 100%, ~59.1 fps. <!-- PEANUTS -->
+- Only the expected `mtl_* not yet on Android` stub lines are red; no crash. The game's own present interval runs it at ~60: the host reports `present cap 60 fps not applied: this main has neither a frame step nor an engine frame limit the host writes` — game-owned pacing, like the Mac path. <!-- PEANUTS -->
+- An earlier session on this device (host `8e3599f57768`, same day) played title screen → opening area, movement, jumps and item pickup over two runs of ~3,000 and ~8,000 presented frames on both drivers; the same numbers held there (median 59.1, p95 ~17 ms). The pull request attaches the shared logs of the two current-`dev` runs and the pipeline-keys files of both drivers for the prewarm seed (the binary seed itself is built by the maintainer, per [dm/games/README.md](../README.md)). <!-- PEANUTS -->
+- **A `.nup` of this game cannot be started** — the program has no data section, so the package has no `romfs` node: `pack_android.py` warns `no RomFS in the base or an update` (a dump-folder layout packs fine, with the empty `DMROMFS1` image), and the launcher's `Pack.romfsPath` answers nothing for a `NONE` RomFS, so GameActivity refuses the `.nup` ("has no update/655360 with a RomFS"). The library's dump-folder entry starts and plays. Open: a way for NUP and launcher to say "this package's RomFS is empty" — not specific to this game. <!-- PEANUTS -->
+- Not in the release list yet (`peanuts/games.tsv`, `peanuts/release-titles.txt`); the row is the maintainer's to add. Save and reload remain unverified here too. <!-- PEANUTS -->
+
 ## Found on this game
 
 - **An empty RomFS for a program without a data section** (an empty `romfs_marker` checks the image itself): [dm/games/README.md](../README.md).

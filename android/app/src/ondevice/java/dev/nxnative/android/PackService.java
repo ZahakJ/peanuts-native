@@ -67,6 +67,8 @@ public final class PackService extends Service {
     static final int MSG_REGISTER = 1, MSG_UNREGISTER = 2, MSG_STATE = 3;
     /** PEANUTS: the in-place shader upgrade (upgrade below, dev.peanuts.build.ShaderUpgrade): asked by a bound client with replyTo, answered with MSG_UPGRADE_DONE */
     static final int MSG_UPGRADE = 4, MSG_UPGRADE_DONE = 5;
+    /** PEANUTS: the shaders of a game's files mods (modShaders below, dev.peanuts.mods.ModShaders): asked with replyTo, answered with MSG_MOD_SHADERS_DONE; MSG_MOD_SHADERS_STOP ends it */
+    static final int MSG_MOD_SHADERS = 6, MSG_MOD_SHADERS_DONE = 7, MSG_MOD_SHADERS_STOP = 8;
     private static final String TAG = "nxpack", CHANNEL = "pack";
     private static final int NOTE = 1;
     /** Starts of one step the process may not live through before the job fails (Job.start) */
@@ -560,6 +562,81 @@ public final class PackService extends Service {
      * so no other game's split can resume from them before a job of that game starts again (after Forget, or a job whose folder went: a few hundred MB).
      * Decided from the job that runs, read from its job.json, never from the remembered path: shared storage that is briefly unreadable deletes nothing.
      */
+    // PEANUTS begin: the rewrite beside the split and the shaders (RewriteBeside, issue #120)
+    /** The pid file of a job's rewrite beside, in its ondevice folder */
+    private static File besidePid(Job j) { return new File(j.dir(), "rewrite-beside.pid"); }
+
+    /** Job.next(), but while the rewrite runs beside: the next step after it that is to do, the pack excepted (it needs the rewritten modules); none: the rewrite (joinBeside) */
+    private int nextStep(Job j) {
+        int i = j.next();
+        if (beside == null || i < 0 || !Job.STEPS[i].equals("rewrite")) return i;
+        for (int k = i + 1; k < Job.STEPS.length; k++) if (!Job.STEPS[k].equals("pack") && !"done".equals(j.stepState(Job.STEPS[k]))) return k;
+        return i;
+    }
+
+    /** Waits for the rewrite beside: null when it ended well (the loop marks it done), its failure as step() gives one, or "interrupted" on a stop or pause */
+    private String joinBeside(Job j) throws IOException {
+        RewriteBeside b = beside;
+        stepLog(j, "rewrite: the split and the shaders are done, waiting for the rewrite beside them");
+        int code;
+        try {
+            code = b.waitFor(() -> stopReason != null || autoReason != null);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            code = -1;
+        }
+        if (code < 0) return "interrupted";   // still running: the loop waits for the policy, or breaks (stopBeside)
+        beside = null;
+        if (besideTail != null) besideTail.finish();
+        Tail tail = besideTail;
+        besideTail = null;
+        long end = b.ended > 0 ? b.ended : SystemClock.elapsedRealtime(), sec = (end - b.began) / 1000, waited = (SystemClock.elapsedRealtime() - end) / 1000;
+        stepLog(j, "rewrite: the tool ended with code " + code + " after " + sec / 60 + " min " + sec % 60 + " s, beside the split and the shaders" + (waited > 1 ? " (" + waited / 60 + " min " + waited % 60 + " s before they were done)" : ""));
+        try { Files.deleteIfExists(b.pidFile.toPath()); } catch (IOException ignored) { }
+        if (code == 0) return null;
+        besideFailed = true;
+        String why = tail != null ? tail.reason() : null;
+        failure = PrepareText.toolStopped(Job.STEP_TEXT[1], code, why, b.log.getPath());
+        return "rewrite stopped with code " + code + (why != null ? ": " + why.replaceFirst("^\\[RED\\] ", "") : "") + " (log: " + b.log + ")";
+    }
+
+    /** Ends a rewrite beside that is still running (the job stopped, paused or failed first): it runs again at the next start */
+    private void stopBeside(Job j) {
+        RewriteBeside b = beside;
+        if (b == null) return;
+        beside = null;
+        b.stop();
+        if (besideTail != null) besideTail.finish();
+        besideTail = null;
+        if (!"done".equals(j.stepState("rewrite"))) {
+            j.stepState("rewrite", "pending");
+            try { save(j, true); } catch (Exception e) { Log.w(TAG, "save: " + e); }
+        }
+        stepLog(j, "rewrite: the rewrite beside was ended; it runs again at the next start");
+    }
+
+    /**
+     * After a failed step: true when the rewrite beside ended with an error in this run (joinBeside, or its process ended before the split that waited for it).
+     * Android ends that process for memory without ending the packer, so no memLevel follows, and every Retry ran it beside again and failed the same way (DRAGON
+     * BALL Sparking! ZERO on an 11 GB phone, 0.1.10: every package the split asked the game's decoder for was left out). Instead the job goes one level down
+     * (fewer workers, RewriteBesidePlan then never beside) and the loop runs the rewrite first and alone, as 0.1.9 did, then the failed step again. Once: the
+     * level keeps the rewrite in line, so a second failure is the step's own.
+     */
+    private boolean besideFailed(Job j, String step) {
+        RewriteBeside b = beside;
+        boolean failed = besideFailed || (b != null && !b.process.isAlive() && b.process.exitValue() != 0);
+        besideFailed = false;
+        if (!failed) return false;
+        stopBeside(j);   // ended already: forgets it and sets the rewrite pending
+        j.stepState("rewrite", "pending");
+        if (step.equals("split")) Job.deleteTree(j.splitScan(this));   // its kept results hold the packages left out for the failed rewrite
+        j.memLevelUp();
+        stepLog(j, "the rewrite beside the split failed, so " + step + " did not finish: running the rewrite first and alone, then " + step + " again, with fewer workers (level "
+                + j.memLevel() + "; " + memLine() + ")");
+        return true;
+    }
+    // PEANUTS end
+
     private void dropOtherSplitScans(Job j) {
         String keep = j.titleId();
         if (keep.isEmpty()) return;
@@ -595,10 +672,14 @@ public final class PackService extends Service {
             dropMissing(j, "before it goes on");
             j.state("running", null, null);
             save(j, true);
+            RewriteBeside.stopLeftover(besidePid(j));   // PEANUTS: a rewrite an earlier packer process left running
+            if (dev.peanuts.build.Kits.remote()) dev.peanuts.build.Kits.place(this, PackNative.repo(), j.titleId());   // PEANUTS: a remote APK's build kit, over the game's folder of the unpacked tools
             int i;
-            while ((i = j.next()) >= 0) {
+            while ((i = nextStep(j)) >= 0) {   // PEANUTS: nextStep (the rewrite beside)
                 if (!waitWhileAuto(j)) break;
                 String s = Job.STEPS[i];
+                boolean joining = beside != null && s.equals("rewrite");   // PEANUTS: the rewrite ran beside the split and the shaders: wait for it here, before the pack
+                if (!joining) {   // PEANUTS
                 j.stepState(s, "running");
                 int starts = j.start(s);
                 save(j, true);
@@ -610,14 +691,17 @@ public final class PackService extends Service {
                     save(j, true);
                     break;
                 }
+                }   // PEANUTS: !joining
                 failure = null;
-                String fail = step(j, i);
+                String fail = joining ? joinBeside(j) : step(j, i);   // PEANUTS: joinBeside
+                if (fail == BESIDE) { save(j, true); continue; }   // PEANUTS: the rewrite runs beside; the split goes on (nextStep)
                 j.ended(s);
                 if (stopReason != null) { j.stepState(s, "pending"); break; }
                 // interrupted by the policy (which may have cleared since): wait if it still holds, then run the step again
                 if (fail != null && (autoReason != null || fail.equals("interrupted"))) { j.stepState(s, "pending"); continue; }
                 if (fail != null) {
                     j.stepState(s, "pending");
+                    if (besideFailed(j, s)) { stepLog(j, "not failed yet: " + fail); save(j, true); continue; }   // PEANUTS: the rewrite runs again, alone first
                     stepLog(j, "failed: " + fail);
                     j.fail(failure != null ? failure : new PrepareText.Failure(Job.STEP_TEXT[i] + " stopped. " + PrepareText.RETRY_SHARE, PrepareText.capital(fail) + ".", PrepareText.FIX_RETRY));   // the step's own words for Details (PEANUTS: build text in the player's words (0.1.8))
                     if (PrepareText.FIX_UPDATE.equals(j.fix())) j.failApk(Job.installed(this));   // this install cannot do it; another one may
@@ -653,6 +737,7 @@ public final class PackService extends Service {
             j.fail(PrepareText.crashed(Job.STEP_TEXT[j.current()], String.valueOf(e)));
             save(j, true);
         } finally {
+            stopBeside(j);   // PEANUTS: a job that stopped, paused or failed before the pack does not leave the rewrite running
             if (caches != null) caches.close();   // PEANUTS
             if (wake.isHeld()) wake.release();
             Thread self = Thread.currentThread();   // PEANUTS: the post names the worker that ended (finished)
@@ -785,7 +870,7 @@ public final class PackService extends Service {
                 if (dir != null) dir.mkdirs();
                 Files.write(log.toPath(), new byte[0]);   // a new log for each upgrade; the tool appends to it
                 // the build's settings that make its bytes (the zstd level of a rewritten module: the result must be a full build's byte for byte) and its threads
-                PackEngine.setenv("DMSH_VK_ZSTD_LEVEL", "6");   // as the shaders step (step below)
+                PackEngine.setenv("DMSH_VK_ZSTD_LEVEL", "3");   // as the shaders step (step below)
                 PackEngine.setenv("J", String.valueOf(Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors()))));
                 PackEngine.setenv("XLATE", "libdmsh_xlate.so");
                 PackEngine.setenv("SPIRV_VAL", "libSPIRV-Tools-shared.so");
@@ -855,6 +940,91 @@ public final class PackService extends Service {
     }
     // PEANUTS end
 
+    // PEANUTS begin: the shaders files mods bring (dev.peanuts.mods.ModShaders, android/SHADERS.md "Shaders a mod brings")
+    private static volatile boolean modShadersRunning;
+    /**
+     * MSG_MOD_SHADERS from a bound client (dev.peanuts.mods.ModShadersUi, before a game starts or after a mod's install): ModShaders.TOOL for each mod folder asked,
+     * in this process's Python as a job's tools run, on a thread of its own, with the shaders step's tools and workers: each mod gets the library of the shaders
+     * its files hold that the game's library lacks (the pack's of this version, else the one that plays meanwhile), or "none". One tool at a time, as the upgrade
+     * (its flag: a job that starts meanwhile waits for it); a build or a check running: BUSY. MSG_MOD_SHADERS_STOP interrupts it (STOPPED; the next start asks
+     * again). Answered with MSG_MOD_SHADERS_DONE (code: DONE, the first failing tool's code, BUSY, STOPPED; a line saying what happened); the tool's output goes to
+     * ModShaders.logFile, whose progress the client shows
+     */
+    private void modShaders(Message m) {
+        Messenger to = m.replyTo;
+        Bundle d = m.getData();
+        String title = d.getString(dev.peanuts.mods.ModShaders.KEY_TITLE, ""), pack = d.getString(dev.peanuts.mods.ModShaders.KEY_PACK, "");
+        ArrayList<String> mods = d.getStringArrayList(dev.peanuts.mods.ModShaders.KEY_MODS);
+        if (to == null) return;
+        String busy = mods == null || mods.isEmpty() || !title.matches("[0-9A-Fa-f]{16}") ? "nothing to translate"
+                : engine.simulated() ? "a simulated packer" : worker != null ? "a build or a full check runs" : null;
+        if (busy != null || !upgrading.compareAndSet(false, true)) { modShadersDone(to, dev.peanuts.mods.ModShaders.BUSY, busy != null ? busy : "another tool runs"); return; }
+        File log = dev.peanuts.mods.ModShaders.logFile(getFilesDir(), title);
+        modShadersRunning = true;
+        Thread t = new Thread(() -> {
+            int code = dev.peanuts.mods.ModShaders.FAILED;
+            String line = "";
+            long t0 = SystemClock.elapsedRealtime();
+            try {
+                File dir = log.getParentFile();
+                if (dir != null) dir.mkdirs();
+                Files.write(log.toPath(), new byte[0]);
+                File own = new File(pack, "shaders/v-" + BuildConfig.NX_DMSH_VK_CHAIN + "/" + dev.peanuts.mods.ModShaders.LIB), lib = own.isFile() ? own : Pack.playableLibrary(new File(pack), title);
+                // the shaders step's tools and workers (step above), and nothing a job's step left: its .nup descriptor, its kept scan, its hold
+                String meminfo = BuildMemory.readMeminfo();
+                BuildMemory.Plan mem = BuildMemory.plan(BuildMemory.meminfoMb(meminfo, "MemTotal"), BuildMemory.meminfoMb(meminfo, "MemAvailable"), 0, CpuCores.shaderWorkers());
+                String pyLib = ((dalvik.system.BaseDexClassLoader) getClassLoader()).findLibrary("python3.14");
+                String w = pyLib == null ? "" : "/system/bin/linker64 " + new File(PackNative.repo().getParentFile(), "python/bin/nxpack_worker").getPath();
+                String workers = String.valueOf(pyLib == null ? 1 : mem.workers);
+                String[][] env = {{"DM_GAME", title}, {"J", workers}, {"DM_SPLIT_WORKER", w}, {"LD_LIBRARY_PATH", pyLib == null ? "" : new File(pyLib).getParent()},
+                        {"DM_NUP_FD", ""}, {"DM_SPLIT_RESUME", ""}, {"PN_HOLD_FILE", ""}, {"TMPDIR", getCacheDir().getPath()}, {"PN_MOD_SHADERS_WORK", new File(getCacheDir(), "mod_shaders").getPath()},
+                        {"XLATE", "libdmsh_xlate.so"}, {"SPIRV_VAL", "libSPIRV-Tools-shared.so"}, {"DMSH_VK_ZSTD_LEVEL", "3"}, {"DMSH_VK_XLATE_J", String.valueOf(Math.min(mem.xlate, 4))},
+                        {"DMSH_VK_PROCS", String.valueOf(mem.workers)}, {"DMSH_VK_WORKER", w}, {"DMSH_VK_WORKERS", workers}};
+                for (String[] kv : env) PackEngine.setenv(kv[0], kv[1]);
+                int ok = 0;
+                for (String md : mods) {
+                    File mod = new File(md);
+                    Files.write(log.toPath(), (dev.peanuts.mods.ModShaders.MOD_LINE + mod.getName() + "\n").getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
+                    code = engine.run(dev.peanuts.mods.ModShaders.TOOL, new String[] {new File(mod, "romfs").getPath(), lib == null ? "-" : lib.getPath(), new File(mod, "shaders").getPath()}, log.getPath());
+                    Log.i(TAG, "mod shaders: " + mod + ": exit " + code);
+                    if (code != 0) {   // the tool failed on this mod: marked, so each start does not translate it again (a reinstall or a new shader version tries anew)
+                        if (code != PackEngine.INTERRUPTED) try { File shaders = dev.peanuts.mods.ModShaders.dir(mod, dev.nxnative.android.BuildConfig.NX_DMSH_VK_CHAIN); shaders.mkdirs(); new File(shaders, dev.peanuts.mods.ModShaders.FAILED_MARK).createNewFile(); } catch (java.io.IOException ignored) { }
+                        break;
+                    }
+                    ok++;
+                }
+                line = code == 0 ? ok + " mod" + (ok == 1 ? "" : "s") + " done" : code == PackEngine.INTERRUPTED ? "stopped" : "the tool ended with code " + code;
+                if (code == PackEngine.INTERRUPTED) code = dev.peanuts.mods.ModShaders.STOPPED;
+            } catch (Throwable e) {   // the end below runs whatever happened: a flag left set would hold every later job's start
+                Log.e(TAG, "mod shaders", e);
+                line = String.valueOf(e);
+            } finally {
+                upgrading.set(false);
+                modShadersRunning = false;
+                Log.i(TAG, "mod shaders: " + title + ": code " + code + " after " + (SystemClock.elapsedRealtime() - t0) + " ms: " + line + " (log " + log + ")");
+                final int c = code;
+                final String l = line;
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    modShadersDone(to, c, l);
+                    List<Runnable> next = new ArrayList<>(afterUpgrade);
+                    afterUpgrade.clear();
+                    for (Runnable n : next) n.run();
+                });
+            }
+        }, "nxpack-mod-shaders");
+        t.start();
+    }
+
+    private static void modShadersDone(Messenger to, int code, String line) {
+        Message r = Message.obtain(null, MSG_MOD_SHADERS_DONE);
+        Bundle b = new Bundle();
+        b.putInt(dev.peanuts.mods.ModShaders.KEY_CODE, code);
+        b.putString(dev.peanuts.mods.ModShaders.KEY_LINE, line);
+        r.setData(b);
+        try { to.send(r); } catch (RemoteException e) { Log.w(TAG, "mod shaders: the launcher is gone: " + e); }
+    }
+    // PEANUTS end
+
     /** Waits while the policy pauses the job; false when the job is to stop */
     private boolean waitWhileAuto(Job j) throws InterruptedException {
         // PEANUTS: a step that could not be held ended while the job said paused (hold, #803), and the pause is over: the next step runs as running
@@ -897,6 +1067,8 @@ public final class PackService extends Service {
     private String step(Job j, int i) throws IOException {
         String s = Job.STEPS[i];
         if (s.equals("identify")) {
+            File nxKeys = dev.peanuts.PeanutsPrefs.keysFile(this);   // PEANUTS: direct NSP RomfsCheck needs prod.keys path
+            if (nxKeys.isFile()) dev.peanuts.build.NspDirect.setKeysPath(nxKeys.getPath());   // PEANUTS
             DumpCheck.Result r = DumpCheck.check(j.dump(), false, j.tryAnyway());
             if (!r.ok()) {
                 failure = new PrepareText.Failure(r.error, r.detail, r.otherBuild ? PrepareText.FIX_ANYWAY : PrepareText.FIX_RETRY);
@@ -904,6 +1076,13 @@ public final class PackService extends Service {
             }
             if (!r.titleId.equals(j.titleId()) || r.version != j.version()) return "the game files changed after this build started: they are now " + r.titleId + ", " + Profile.versionName(r.version);   // PEANUTS: build text in the player's words (0.1.8)
             j.stepProgress(s, 1, 1, "identify");
+            return null;
+        }
+        // A guest Vulkan game (game.tsv guest_vulkan or guest_spirv: Hades) draws with its own SPIR-V and has no NVN shaders: no split and no library, as
+        // scripts/pack_android.py packs it (verified_guest_bank). shader_split.py stopped on such a profile, which has no shader_groups (#1388)
+        if ((s.equals("split") || s.equals("shaders")) && Pack.guestVulkan(j.titleId())) {
+            stepLog(j, s + ": not needed, the game draws with its own Vulkan shaders");
+            j.stepProgress(s, 1, 1, "");
             return null;
         }
         File od = j.dir(), dump = j.dump(), pack = j.pack();
@@ -948,6 +1127,15 @@ public final class PackService extends Service {
                 argv = new String[] {upRomfs, upMain, new File(split, "pkg").getPath(),
                         new File(split, "shader_map.tsv").getPath(), new File(split, "shader_facts.tsv").getPath(), new File(split, "shader_pairs.tsv").getPath(),
                         new File(split, "pso_pairs.tsv").getPath()};
+                // PEANUTS begin: direct NSP/XCI add-ons for shader_split.py (joined by LIST_SEP '\u001f' so commas in paths stay intact)
+                if (dev.peanuts.build.NspDirect.isDirect(dump)) {
+                    List<String> aocPaths = dev.peanuts.build.NspDirect.pythonAocPaths(dump);
+                    if (!aocPaths.isEmpty()) {
+                        argv = java.util.Arrays.copyOf(argv, argv.length + 1);
+                        argv[argv.length - 1] = String.join("\u001f", aocPaths);
+                    }
+                }
+                // PEANUTS end
                 break;
             case "shaders": {
                 // the split went (a finished job deletes it; an APK update then translates again), or it is not complete (no marker; also an older build's split/): split first
@@ -994,7 +1182,8 @@ public final class PackService extends Service {
                     }
                     // PEANUTS end
                 }
-                if (selected != null && selected.isEmpty()) return "the profile's " + ShaderLibs.SELECTED + " names none of the shaders of its shader_map.tsv";
+                // PEANUTS: an all-run-time profile's first pass (RuntimeShaderMap.allRuntime): every key validated absent, an empty library (vk_android_delta.py package_keys), then the capture
+                if (selected != null && selected.isEmpty() && !(absent != null && allRuntime(j))) return "the profile's " + ShaderLibs.SELECTED + " names none of the shaders of its shader_map.tsv";
                 // a split that kept the code of another selection (DM_SPLIT_SELECTED below; an older app's set): split again
                 if (!splitHolds(split, selected)) {
                     if (checking) return "the split holds another selection";   // PEANUTS: the check changes nothing of the job (checkKept)
@@ -1104,6 +1293,20 @@ public final class PackService extends Service {
             int eq = kv.indexOf('='); PackEngine.setenv(kv.substring(0, eq), kv.substring(eq + 1));
         }
         PackEngine.setenv("DM_UE_MODULES", pack.getPath());
+        PackEngine.setenv("PN_REWRITE_BESIDE_DONE", beside != null ? RewriteBeside.doneFile(besidePid(j)).getPath() : "");   // PEANUTS: the split waits on it before the game's own decoder needs the rewritten modules (rewrite_wait.py, #120)
+        // PEANUTS begin: the split decodes Oodle streams with the open-source ooz decoder (libunoodle.so from dm/third_party/ooz, GPL-3.0-or-later, in a worker process of
+        // DM_UE_HOST's command, as the game's decoder is), which needs no rewritten modules, so it does not wait for the rewrite beside it. Its output counts only when the
+        // split's tables are the profile's; otherwise the split runs again with the game's own decoder, waiting for the rewrite as before (dm/gfx/tools/ooz_split.py, #120).
+        // Empty without the library in the APK or without the worker; env.txt DM_OODLE_OOZ_LIB= (empty) forces the game's own decoder
+        String ooz = pyLib == null ? null : ((dalvik.system.BaseDexClassLoader) getClassLoader()).findLibrary("unoodle");
+        PackEngine.setenv("DM_OODLE_OOZ_LIB", ooz == null ? "" : "libunoodle.so");
+        // direct NSP/XCI RomFS (dm/peanuts/nsp_romfs.py via libnximport.so + prod.keys)
+        String nxImp = pyLib == null ? null : ((dalvik.system.BaseDexClassLoader) getClassLoader()).findLibrary("nximport");
+        PackEngine.setenv("DM_NXIMPORT_LIB", nxImp == null ? "" : "libnximport.so");
+        File nxKeys = dev.peanuts.PeanutsPrefs.keysFile(this);
+        PackEngine.setenv("DM_NX_KEYS", nxKeys.isFile() ? nxKeys.getPath() : "");
+        if (nxKeys.isFile()) dev.peanuts.build.NspDirect.setKeysPath(nxKeys.getPath());
+        // PEANUTS end
         PackEngine.setenv("DM_SPLIT_DIRECT", "1");   // a targeted file whose map sources name their containers (#BNSH@ / #BAHS@ / #IDRK@ offsets) is read at those containers only, not whole // PEANUTS
         PackEngine.setenv("DM_PACKER_COMMIT", BuildConfig.NX_COMMIT);   // pack.tsv's packer: no repository on the phone to ask
         PackEngine.setenv("NX_PACK_WORK", od.getPath());
@@ -1132,7 +1335,7 @@ public final class PackService extends Service {
         PackEngine.setenv("SPIRV_VAL", "libSPIRV-Tools-shared.so");
         // a library without every shader is a failed step, never a finished one; with Try anyway (the player's choice, warned that parts may not show) it is written
         PackEngine.setenv("DMSH_VK_REQUIRE_ALL", j.tryAnyway() ? "0" : "1");
-        PackEngine.setenv("DMSH_VK_ZSTD_LEVEL", "6");   // PEANUTS: the library's modules at zstd 6, not 19: 23x faster for a library 19 % larger (vk_android_build.py ZSTD_LEVEL); level 19 was half of the shaders step
+        PackEngine.setenv("DMSH_VK_ZSTD_LEVEL", "3");   // PEANUTS: the library's modules at zstd 3 (level 19 was half of the shaders step; level 6 was still 24 % of the shader workers' CPU on an AYN Thor, 2026-11-28 profile: the phone's _zstd is far slower than a PC's); about 3x faster than 6 for a library about 5 % larger, the same SPIR-V (vk_android_build.py ZSTD_LEVEL)
         PackEngine.setenv("DMSH_VK_XLATE_J", String.valueOf(Math.min(mem.xlate, 4)));   // PEANUTS: BuildMemory (was 2, then Prepare's env.txt line 4)
         //       // two translator calls at once: more threads of one process add little on the phone (android/ONDEVICE.md, The translator on the phone); the env file below can change it
         // worker interpreters (sub-interpreters of this process, each with its own GIL: the Python half no longer runs on one core), one a big or mid core, at most 4
@@ -1152,6 +1355,20 @@ public final class PackService extends Service {
         if (s.equals("shaders") && !checking) { j.shadersMissing(0, 0); j.shadersFailed(0, 0); }   // the step's own count (Tail), not an earlier run's // PEANUTS: shadersFailed; !checking
         Tail tail = new Tail(j, checking ? "check" : s, log);   // PEANUTS: the check's progress goes to a step of its own, not the done shaders step's
         tail.start();
+        // PEANUTS begin: the rewrite beside the split and the shaders (RewriteBesidePlan); a start that fails runs it here as before
+        if (s.equals("rewrite") && RewriteBesidePlan.allowed(checking, engine.simulated(), pyLib, mem.workers, ramMb, j.memLevel(), j.stepState("split"), j.stepState("shaders"),
+                PackEngine.ENV.get("PN_REWRITE_BESIDE"))) {
+            try {
+                beside = RewriteBeside.start(PackNative.repo(), tool, argv, log, besidePid(j));
+                besideTail = tail;
+                stepLog(j, "rewrite: beside the split and the shaders, in a process of its own (pid " + beside.pid + ")");
+                return BESIDE;
+            } catch (IOException e) {
+                beside = null;
+                stepLog(j, "rewrite: not beside (" + e.getMessage() + "): it runs first");
+            }
+        }
+        // PEANUTS end
         int code;
         unhold();   // PEANUTS: no hold left from a step or a process before (#803)
         inTool = true;
@@ -1192,6 +1409,12 @@ public final class PackService extends Service {
 
     /** The steps that finished in this run of the job (work()): a step whose outputs are already gone again is not run a third time */
     private final java.util.Set<String> ranNow = new java.util.HashSet<>();
+    // PEANUTS begin: the rewrite beside the split and the shaders (RewriteBeside, issue #120): the running process and its log's Tail, or null
+    private static final String BESIDE = new String("beside");   // step()'s answer for a rewrite that went to run beside (compared by identity)
+    private RewriteBeside beside;
+    private Tail besideTail;
+    private boolean besideFailed;   // joinBeside saw a code other than 0: besideFailed(j, step) asks once
+    // PEANUTS end
 
     /** Job.dropMissing with a line in the step's log for each step that runs again; → those steps */
     private List<String> dropMissing(Job j, String when) {
@@ -1247,34 +1470,9 @@ public final class PackService extends Service {
         }
         Job.deleteTree(j.splitScan(this));
         j.stepState("split", "pending");
-        // a file the split could not read is not the dump's fault when the phone ran out of memory reading it: say what happened (its "unreadable:" lines)
-        List<String> skipped = splitSkipped(new File(new File(j.dir(), "logs"), "split.log"));
-        String mem = null;
-        for (String w : skipped) if (w.contains("MemoryError")) { mem = w; break; }
         String log = "Log: " + new File(new File(j.dir(), "logs"), "split.log");
-        if (mem != null) {
-            failure = new PrepareText.Failure("The phone ran out of memory while finding the shaders. Close other apps, then tap Retry.", "Left out: " + mem + "\n" + log, PrepareText.FIX_RETRY);
-            return "the phone ran out of memory while finding the shaders in " + mem.replaceFirst(":.*", "") + " (its shaders were left out). Close other apps, then Retry";
-        }
-        // PEANUTS begin: files compressed with the game's own decoder that the app could not run are the app's limit, not a damaged dump (Pokemon Legends: Arceus's 678 GFPAK archives)
-        String dec = null;
-        for (String w : skipped) if (w.contains("own decoder") || w.contains("host failed on a")) { dec = w; break; }
-        if (dec != null) {
-            // Retry runs the same decoder on the same files: nothing to offer but the log, for a later app version (2026-11-24: Retry was offered, and the card
-            // ended in the tool's own line, "the game's decoder in the Mac host failed on a 284517 1729136 byte stream; ---- host output ----")
-            failure = new PrepareText.Failure("This game cannot be built on the phone yet. " + (skipped.size() == 1 ? "One of its compressed files uses" : skipped.size() + " of its compressed files use")
-                    + " a format this app version cannot unpack, which is not a fault of your game files. Share the build log so a later version can add it.",
-                    "Not unpacked: " + String.join("\n", skipped) + "\n" + log, PrepareText.FIX_NONE);
-            return "the split could not decode " + skipped.size() + (skipped.size() == 1 ? " compressed file" : " compressed files") + " of " + j.name() + " (" + dec
-                    + "): the app's limit, not the dump's";
-        }
-        // PEANUTS end
-        if (!skipped.isEmpty()) {
-            failure = new PrepareText.Failure("The app could not read " + (skipped.size() == 1 ? "one of the game's files, which may be damaged" : String.format(Locale.getDefault(),
-                    "%,d of the game's files, which may be damaged", skipped.size())) + ". Dump the game again, then tap Retry.", "Not read: " + String.join("\n", skipped) + "\n" + log, PrepareText.FIX_RETRY);
-            return "the split could not read " + skipped.size() + (skipped.size() == 1 ? " file" : " files") + " of the dump (" + skipped.get(0)
-                    + "), so its shaders are not the ones this app knows for " + j.name() + ". The file may be damaged: dump the game again, then Retry";
-        }
+        String unread = splitUnread(j);   // PEANUTS: the files the split left out, before anything says the dump lacks shaders
+        if (unread != null) return unread;
         // PEANUTS begin: say how many shaders are missing and name one; when every one of them comes from a file the import does not have, the import has no
         // add-on content and the tables are of this one version, DLC that was not imported is named as one possible reason (ShaderLibs.addonCase, the rule of
         // scripts/pack_android.py lacking_shaders); an import that could not be asked gets the old words and the DLC as a possible reason
@@ -1312,6 +1510,16 @@ public final class PackService extends Service {
                 + " differs). The dump may be incomplete or modified: dump the game again, then Retry";
     }
 
+    // PEANUTS begin: a profile whose every shader is a GLSLC run-time capture (RuntimeShaderMap.allRuntime); false when its map does not read
+    private boolean allRuntime(Job j) {
+        try {
+            return dev.peanuts.build.RuntimeShaderMap.allRuntime(new File(PackNative.repo(), "dm/games/" + j.titleId() + "/shader_map.tsv"));
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+    // PEANUTS end
+
     // PEANUTS begin: a split that read no shader
     /** null when the split's map has a shader, or the profile says the game has none (ShaderLibs.noNvnShaders); else why the job stops, with the split taken away so
      *  that a Retry (or the next app version) splits again */
@@ -1319,6 +1527,7 @@ public final class PackService extends Service {
         if (engine.simulated()) return null;
         try {
             if (!ShaderLibs.mapKeys(new File(split, "shader_map.tsv")).isEmpty() || ShaderLibs.noNvnShaders(new File(PackNative.repo(), "dm/games/" + j.titleId()))) return null;
+            if (allRuntime(j)) return null;   // every shader of the profile is a run-time capture: none in the game files before Build's capture boot (RuntimeShaders)
         } catch (IOException | RuntimeException | UnsatisfiedLinkError e) {
             return null;   // the split's map does not read: splitMatchesProfile says so
         }
@@ -1329,6 +1538,8 @@ public final class PackService extends Service {
         }
         Job.deleteTree(j.splitScan(this));
         j.stepState("split", "pending");
+        String unread = splitUnread(j);   // PEANUTS: no shader because the files could not be read (the rewrite beside failed, a decoder, memory): say that, not "dump again"
+        if (unread != null) return unread;
         failure = PrepareText.noShadersRead(j.name(), "No shader was found in " + j.dump() + ": the build would have an empty shader library. A game that draws "
                 + "through the Vulkan or OpenGL layer says \"no NVN shaders\" in its profile's shader_note (dm/games/" + j.titleId() + "/game.tsv).\nLog: "
                 + new File(new File(j.dir(), "logs"), "split.log"));
@@ -1366,7 +1577,9 @@ public final class PackService extends Service {
             }
             File dump = j.dump();
             String[] dlc = new File(dump, "dlc").list();
-            l.addons = Nup.isNup(dump) ? Nup.open(dump).of(Nup.ADDON).size() : dlc == null ? 0 : dlc.length;
+            l.addons = Nup.isNup(dump) ? Nup.open(dump).of(Nup.ADDON).size()
+                    : dev.peanuts.build.NspDirect.isDirect(dump) ? dev.peanuts.build.NspDirect.read(dump).aoc.size()
+                    : dlc == null ? 0 : dlc.length;
             return l;
         } catch (IOException | RuntimeException | UnsatisfiedLinkError e) {
             Log.w(TAG, "split: what it lacks: " + e);
@@ -1378,16 +1591,66 @@ public final class PackService extends Service {
      *  longest part that exists decides: a file is there, a folder (or nothing) is not */
     private static boolean inRomfs(File dump, long version, String path) throws IOException {
         String romfs = DumpCheck.versionPath(dump, version, "romfs");
+        boolean direct = dev.peanuts.build.NspDirect.isDirect(dump);
         Nup n = Nup.isNup(dump) ? Nup.open(dump) : null;
         Nup.Pkg p = n == null ? null : n.find(Nup.parse(romfs).selector);
         if (n != null && p == null) throw new IOException(dump.getName() + " has no package for " + romfs);
         for (String s = path; !s.isEmpty(); s = s.substring(0, s.lastIndexOf('/'))) {
             if (n != null) { Nup.Node node = n.lookup(p, "romfs" + s); if (node != null) return !node.dir; }
+            else if (direct) { if (dev.peanuts.build.NspDirect.readRomfsFile(romfs, s, 1) != null) return true; }
             else { File f = new File(romfs + s); if (f.exists()) return f.isFile(); }
         }
         return false;
     }
     // PEANUTS end
+
+    /**
+     * PEANUTS: the stop when the last split left files out (its "unreadable:" lines, splitSkipped), said for why they were not read: the phone ran out of memory, the
+     * rewrite beside the split failed (so the game's own decoder had no modules: every compressed file goes, and the split can end with no shader at all), the
+     * game's decoder could not unpack them, else a file that may be damaged. Null when the split left nothing out. Sets failure. Used by emptySplit too: a split
+     * that read nothing because its files could not be read is not a dump without shaders
+     */
+    private String splitUnread(Job j) {
+        // a file the split could not read is not the dump's fault when the phone ran out of memory reading it: say what happened (its "unreadable:" lines)
+        List<String> skipped = splitSkipped(new File(new File(j.dir(), "logs"), "split.log"));
+        String mem = null;
+        for (String w : skipped) if (w.contains("MemoryError")) { mem = w; break; }
+        String log = "Log: " + new File(new File(j.dir(), "logs"), "split.log");
+        if (mem != null) {
+            failure = new PrepareText.Failure("The phone ran out of memory while finding the shaders. Close other apps, then tap Retry.", "Left out: " + mem + "\n" + log, PrepareText.FIX_RETRY);
+            return "the phone ran out of memory while finding the shaders in " + mem.replaceFirst(":.*", "") + " (its shaders were left out). Close other apps, then Retry";
+        }
+        // PEANUTS: the rewrite beside the split failed (rewrite_wait.py): the game's own decoder had no modules, so every compressed file went. Before the decoder's
+        // branch, whose words its line would match ("own decoder"): neither the dump's fault nor a format the app cannot unpack
+        String rw = null;
+        for (String w : skipped) if (w.contains("the rewrite beside the split failed")) { rw = w; break; }
+        if (rw != null) {
+            failure = new PrepareText.Failure("Rewriting the game's code stopped, so the app could not unpack the game's compressed files to find its shaders. This is not a fault of your game files. "
+                    + PrepareText.RETRY_SHARE, "Not unpacked: " + String.join("\n", skipped) + "\nLog: " + new File(new File(j.dir(), "logs"), "rewrite.log") + "\n" + log, PrepareText.FIX_RETRY);
+            return "the rewrite beside the split failed, so the game's own decoder could not unpack " + skipped.size() + (skipped.size() == 1 ? " file" : " files") + " of " + j.name()
+                    + " (" + rw + "): see rewrite.log, not the dump's fault";
+        }
+        // PEANUTS begin: files compressed with the game's own decoder that the app could not run are the app's limit, not a damaged dump (Pokemon Legends: Arceus's 678 GFPAK archives)
+        String dec = null;
+        for (String w : skipped) if (w.contains("own decoder") || w.contains("host failed on a")) { dec = w; break; }
+        if (dec != null) {
+            // Retry runs the same decoder on the same files: nothing to offer but the log, for a later app version (2026-11-24: Retry was offered, and the card
+            // ended in the tool's own line, "the game's decoder in the Mac host failed on a 284517 1729136 byte stream; ---- host output ----")
+            failure = new PrepareText.Failure("This game cannot be built on the phone yet. " + (skipped.size() == 1 ? "One of its compressed files uses" : skipped.size() + " of its compressed files use")
+                    + " a format this app version cannot unpack, which is not a fault of your game files. Share the build log so a later version can add it.",
+                    "Not unpacked: " + String.join("\n", skipped) + "\n" + log, PrepareText.FIX_NONE);
+            return "the split could not decode " + skipped.size() + (skipped.size() == 1 ? " compressed file" : " compressed files") + " of " + j.name() + " (" + dec
+                    + "): the app's limit, not the dump's";
+        }
+        // PEANUTS end
+        if (!skipped.isEmpty()) {
+            failure = new PrepareText.Failure("The app could not read " + (skipped.size() == 1 ? "one of the game's files, which may be damaged" : String.format(Locale.getDefault(),
+                    "%,d of the game's files, which may be damaged", skipped.size())) + ". Dump the game again, then tap Retry.", "Not read: " + String.join("\n", skipped) + "\n" + log, PrepareText.FIX_RETRY);
+            return "the split could not read " + skipped.size() + (skipped.size() == 1 ? " file" : " files") + " of the dump (" + skipped.get(0)
+                    + "), so its shaders are not the ones this app knows for " + j.name() + ". The file may be damaged: dump the game again, then Retry";
+        }
+        return null;
+    }
 
     /** The files the last split left out and why: its "unreadable: <file>: <reason>" lines after the log's last "== " header (shader_split.py); empty when none or no log */
     static List<String> splitSkipped(File log) {
@@ -1555,6 +1818,12 @@ public final class PackService extends Service {
                 return true;
             case MSG_UPGRADE:   // PEANUTS: the in-place shader upgrade
                 upgrade(m);
+                return true;
+            case MSG_MOD_SHADERS:   // PEANUTS: the shaders files mods bring
+                modShaders(m);
+                return true;
+            case MSG_MOD_SHADERS_STOP:   // PEANUTS: Play without them
+                if (modShadersRunning) engine.interrupt();
                 return true;
             default:
                 return false;

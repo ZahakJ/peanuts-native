@@ -2,7 +2,7 @@
 // only mod_guest_bridge.cpp (the BRK guest-call bridge): the engine files (engine_mercury.cpp,
 // engine_ichigo.cpp, engine_il2cpp.cpp) are lifted byte-identically, so their stubs are gone.
 // Each body here is the smallest one that keeps the lifted callers correct: "nothing happened"
-// results (no-op, nullopt), except the two pattern scanners, which are Eden's verbatim. RunAction's Call and Sequence kinds reach the two guest-bridge entry
+// results (no-op, nullopt), except the two pattern scanners, which are Eden's (two fixes marked PNRT). RunAction's Call and Sequence kinds reach the two guest-bridge entry
 // points below, which log "unsupported on this host" and otherwise do nothing (RunAction itself
 // still reports ActionResult::Done for them, fire-and-forget, as in Eden). See PORT.md.
 
@@ -37,7 +37,8 @@ void ModRuntime::DrainGuestBridgeResults() {}
 void ModRuntime::RunPolledSequences(const StateSnapshot&) {}
 
 // --- mod_guest_bridge.cpp: the two pattern scanners, VERBATIM (lines 63-228 of Eden v1.3.5.1's
-// mod_guest_bridge.cpp). They only read guest memory (OwnerMemory, HeapLow/HeapHigh, InGameplay)
+// mod_guest_bridge.cpp, except two marked PNRT fixes: ScanPattern's cache key and the chunk seam
+// counted twice). They only read guest memory (OwnerMemory, HeapLow/HeapHigh, InGameplay)
 // and need no bridge; engine_il2cpp.cpp's FindClassSlotByName calls ScanRange and ResolvePoint's
 // "pattern" points call ScanPattern, so they are real here rather than nullopt stubs. Upstream
 // sync: re-copy the two functions when mod_guest_bridge.cpp changes.
@@ -57,7 +58,10 @@ std::optional<u64> ModRuntime::ScanRange(VAddr base, u64 size, const PatternFind
             continue;
         }
         memory.ReadBlock(base + offset, chunk.data(), span);
-        for (u64 i = 0; i + needle <= span; ++i) {
+        // Start positions of this chunk only: position ChunkSize is the next chunk's 0 and would
+        // be counted twice (PNRT: diverges from Eden, which counts it twice and so can return a
+        // boundary match again for index > 0). The overlap bytes still let a seam match be found.
+        for (u64 i = 0; i + needle <= span && i < ChunkSize; ++i) {
             bool hit = true;
             for (size_t j = 0; j < needle; ++j) {
                 if (find.mask[j] && chunk[i + j] != find.bytes[j]) {
@@ -78,9 +82,15 @@ std::optional<s64> ModRuntime::ScanPattern(const PatternFind& find) const {
     if (!find.Valid() || main_region_begin == 0 || main_region_size == 0) {
         return std::nullopt;
     }
-    const std::string key =
+    // PNRT: the key holds everything that decides the answer: the cached value has `offset` added
+    // and the match picked depends on `mask` and `index`. Eden keys on region + bytes only, so two
+    // points sharing bytes got the first one's answer (or its remembered miss).
+    std::string key =
         (find.heap ? "H:" : "M:") +
         std::string{reinterpret_cast<const char*>(find.bytes.data()), find.bytes.size()};
+    key += '\x01';
+    key.append(reinterpret_cast<const char*>(find.mask.data()), find.mask.size());
+    key += '#' + std::to_string(find.index) + '#' + std::to_string(find.offset);
     if (const auto cached = pattern_cache.find(key); cached != pattern_cache.end()) {
         if (cached->second == 0) {
             return std::nullopt; // a remembered miss
@@ -178,7 +188,7 @@ std::optional<s64> ModRuntime::ScanPattern(const PatternFind& find) const {
             continue;
         }
         memory.ReadBlock(scan_begin + base, chunk.data(), span);
-        for (u64 i = 0; i + needle <= span; ++i) {
+        for (u64 i = 0; i + needle <= span && i < ChunkSize; ++i) { // PNRT: as in ScanRange
             bool hit = true;
             for (size_t j = 0; j < needle; ++j) {
                 if (find.mask[j] && chunk[i + j] != find.bytes[j]) {

@@ -44,8 +44,8 @@ class Game:
             out[ver] = dict([('display', disp)] + [tuple(m.split('=', 1)) for m in mods])
         return out
 
-    def pairs(self, key):   # "a=b c=d" → [(a, b), (c, d)]
-        return [tuple(w.split('=', 1)) for w in self.words(key)]
+    def pairs(self, key, default=None):   # "a=b c=d" → [(a, b), (c, d)]; default: as get's (a missing key raises without one)
+        return [tuple(w.split('=', 1)) for w in self.words(key, default)]
 
     def cheats(self):
         """The profile's cheat files (cheats rows, a path relative to the profile folder each): [Path]. Each is an Atmosphère-format file named as dmnt and the host's
@@ -166,8 +166,8 @@ def header(g):
         sys.exit(f"{g.id}: pso_gpu takes 1-4 whitespace-separated GPU architectures such as 'g18p applegpu_g19p' (each an optional applegpu_ prefix then an alphanumeric token; there is no none: omit the key for g18p with pso_mtl4 on, or no archive with pso_mtl4 off): {pg}")
     et = g.get('enc_thread', 'off')   # Metal encoding on its own thread on the Mac by default (nvn_rec.h rec_on; on iOS it is on for every game; DM_NVN_ENC_THREAD overrides): on / off
     if et not in ('on', 'off'): sys.exit(f'{g.id}: enc_thread must be on or off: {et}')
-    cp = g.get('core_preempt', 'off')   # same-core preemption approximation (hle_thread.c): on / off
-    if cp not in ('on', 'off'): sys.exit(f'{g.id}: core_preempt must be on or off: {cp}')
+    cp = g.get('core_preempt', 'off')   # same-core preemption approximation (hle_thread.c): on / off; PEANUTS: lock, one core's threads take turns (DM_CORE_LOCK)
+    if cp not in ('on', 'off', 'lock'): sys.exit(f'{g.id}: core_preempt must be on, off or lock: {cp}')
     aba = g.get('alloc_big_align', 'off')   # nn::mem::StandardAllocator::Allocate aligns blocks of 64 KB or more to 64 KB (hle_os.c; Vanillaware's memory pool storage): on / off
     if aba not in ('on', 'off'): sys.exit(f'{g.id}: alloc_big_align must be on or off: {aba}')
     sf = g.get('shared_font', 'bfttf')   # what the shared-font address points at (hle_sdk16.c): bfttf = 8-byte header + TTF, ttf = the TTF alone
@@ -199,9 +199,23 @@ def header(g):
     evw = g.get('event_wait', 'on')   # Android: GPU event and sync waits across NVN queues honoured by the Vulkan replay (vka_worker.c qs_on; DM_VK_EVENT_WAIT overrides): on / off
     if evw not in ('on', 'off'): sys.exit(f'{g.id}: event_wait must be on or off: {evw}')
     oqs = g.get('occlusion_split_pass', 'off')
+    tpr = g.get('tex_pool_range', '0')   # PEANUTS: IDs of the host texture table each texture pool takes at most (hle_nvn.c texpool_range; DM_NVN_TEXPOOL_RANGE overrides): 0 = the pool's size
+    if not tpr.isdigit() or int(tpr) and (not 256 <= int(tpr) <= 1048576 or int(tpr) % 256): sys.exit(f'{g.id}: tex_pool_range must be 0 (not set) or a multiple of 256 from 256 to 1048576: {tpr}')
     if oqs not in ('on', 'off'): sys.exit(f'{g.id}: occlusion_split_pass must be on or off: {oqs}')
+    avl = g.get('avc_low_latency', 'off')   # PEANUTS: Android: H.264 movies whose output order is their decode order on MediaCodec's low latency (movie_avc_android.c open_codec)
+    if avl not in ('on', 'off'): sys.exit(f'{g.id}: avc_low_latency must be on or off: {avl}')   # PEANUTS
+    avr = g.get('avc_reorder', '0')   # PEANUTS: Android: max_num_reorder_frames given to MediaCodec for an H.264 SPS without bitstream_restriction (movie_avc_android.c open_codec); 0 = the stream's own
+    if not avr.isdigit() or int(avr) > 16: sys.exit(f'{g.id}: avc_reorder must be 0 (not set) to 16: {avr}')   # PEANUTS
+    mncs = g.get('movie_nv12_colorspace', '0')   # PEANUTS: override nv12-colorspace (1..5) in hle_movie.c md_format; 0 = from stream VUI
+    if mncs not in ('0', '1', '2', '3', '4', '5'): sys.exit(f'{g.id}: movie_nv12_colorspace must be 0..5: {mncs}')   # PEANUTS
     av1 = g.get('av1_decoder', 'hardware')   # Android: AV1 movies on the phone's hardware decoder (MediaCodec, the default) or dav1d frame-parallel (hle_movie_av1.c mav1_send)
     if av1 not in ('hardware', 'dav1d'): sys.exit(f'{g.id}: av1_decoder must be hardware or dav1d: {av1}')
+    # PEANUTS: Android, an integer-class shader image over a 4-byte texture of another class viewed as R32_UINT / R32_SINT (vka_tex.c id_view; DM_VK_RAW32 overrides): on / off
+    ir32 = g.get('image_raw32', 'off')
+    if ir32 not in ('on', 'off'): sys.exit(f'{g.id}: image_raw32 must be on or off: {ir32}')
+    # PEANUTS: Android, track uncompressed SPARSE plain-pool textures and mirror 2D_ARRAY / SPARSE plain mip copies (vka_tex.c; DM_VK_SPARSE_PLAIN_ALL overrides): on / off
+    spa = g.get('sparse_plain_all', 'off')
+    if spa not in ('on', 'off'): sys.exit(f'{g.id}: sparse_plain_all must be on or off: {spa}')
     # Android, devices of 12 GB or less (MemTotal up to 12 GiB; vka_lowram.h): defaults the Vulkan replay takes there only, for a profile that sets them. 0 = not set
     lpp = g.get('low_ram_place_part_mb', '0')   # memory pools of at least this many MiB placed by parts (vka_mem.c part_min; the default elsewhere 1024, DM_VK_PLACE_PART_MB overrides)
     if not lpp.isdigit() or int(lpp) and not 16 <= int(lpp) <= 65536: sys.exit(f'{g.id}: low_ram_place_part_mb must be 0 (not set) or 16 to 65536 MiB: {lpp}')
@@ -226,6 +240,12 @@ def header(g):
     for kv in vkt.split():
         if not re.fullmatch(r'DM_(VK|MEM|LSFG)_[A-Z0-9_]+=[0-9A-Za-z_.,:+-]+', kv): sys.exit(f'{g.id}: vk_tune takes DM_VK_<NAME>, DM_MEM_<NAME> or DM_LSFG_<NAME>=<value> pairs (VKA_ENV switches of the replay, its pager and frame generation) (letters, digits, . , : + - _): {kv}')   # PEANUTS(plus)
     if len(vkt) > 511: sys.exit(f'{g.id}: vk_tune is {len(vkt)} characters, at most 511')   # PEANUTS(plus)
+    pdq = g.get('push_desc_qcom_old', 'on')   # PEANUTS: Android, Qualcomm's driver before 512.800: draw / compute layouts with push descriptors (vka_pso.c layout_slow; DM_VK_PUSH_DESC overrides): on / off
+    if pdq not in ('on', 'off'): sys.exit(f'{g.id}: push_desc_qcom_old must be on or off: {pdq}')   # PEANUTS
+    sbg = g.get('sb_gw', 'off')   # PEANUTS: Android: a sized storage buffer's stores count as pending writes for buffer textures (vka_draw.c stage_writes, vka_tbuf.h vka_tbuf_sb_tb; DM_VK_SB_GW overrides): on / off
+    if sbg not in ('on', 'off'): sys.exit(f'{g.id}: sb_gw must be on or off: {sbg}')   # PEANUTS
+    tbc = g.get('tbuf_copy', 'on')   # PEANUTS: Android: copy read-only texel buffers <= 1 MiB into scratch per submission (vka_draw.c tbuf_view; DM_VK_TBUF_COPY overrides): on / off
+    if tbc not in ('on', 'off'): sys.exit(f'{g.id}: tbuf_copy must be on or off: {tbc}')   # PEANUTS
     vcr = g.get('vconv_range', 'off')   # vertex attributes converted on the CPU only over the vertices each draw reads (nvn_mtl.m vc_draw_range): on / off
     if vcr not in ('on', 'off'): sys.exit(f'{g.id}: vconv_range must be on or off: {vcr}')
     mml = g.get('mem_map_limit', 'on')   # MapPhysicalMemory refused beyond the application pool, as on Horizon (hle_svc.c): on / off
@@ -391,9 +411,35 @@ def header(g):
                     mk = tok.split('=', 1)[1]
                     if not re.fullmatch(r'[A-Za-z0-9_]+', mk):
                         sys.exit(f'{g.id}: option needs takes a fixup marker: {tok}')
+                elif tok.startswith('group='):   # PEANUTS: option groups (one radio choice)
+                    if not re.fullmatch(r'[a-z0-9_]+', tok.split('=', 1)[1]):
+                        sys.exit(f'{g.id}: option group takes a lowercase name ([a-z0-9_]): {tok}')
                 else:
-                    sys.exit(f'{g.id}: option unknown attribute (expected restart|live, implies=<ENV>, needs=<marker>): {tok}')
+                    sys.exit(f'{g.id}: option unknown attribute (expected restart|live, implies=<ENV>, needs=<marker>, group=<name>): {tok}')
     option_names = {r[0]: r for r in g.values('option')}
+    # PEANUTS begin: option groups. `option_group <name> <label> <description>` titles the options whose row says group=<name>: the launcher shows them as one
+    # radio choice (Default, then each member), so at most one member is on. A member is a restart option without implies= (nothing else can turn it on).
+    def opt_attrs(r): return ' '.join(r[3:]).split()
+    option_group = {r[0]: next((t.split('=', 1)[1] for t in opt_attrs(r) if t.startswith('group=')), None) for r in g.values('option')}
+    groups = {}
+    for r in g.values('option_group'):
+        if len(r) != 3 or not re.fullmatch(r'[a-z0-9_]+', r[0]) or not r[1].strip() or not r[2].strip() or r[0] in groups:
+            sys.exit(f'{g.id}: option_group takes a unique <name> ([a-z0-9_]) <label> <one-line description>: {r}')
+        groups[r[0]] = r
+    for env, grp in option_group.items():
+        if grp is None: continue
+        if grp not in groups: sys.exit(f'{g.id}: option {env} names group {grp} without an option_group row')
+        if 'live' in opt_attrs(option_names[env]) or any(t.startswith('implies=') for t in opt_attrs(option_names[env])):
+            sys.exit(f'{g.id}: option {env} in group {grp} must be a restart option without implies=')
+    for r in g.values('option'):
+        imp = next((t.split('=', 1)[1] for t in opt_attrs(r) if t.startswith('implies=')), None)
+        if imp and option_group.get(imp): sys.exit(f'{g.id}: option {r[0]} implies {imp}, a member of group {option_group[imp]}')
+    for name in groups:
+        if sum(1 for v in option_group.values() if v == name) < 2: sys.exit(f'{g.id}: option_group {name} needs at least two options')
+        if sum(1 for v in option_group.values() if v == name) > 15: sys.exit(f'{g.id}: option_group {name}: at most 15 options (the in-game panel\'s radio buttons, SidePanel ID_OPT_GROUP)')
+    if len(groups) > 16: sys.exit(f'{g.id}: at most 16 option_group rows (SidePanel ID_OPT_GROUP)')
+    option_words = {}
+    # PEANUTS end
     option_sites = set()
     mains = {b.get('main') for b in g.builds().values()}
     for r in g.values('option_patch'):
@@ -403,8 +449,12 @@ def header(g):
             sys.exit(f'{g.id}: option_patch requires a restart option: {r[0]}')
         site = (r[1], int(r[2], 16))
         if site in option_sites:
-            sys.exit(f'{g.id}: option_patch repeats a main code word: {r}')
+            # PEANUTS: options of one group may patch the same word (only one is ever on), with the same expected word; never one option twice
+            prev = option_words[site]
+            if not (option_group[r[0]] and all(option_group[e] == option_group[r[0]] for e, _ in prev) and all(e != r[0] and x == r[3] for e, x in prev)):
+                sys.exit(f'{g.id}: option_patch repeats a main code word: {r}')
         option_sites.add(site)
+        option_words.setdefault(site, []).append((r[0], r[3]))   # PEANUTS
     if len(option_sites) > 128:
         sys.exit(f'{g.id}: option_patch: at most 128 code words')
     # Shaders whose subgroup operations run as subgroups of one invocation on Qualcomm's own driver even where the device has them (vka_shader.c single_lane, one_lane_forced;
@@ -439,7 +489,7 @@ def header(g):
          f'#define DM_GAME_STDALLOC_CAP {int(g.get("stdalloc_cap", "0"), 0):#x}ull',   # StandardAllocator's address space with virtual address memory (hle_svc.c); 0 = what the alias region has room for
          f'#define DM_GAME_DISPLAY_VERSIONS {vers}',
          f'#define DM_GAME_PRESENT_DISPLAY {int(pi == "display")}',
-         f'#define DM_GAME_CORE_PREEMPT {int(cp == "on")}',
+         f'#define DM_GAME_CORE_PREEMPT {2 if cp == "lock" else int(cp == "on")}',   # PEANUTS: lock = DM_CORE_LOCK (hle_thread.c)
          f'#define DM_GAME_ALLOC_BIG_ALIGN {int(aba == "on")}',
          f'#define DM_GAME_FPS_TARGET {int(ft)}',
          f'#define DM_GAME_FPS_HOLD {int(fh == "on")}',
@@ -460,14 +510,23 @@ def header(g):
          f'#define DM_GAME_TEX_DYN_SLOTS {int(tds == "on")}',
          f'#define DM_GAME_TEX_SOFT {int(tsf == "on")}',
          f'#define DM_GAME_OCCLUSION_SPLIT_PASS {int(oqs == "on")}',
+         f'#define DM_GAME_TEX_POOL_RANGE {int(tpr)}',   # PEANUTS
          f'#define DM_GAME_EVENT_WAIT {int(evw == "on")}',
          f'#define DM_GAME_GPU_TS_SEGMENT {int(gts == "segment")}',
          f'#define DM_GAME_DRAW_BARRIERS_GAME {int(dbr == "game")}',
          f'#define DM_GAME_VCONV_RANGE {int(vcr == "on")}',
          f'#define DM_GAME_AV1_DAV1D {int(av1 == "dav1d")}',
+         f'#define DM_GAME_AVC_LOW_LATENCY {int(avl == "on")}',   # PEANUTS
+         f'#define DM_GAME_AVC_REORDER {int(avr)}',   # PEANUTS
+         f'#define DM_GAME_IMAGE_RAW32 {int(ir32 == "on")}',   # PEANUTS
+         f'#define DM_GAME_MOVIE_NV12_COLORSPACE {int(mncs)}',   # PEANUTS
+         f'#define DM_GAME_SPARSE_PLAIN_ALL {int(spa == "on")}',   # PEANUTS
          f'#define DM_GAME_LOW_RAM_PLACE_PART_MB {int(lpp)}', f'#define DM_GAME_LOW_RAM_IMG_CACHE_MAX_MB {int(lic)}', f'#define DM_GAME_LOW_RAM_APP_POOL_MB {int(lap)}',
          f'#define DM_GAME_PLACE_JOIN_MB {int(pjm)}',   # PEANUTS: place_join_mb (0 = the host's 256)
          f'#define DM_GAME_PSO_PREP_MEM_MB {int(ppm)}', f'#define DM_GAME_PSO_PREP_MAX {int(ppx)}', f'#define DM_GAME_VK_OPT {vko}', f'#define DM_GAME_VK_TUNE {q(vkt)}',   # PEANUTS(plus): pso_prep_mem_mb (0 = the host's 10000), pso_prep_max (0 = no cap), vk_opt, vk_tune
+         f'#define DM_GAME_PUSH_DESC_QCOM_OLD_OFF {int(pdq == "off")}',   # PEANUTS: push_desc_qcom_old (0 = push descriptors on, as on every other driver)
+         f'#define DM_GAME_SB_GW {int(sbg == "on")}',   # PEANUTS: sb_gw (0 = only storage texel buffer stores count, as before)
+         f'#define DM_GAME_TBUF_COPY_OFF {int(tbc == "off")}',   # PEANUTS: tbuf_copy (0 = copy read-only texel buffers <= 1 MiB, as before; 1 = view in place where aligned)
          f'#define DM_GAME_ROMFS_SUBST {q(rsub)}',
          f'#define DM_GAME_WINDOW_FN {{{", ".join(wfn) or "{\"\", 0, 0, 0, 0}"}}}', f'#define DM_GAME_NWINDOW_FN {len(wfn)}',
          '#define DM_GAME_SUBGROUP_ONE_LANE {' + (', '.join(sol) or '0') + '}', f'#define DM_GAME_NSUBGROUP_ONE_LANE {len(sol)}',

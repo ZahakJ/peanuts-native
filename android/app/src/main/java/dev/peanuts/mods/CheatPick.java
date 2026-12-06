@@ -78,7 +78,7 @@ public final class CheatPick {
                 android.util.Log.w("peanuts", "cheats: reading a pick: " + e);
             }
             UI.post(() -> {
-                wait.dismiss();
+                if (!a.isDestroyed()) try { wait.dismiss(); } catch (RuntimeException ignored) { /* its window went with the screen */ }
                 if (!a.isFinishing() && !a.isDestroyed()) done.accept(r);
             });
         }, "peanuts-cheat-pick").start();

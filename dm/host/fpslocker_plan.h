@@ -6,8 +6,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#define FPW_PLAN_ROWS 128
-#define FPW_PLAN_TEXT 32768
+#define FPW_PLAN_ROWS 512   // PEANUTS: NARUTO X BORUTO Ultimate Ninja STORM CONNECTIONS 1.70 frame-skip plan = 283 rows
+#define FPW_PLAN_TEXT 65536   // PEANUTS: 512 rows of about 60 characters
 #define FPW_AUX_PAGE 0x4000u
 struct fpw_insn {
   char where, op;

@@ -16,7 +16,7 @@ END = '<!-- end of gallery -->'
 PER_ROW = 3
 
 
-def _dropped(tid):   # PEANUTS: a profile Peanuts Native does not carry (peanuts/upstream-dropped.txt: the Switch 2 profiles)
+def _dropped(tid):   # PEANUTS: a profile Peanuts Native does not carry (peanuts/scripts/dropped.py: the Switch 2 profiles)
     sys.path.insert(0, str(REPO / 'peanuts/scripts'))
     import dropped
     return dropped.dropped_title(tid)

@@ -87,6 +87,15 @@ final class DumpLayout {
                         out.add(new Item("dlc", name != null ? name : "DLC " + tid, name != null ? tid : "add-on " + (p.titleId & 0xFFF)));
                     }
                 }
+            } else if (Direct.is(dump)) {   // PEANUTS begin: direct NSP/XCI dump folder
+                Direct.Manifest m = Direct.read(dump);
+                out.add(new Item("base", "Base game", m.base.getName() + " (direct)" + (m.version == 0 && supported.contains(0L) ? ", a build this app supports" : "")));
+                if (m.version > 0)
+                    out.add(new Item("update", "Update " + versionLabel(prof, m.version),
+                            "version " + m.version + (m.update != null ? ", " + m.update.getName() : "") + (supported.contains(m.version) ? ", a build this app supports" : "")));
+                for (Direct.Aoc a : m.aoc.values())
+                    out.add(new Item("dlc", "DLC " + a.titleId, a.file.getName() + " (add-on " + a.index + ")"));
+            // PEANUTS end
             } else {
                 for (long v : versions(dump))
                     out.add(v == 0 ? new Item("base", "Base game", supported.contains(0L) ? "a build this app supports" : null)
@@ -205,6 +214,7 @@ final class DumpLayout {
     static String path(File dump, long v, String sub) {
         boolean romfs = sub.equals("romfs") || sub.startsWith("romfs/");
         if (Nup.isNup(dump)) { String sel = selector(dump, v, romfs); return Nup.spec(Nup.holder(dump, sel), sel, sub); }
+        if (romfs && Direct.is(dump)) return Direct.pythonRomfsPath(dump) + (sub.length() > 5 ? sub.substring(5) : "");   // PEANUTS: direct NSP/XCI RomFS
         File own = dir(dump, v), base = dir(dump, 0);
         if (v != 0 && own.isDirectory() && !has(own, romfs, sub) && has(base, romfs, sub)) return new File(base, sub).getPath();   // a version the dump does not have: its own path (missing)
         return new File(own, sub).getPath();
@@ -244,6 +254,7 @@ final class DumpLayout {
                 Nup.Pkg p = n.find(sel);
                 return p != null && hasRomfs(n, p);
             }
+            if (Direct.is(dump)) return Direct.filesExist(dump);   // PEANUTS: direct NSP/XCI RomFS
             return nonEmpty(new File(path(dump, v, "romfs")));
         } catch (IOException e) {
             return false;
@@ -406,6 +417,13 @@ final class DumpLayout {
             return "Part of the game's code is missing from these game files. Dump the game again.";
         }
         if (!hasRomfs(dump, v)) {
+            // PEANUTS begin: direct NSP/XCI source file moved or removed
+            if (Direct.is(dump)) {
+                List<File> missing = Direct.missing(dump);
+                f.detail = "Missing source file(s) referenced by " + dump + "/" + Direct.MANIFEST + ": " + missing;
+                return "One of the game's original NSP/XCI files is missing. Put it back where it was, or build the game again.";
+            }
+            // PEANUTS end
             f.detail = name(v) + " of " + fn + " has no RomFS with files, neither its own nor the base's.";
             return "The game data is missing from these game files. Dump the game again.";
         }
@@ -416,11 +434,12 @@ final class DumpLayout {
                 return "These game files mix parts of two different games. Keep only one game's files together, then try again.";
             }
             if (nup) f.dlc = Nup.open(dump).of(Nup.ADDON).size();
+            else if (Direct.is(dump)) f.dlc = Direct.read(dump).aoc.size();   // PEANUTS: direct NSP/XCI add-ons
         } catch (IOException e) {
             f.detail = where + ": " + e.getMessage();
             return "The app cannot read part of these game files. Dump the game again.";
         }
-        if (!nup) {
+        if (!nup && !Direct.is(dump)) {   // PEANUTS: direct NSP/XCI sets f.dlc above
             File[] dlc = new File(dump, "dlc").listFiles(File::isDirectory);
             f.dlc = dlc == null ? 0 : dlc.length;
         }
@@ -519,4 +538,63 @@ final class DumpLayout {
             return null;
         }
     }
+
+    // PEANUTS begin: self-contained direct NSP/XCI manifest reader so upstream JVM tests compile DumpLayout/Pack/RomfsCheck without dev.peanuts.*
+    static final class Direct {
+        static final String MANIFEST = "nsp-direct.tsv";
+        static final class Aoc { final int index; final String titleId; final File file; Aoc(int i, String t, File f) { index = i; titleId = t; file = f; } }
+        static final class Manifest {
+            final long version; final File base, update; final Map<Integer, Aoc> aoc;
+            Manifest(long v, File b, File u, Map<Integer, Aoc> a) { version = v; base = b; update = u; aoc = a; }
+            String romfsSpec() {
+                String b = base.getAbsolutePath();
+                return update != null && !update.getAbsolutePath().equals(b) ? "nsp:" + b + "|" + update.getAbsolutePath() : "nsp:" + b;
+            }
+            List<File> missing() {
+                List<File> out = new ArrayList<>();
+                if (base == null || !base.isFile()) out.add(base);
+                if (update != null && !update.equals(base) && !update.isFile()) out.add(update);
+                return out;
+            }
+        }
+        static boolean is(File dir) { return dir != null && dir.isDirectory() && new File(dir, MANIFEST).isFile(); }
+        static boolean isSpec(String p) { return p != null && (p.startsWith("nsp:") || p.contains(MANIFEST + ":")); }
+        static String pythonRomfsPath(File dir) { return new File(dir, MANIFEST).getPath() + ":romfs"; }
+        static Manifest read(File dir) throws IOException {
+            File f = new File(dir, MANIFEST);
+            if (!f.isFile()) throw new IOException(f + " does not exist");
+            String fmt = null; long ver = 0; File base = null, upd = null; Map<Integer, Aoc> aoc = new LinkedHashMap<>();
+            for (String raw : java.nio.file.Files.readAllLines(f.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
+                String line = raw.trim(); if (line.isEmpty() || line.startsWith("#")) continue;
+                String[] c = raw.split("\t", -1); if (c.length < 2) continue;
+                if ("format".equals(c[0])) fmt = c[1].trim();
+                else if ("version".equals(c[0])) {
+                    try { ver = Long.parseLong(c[1].trim()); } catch (NumberFormatException e) { throw new IOException(f + ": bad version " + c[1]); }
+                } else if ("base".equals(c[0])) base = new File(c[1]);
+                else if ("update".equals(c[0])) upd = new File(c[1]);
+                else if ("aoc".equals(c[0]) && c.length >= 4) {
+                    int idx;
+                    try { idx = Integer.parseInt(c[1].trim()); } catch (NumberFormatException e) { throw new IOException(f + ": bad aoc index " + c[1]); }
+                    aoc.put(idx, new Aoc(idx, c[2].trim().toUpperCase(Locale.ROOT), new File(c[3])));
+                }
+            }
+            if (!"1".equals(fmt) || base == null) throw new IOException(f + ": invalid direct NSP manifest");
+            return new Manifest(ver, base, upd, aoc);
+        }
+        static boolean filesExist(File dir) { try { return read(dir).missing().isEmpty(); } catch (IOException | RuntimeException e) { return false; } }
+        static List<File> missing(File dir) { try { return read(dir).missing(); } catch (IOException | RuntimeException e) { return List.of(new File(dir, MANIFEST)); } }
+        static byte[] readFile(String romfs, String path, int maxBytes) throws IOException {
+            try {
+                Class<?> k = Class.forName("dev.peanuts.build.NspDirect");
+                return (byte[]) k.getMethod("readRomfsFile", String.class, String.class, int.class).invoke(null, romfs, path, maxBytes);
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                Throwable c = e.getCause();
+                if (c instanceof IOException) throw (IOException) c;
+                throw new IOException(String.valueOf(c), c);
+            } catch (ReflectiveOperationException e) {
+                throw new IOException("direct NSP reader unavailable: " + e.getMessage(), e);
+            }
+        }
+    }
+    // PEANUTS end
 }

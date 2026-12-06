@@ -31,6 +31,9 @@ Select the tested Mac 1.0.0 route with
   academy opening. The 23-word timing plan and elapsed-time row both applied.
   During the final 300-frame interval, frames displayed for two refreshes each
   at 59.85 Hz. The player selected Stop before the opening reached free movement.
+- The timing plan leaves `main+0xb83d1c`, `main+0xd96428` and `main+0x27b49b8` on the game's own period
+  table, as [Scarlet's](../0100A3D008C5C000/README.md) does (the same code at the same offsets). Not yet
+  checked on a device for Violet.
 <!-- PEANUTS end -->
 
 ## What it needs

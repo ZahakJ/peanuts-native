@@ -135,6 +135,8 @@ SHADER_BINDING = [
 # Profile switches: (key, the start of its value ('' = any), entry). A key is per-game data, so `game`; its goal is `host` where it is the semantics every game should get
 DEFAULT_SOON = 'a default for every game after `regress.py check` on the games'
 SWITCH_BINDING = [
+    ('tex_pool_range', '', {'what': "each texture pool limited to that many IDs of the host's 2^20-entry texture table", 'now': 'game', 'goal': 'host', 'purpose': 'rendering',   # PEANUTS
+     'why': "the range a pool needs is known only from the IDs the game registers, not when the pool is made: a host that numbers pools by the IDs they use would make it unneeded"}),
     ('option_patch', '', {'what': 'opt-in expected-byte code words', 'now': 'build', 'goal': 'build', 'purpose': 'rendering', 'why': 'literal instructions of a registered main build; an explicit restart option selects them independently of FPS'}),
     ('render_cond', '', {'what': 'NVN conditional rendering', 'now': 'game', 'goal': 'host', 'purpose': 'rendering',
      'why': f'what the GPU does; off by default only because other games drew everything before: {DEFAULT_SOON}'}),
@@ -146,10 +148,18 @@ SWITCH_BINDING = [
      'why': "a game with graphics_scale rows whose start is not Phone 1080p keeps that start as its default (Mario Tennis Fever: console scale 1, 2048x1152), so adding the rows changes no player's picture"}),
     ('android_window', '', {'what': "the Android launcher's default Game resolution", 'now': 'game', 'goal': 'host', 'purpose': 'frame rate',
      'why': "a workaround while the game's upscaler is too slow on Adreno with Turnip at 1080p: the faster upscaler makes it unneeded"}),
+    ('core_preempt', 'lock', {'what': "one core's guest threads take turns, a core's lock held in guest code and given up at SVCs, for the first 20 s (DM_CORE_LOCK; hle_thread.c)", 'now': 'game', 'goal': 'host', 'purpose': 'runtime',   # PEANUTS: #641
+     'why': "Horizon's semantics (two threads of one core never run at the same moment), but the lock's waits cost hitches when held for good: a lock cheap enough for every game, checked with `regress.py check` on the games"}),
     ('mem_map_limit', '', {'what': 'MapPhysicalMemory limited to the application pool', 'now': 'game', 'goal': 'host', 'purpose': 'memory',
      'why': "Horizon's limit, on for every game; `off` only for a profile whose pool is too small (Switch 1 games, not supported)"}),
     ('alloc_big_align', '', {'what': "StandardAllocator blocks of 64 KB and more aligned to 64 KB", 'now': 'game', 'goal': 'host', 'purpose': 'memory',
      'why': "the cause is a memory pool's GPU address, big-page aligned on hardware and the CPU address here: pool GPU addresses aligned as hardware does, or this alignment for every game"}),
+    ('avc_low_latency', 'on', {'what': 'MediaCodec low latency for H.264 movies in decode order', 'now': 'game', 'goal': 'host', 'purpose': 'runtime',   # PEANUTS
+     'why': "c2.qti.avc.decoder keeps the last pictures of such a stream until end of stream, which this game never sends: low latency for every game once it is checked on the other games' movies"}),
+    ('avc_reorder', '', {'what': "MediaCodec's SPS for H.264 movies given a reorder bound (max_num_reorder_frames)", 'now': 'game', 'goal': 'host', 'purpose': 'frame rate',   # PEANUTS
+     'why': "an SPS without bitstream_restriction lets the decoder keep the level's whole DPB (6 pictures, 100 ms on c2.qti.avc.decoder) before its first picture, and the movie's player shows late pictures in bursts: the host could measure each stream's reordering from its packet times and give that bound for every game"}),
+    ('movie_nv12_colorspace', '', {'what': 'per-game nv12-colorspace override for movie decoders (1..5)', 'now': 'game', 'goal': 'game', 'purpose': 'rendering',   # PEANUTS
+     'why': "for games whose movie shader expects a fixed nv12-colorspace (e.g. 2 for Devil May Cry 3 SE) even when the H.264 stream has no VUI"}),
     ('av1_decoder', '', {'what': 'frame-parallel dav1d for AV1 movies', 'now': 'game', 'goal': 'host', 'purpose': 'frame rate',
      'why': "the default decoder drops frames of this game's movies on the phone; frame-parallel dav1d for every game once it is checked on the other games' movies"}),
     ('vconv_range', '', {'what': 'CPU vertex conversion over the vertices a draw reads', 'now': 'game', 'goal': 'host', 'purpose': 'power',
@@ -174,12 +184,22 @@ SWITCH_BINDING = [
      'why': "each changes the replay for every game that has mesh draws through compute or discards; on for one game until smoke runs of the others hold, then the default"}),
     ('vk_tune', '', {'what': "defaults of the Vulkan replay's switches (pixel shaders at reduced precision, the samplers' anisotropy and LOD bias)", 'now': 'game', 'goal': 'host', 'purpose': 'frame rate',   # PEANUTS(plus)
      'why': "each changes how every game's shaders or textures are computed; on for one game until A/B runs and smoke runs of the others hold, then the default"}),
+    ('push_desc_qcom_old', 'off', {'what': "draw and compute layouts without push descriptors on Qualcomm's driver before 512.800", 'now': 'game', 'goal': 'host', 'purpose': 'rendering',   # PEANUTS: #888, #907
+     'why': "off cost Breath of the Wild about 45 % more replay CPU on 512.676 with no difference in its picture, so only games whose push updates of deferred uniform ranges break there take it; the driver bug's own trigger, found and avoided in the replay, would serve every game"}),
+    ('sb_gw', 'on', {'what': "a sized storage buffer's stores counted as pending writes for buffer textures", 'now': 'game', 'goal': 'host', 'purpose': 'rendering',   # PEANUTS: #936
+     'why': "nearly every storage buffer bind has a size, so for every game it would keep the pending-write list busy and take the CPU's copy away from buffer textures inside such buffers: a default for every game after a Thor A/B of replay CPU and pictures on the games that read buffer textures"}),
+    ('tbuf_copy', 'off', {'what': 'aligned read-only texel buffers viewed in place instead of copied per submission', 'now': 'game', 'goal': 'host', 'purpose': 'frame rate',   # PEANUTS
+     'why': 'Hogwarts Legacy binds over 1,600 static UE4 skinning texel buffers a frame; copying them every submission burns 4-5 ms of replay CPU and bloats scratch memory, while other titles still need per-submission copies for CPU-refilled particle buffers'}),
     ('tex_soft', '', {'what': 'large block-compressed textures kept without their finest level', 'now': 'game', 'goal': 'game', 'purpose': 'memory',
      'why': 'a loss of detail chosen for a game that does not fit a device otherwise'}),
     ('occlusion_split_pass', 'on', {'what': 'split Qualcomm depth passes after counted occlusion queries', 'now': 'game', 'goal': 'host', 'purpose': 'rendering',
      'why': 'separate passes restore disappearing cave geometry on Qualcomm 891.14. The exact interaction between the queries and the depth attachment remains open'}),
     ('event_wait', 'off', {'what': 'GPU event and sync waits across queues passed on the Vulkan replay', 'now': 'game', 'goal': 'host', 'purpose': 'frame rate',
      'why': 'parked waits cost this game a third of its frame rate and lose the device on Turnip V39; waits that cost no extra submissions would let every game keep them'}),
+    ('image_raw32', '', {'what': 'integer-class shader images over 4-byte textures viewed as raw R32', 'now': 'game', 'goal': 'host', 'purpose': 'rendering',   # PEANUTS
+     'why': f'what the translator declares for raw surface loads and what the Switch gives the shader; per game only until more games have run with it: {DEFAULT_SOON}'}),
+    ('sparse_plain_all', '', {'what': 'uncompressed SPARSE textures in CPU-accessible plain pools tracked and 2D_ARRAY / SPARSE plain mip copies mirrored', 'now': 'game', 'goal': 'host', 'purpose': 'rendering',   # PEANUTS
+     'why': f'UE4 RHIAsyncReallocateTexture2D streams BGRA8 heightmaps and 2D_ARRAY materials into SPARSE plain-pool textures; per game until release games are verified with it: {DEFAULT_SOON}'}),
     ('tex_dyn_slots', '', {'what': "buffer-texture handles indexed through c2's tables", 'now': 'game', 'goal': 'host', 'purpose': 'shaders',
      'why': "right only where the handle comes from c2's tables: the translator could prove that per shader"}),
     ('feedback_snap', '', {'what': 'draws that sample their own colour attachment read a snapshot', 'now': 'game', 'goal': 'host', 'purpose': 'rendering',

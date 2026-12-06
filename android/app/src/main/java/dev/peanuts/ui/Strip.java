@@ -35,11 +35,12 @@ public final class Strip {
         ProgressBar p = new ProgressBar(c, null, android.R.attr.progressBarStyleHorizontal);
         p.setIndeterminate(indeterminate);
         GradientDrawable fill = PUi.round(PUi.col(c, R.color.bn_banana_deep), PUi.dp(c, 3), 0, 0);
-        LayerDrawable ld = new LayerDrawable(new Drawable[] {PUi.round(track, PUi.dp(c, 3), 0, 0), new ClipDrawable(fill, Gravity.START, ClipDrawable.HORIZONTAL)});
+        boolean winter = Themes.WINTER.equals(Themes.current(c));   // Winter's bar is a candy cane
+        LayerDrawable ld = new LayerDrawable(new Drawable[] {PUi.round(track, PUi.dp(c, 3), 0, 0), winter ? Winter.cane(c) : new ClipDrawable(fill, Gravity.START, ClipDrawable.HORIZONTAL)});
         ld.setId(0, android.R.id.background);
         ld.setId(1, android.R.id.progress);
         p.setProgressDrawable(ld);
-        p.setIndeterminateDrawable(new Sweep(track, PUi.col(c, R.color.bn_banana_deep), PUi.dp(c, 6)));
+        p.setIndeterminateDrawable(new Sweep(track, winter ? 0xFFFFF4E6 : PUi.col(c, R.color.bn_banana_deep), PUi.dp(c, 6)));
         p.setMinHeight(PUi.dp(c, 6));
         p.setMaxHeight(PUi.dp(c, 6));
         return p;

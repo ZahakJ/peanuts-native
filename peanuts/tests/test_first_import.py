@@ -213,7 +213,7 @@ class Wiring(unittest.TestCase):
     def test_entry_points(self):
         sheet = text(OWN / 'ui/GameSheet.java')
         self.assertIn('if (PackImportUi.offered(title)) {', sheet)
-        self.assertIn('PUi.button(a, "Import pack…", PUi.Kind.QUIET', sheet)
+        self.assertIn('quietWay("Import pack…"', sheet)   # the Build area's quiet way, with its reason
         lib = text(OWN / 'ui/LibrarySettings.java')
         self.assertIn('if (PackImportUi.result(a, request, result, data)) return true;', lib)
         self.assertLess(lib.index('PackImportUi.result('), lib.index('if (request < REQ_KEYS || request > REQ_MOD_ZIP) return false;'))

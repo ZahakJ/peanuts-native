@@ -19,6 +19,7 @@ Update 1.0.2 (`v65536`) over the base game, SDK 13.3.2. Atlus GFD / Needle on NV
 - **Resolved:** the first boot trapped in `SetupSurfaceInfoMemoryInside`, at `main+0x1028fbc`, asserting `ctx.memorySize <= localmemsetupinfo.memorySize`. A 16x16 RGBA8 texture with flags `0x44` (`IMAGE | LINEAR_RENDER_TARGET`) and stride 128 received only 1 KB from the host; the game independently calculated 2 KB. The general fix is linked below. No executable cut is needed.
 
 - **Resolved:** the casino clears only alpha on a 1920x1080 RGBA8 texture (`mask 0x8`). The general partial-channel texture clear implementation preserves RGB and supports explicit regions; no game-specific override is needed.
+- <!-- PEANUTS --> **Resolved on Android:** the Vulkan host skipped that alpha-only clear (`[RED] vk: ClearTexture with channel mask 0x8 is not on Vulkan yet: skipped`), and the battle party HUD (portrait, HP/SP) then drew against stale alpha: black portraits with white speckles (issue #433). Channel-masked colour clears are now drawn with the mask as the colour write mask (`vka_exec.c` `color_masked`); log line `colour clear with channel mask 0x8 drawn`. Thor, Turnip, 2026-11-29: party HUD clean in the first casino battle.
 
 ## Files and builds
 
@@ -66,3 +67,5 @@ The launcher defaults to 60 and offers Game owned as a separate choice. Switchin
 **Untested.** Game settings › Display offers **Fill the screen** on 1.0.2 through 2 `aspect_plan` rows that nobody has seen on a device (`aspect_plan_untested 1`, and the Fill choice says so). They are every place this build's main has the packed 1920x1080 sizes in code and the 16/9 float words, from a scan of the code on 2026-11-21 with each expected word read on the pack; no community patch stands behind them. With Fill the 3D view may follow the screen, the HUD and menus may not, or the game may draw wrongly or not start. Fit and Stretch are unchanged. Open: every screen, at any shape.
 
 <!-- PEANUTS end -->
+
+- <!-- PEANUTS --> The [targeted shader split](../../../android/SHADERS.md#targeted-split) uses [1 observed RomFS files](shader_files.tsv) out of 4 on 1.0.2. A full split took 741.0 s and the targeted one 4.8 s on a PC; the targeted tables match the full scan's and the profile's byte for byte.

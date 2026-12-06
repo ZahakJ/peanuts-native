@@ -88,6 +88,19 @@ public final class ModdedBuildTest {
                 System.out.println(String.join("|", argv));
                 break;
             }
+            case "rewrite_argv_nros": {
+                // rewrite_argv_nros <root>: a mod with plugins only (Cobalt's in its SD card files, Skyline's in romfs/skyline/plugins), no exefs
+                ModStore.Mod m = makeMod(root, "Plug", ModStore.KIND_CODE);
+                for (String f : new String[]{"sdcard/engage/mods/Plug/b.nro", "sdcard/engage/mods/Plug/a.nro", "sdcard/engage/mods/Plug/notes.txt", "romfs/skyline/plugins/c.nro"}) {
+                    File p = new File(m.dir, f); p.getParentFile().mkdirs(); p.createNewFile();
+                }
+                List<ModStore.Mod> code = ModStore.enabledCodeMods(List.of(m));
+                ModBuild.Plan plan = ModBuild.compose(List.of("main", "subsdk0", "sdk"), code, true);
+                List<String> shown = new ArrayList<>();
+                for (String t : ModdedBuild.rewriteArgv(plan)) shown.add(t.startsWith(root.getPath()) ? root.toPath().relativize(new File(t).toPath()).toString().replace(File.separatorChar, '/') : t);
+                System.out.println(code.size() + " " + String.join("|", shown));
+                break;
+            }
             case "exlaunch_added": {
                 // exlaunch_added <root> <modName> <addsSubsdk9:true|false> <exlaunchMarker:true|false> [<module>=<its bytes as text> ...]
                 String modName = args[2];
@@ -172,10 +185,17 @@ public final class ModdedBuildTest {
         out = self.run_cmd('rewrite_argv', 'true')
         self.assertEqual(out, '')
 
+    def test_rewrite_argv_for_a_mod_with_plugins_only(self):
+        # PEANUTS: its NROs are code the build rewrites (pack_android.py --mod-nro), in name order, the SD card's first
+        out = self.run_cmd('rewrite_argv_nros')
+        self.assertEqual(out, '1 ' + '|'.join(['--modules', 'main,subsdk0,sdk', '--mod-nro', 'Plug/sdcard/engage/mods/Plug/a.nro',
+                                                '--mod-nro', 'Plug/sdcard/engage/mods/Plug/b.nro', '--mod-nro', 'Plug/romfs/skyline/plugins/c.nro']))
+
     def test_exlaunch_warning_fires_for_an_added_subsdk9(self):
         out = self.run_cmd('exlaunch_added', 'Lumi', 'true', 'false')
         self.assertIn('exlaunch-style hook module', out)
-        self.assertIn('svcSetProcessMemoryPermission', out)
+        self.assertIn('svcMapProcessMemory', out)
+        self.assertIn('a "hooks:" line for each change', out)   # how a player tells from the log whether the hooks ran
 
     def test_exlaunch_warning_fires_for_a_marker_even_when_replacing(self):
         out = self.run_cmd('exlaunch_added', 'Lumi', 'false', 'true')

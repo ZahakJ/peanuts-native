@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdatomic.h>   // PEANUTS(upstream-candidate): version a removed mapping below
 
 #define VKSM_TOMB (~0ull)   // never a valid serial
 typedef struct { uint64_t serial; VKA_SMAP_IM *im; } smap_ent;   // serial 0 = empty, im NULL with a serial = a texture that has no image (format refused)
@@ -45,6 +46,24 @@ static int vksm_put(vksm *m, uint64_t s, VKA_SMAP_IM *im) {
 }
 static void vksm_del_ent(vksm *m, smap_ent *e) { if (e->im) e->im->smap_n--; e->serial = VKSM_TOMB; e->im = NULL; m->live--; m->tomb++; }   // PEANUTS: (smap_n)
 static int vksm_del(vksm *m, uint64_t s) { smap_ent *e = vksm_get(m, s); if (e) vksm_del_ent(m, e); return e != NULL; }
+// PEANUTS begin: version single-serial removals for the recording thread's descriptor memo.
+// Collisions conservatively invalidate both serials. The registry lock covers obtaining the
+// serial and its stamp. A lock-free check uses acquire after the removal publishes its epoch.
+enum { VKSM_EPOCH_COUNT = 256 };   // 1 KiB of counters for the sequential texture serials
+typedef _Atomic uint32_t vksm_epochs[VKSM_EPOCH_COUNT];
+typedef struct { unsigned bucket; uint32_t value; } vksm_stamp;
+static inline unsigned vksm_epoch_bucket(uint64_t serial) { return (unsigned)serial % VKSM_EPOCH_COUNT; }
+static inline vksm_stamp vksm_stamp_of(const vksm_epochs epochs, uint64_t serial) {
+    unsigned bucket = vksm_epoch_bucket(serial);
+    return (vksm_stamp){bucket, atomic_load_explicit(&epochs[bucket], memory_order_relaxed)};
+}
+static inline int vksm_stamp_valid(const vksm_epochs epochs, vksm_stamp stamp) {
+    return stamp.value == atomic_load_explicit(&epochs[stamp.bucket], memory_order_acquire);
+}
+static inline void vksm_del_scoped(vksm *m, vksm_epochs epochs, uint64_t serial) {
+    if (vksm_del(m, serial)) atomic_fetch_add_explicit(&epochs[vksm_epoch_bucket(serial)], 1, memory_order_release);
+}
+// PEANUTS end
 // Every entry of im out; how many.
 // PEANUTS: the image counts its entries (smap_n, a field of VKA_SMAP_IM kept by put and del; one map an image type), so an image with none costs nothing and the scan
 // ends at its last entry. Before, every image let go scanned the whole table under the includer's lock: Breath of the Wild streaming terrain textures (Thor, 2026-11-18,

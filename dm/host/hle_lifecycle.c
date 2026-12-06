@@ -10,7 +10,7 @@ static void shutdown_late(void *unused) { (void)unused; LOG("[RED] graceful exit
 static void on_sigterm(void *unused) { (void)unused; dm_host_shutdown("SIGTERM"); }
 void dm_host_shutdown(const char *why) {
     static _Atomic int once; if (atomic_exchange(&once, 1)) return;
-    uint64_t t0 = now_ns(); LOG("received %s: graceful exit", why);
+    uint64_t t0 = now_ns(); diag_flush_repeats(1); LOG("received %s: graceful exit", why);   // PEANUTS: #976, the game log's pending repeat count first (trylock)
     plat_after_ns(1500000000ull, shutdown_late, NULL);
     hlecount_flush();                               // DM_HLECOUNT: _exit does not run atexit, write a copy here
     dm_rec_finish();                                // DM_REC: the held state and the buffered steps (hle_hid.c)

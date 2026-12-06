@@ -36,7 +36,7 @@ namespace PeanutsPatches {
 namespace {
 struct Host {
     bool set{};
-    u64 base{}, size{}, text_end{};
+    u64 base{}, text_end{};
     void* user{};
     int (*code_rewritten)(void*, uint64_t, size_t){};
     void* guest_user{};
@@ -99,7 +99,6 @@ void Configure(const PnRtConfig& config, const std::vector<Core::Mods::GuestPatc
     g_host = {};
     g_host.set = true;
     g_host.base = config.main_base;
-    g_host.size = config.main_size;
     g_host.text_end = config.helper.text_end <= config.main_size ? config.helper.text_end : 0;
     g_host.user = config.helper.user;
     g_host.code_rewritten = config.helper.code_rewritten;

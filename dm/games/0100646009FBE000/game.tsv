@@ -22,7 +22,8 @@ shader_versions	v3014656
 # load order as on Horizon: main, subsdk*, sdk (subsdk0 = GLSLC, which main imports)
 modules	main subsdk0 sdk
 romfs_marker	res1.pak
-zip_store	.pak:.metallib
+# PEANUTS: .pak only: Android reads no .metallib (peanuts/docs/CONTRIBUTING.md, "The profile")
+zip_store	.pak
 
 # ---- Memory ----
 # The NPDM declares no system resource, so IsVirtualAddressMemoryEnabled is false and nninitStartup sets a heap: 3.06 GB of the hardware pool, in a 3.25 GB heap region of the 4 GB block

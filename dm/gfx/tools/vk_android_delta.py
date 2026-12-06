@@ -245,12 +245,19 @@ def phone_keys(map_keys, seen_text, pairs, build_keys):
 
 
 # PEANUTS: a one-version split of a multi-version profile can lack a paired pixel shader.
-def package_keys(want, locations, pairs, absent, build_keys):
+def package_keys(want, locations, pairs, absent, build_keys, runtime=frozenset()):
     """Expand the selection using only the dependencies allowed for this package."""
     if not absent:
         return build_keys(want, locations, pairs)
     available = locations.keys() - absent
     selected = want - absent
+    # PEANUTS begin: a profile whose every shader the game compiles at run time (runtime: the map's /glslc_capture/ keys; The Binding of Isaac: Afterbirth+). The
+    # phone's first pass, before Build's capture boot, has none of them in its split and every one validated as absent (RuntimeShaderMap.missingRuntime): it
+    # builds an empty library, and the second pass, fed by the capture, the full one (BuildService.stepRuntimeShaders refuses a pack still missing any). A map
+    # with one file-based key, or a selection that keeps one, still stops here
+    if locations and not available and not selected and locations.keys() <= runtime:
+        return []
+    # PEANUTS end
     if not available or (want and not selected):
         raise ValueError("the shader selection is empty after excluding the validated missing shaders")
     return build_keys(selected, available, pairs)

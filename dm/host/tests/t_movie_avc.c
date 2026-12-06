@@ -185,6 +185,26 @@ static void drain(int nout) {
     md_job(&d, MDJ_QUIT); pthread_join(d.wk, NULL);
     for (int i = 0; i < MD_NOUT; i++) free(d.out[i].frm);
 }
+// PEANUTS(upstream-candidate): pictures the decoder holds beyond its reorder depth leave with no packet waiting (md_pump), one a free slot, without a flag; the
+// depth stays back, and after an end-of-stream packet the drain hands them out instead
+static void ahead(void) {
+    static mdec_t d; d = (mdec_t){ .type = MD_TYPE_AVC, .fmt = MD_FMT_NV12, .nout = MD_NOUT_VIDEO, .started = 1, .fmt_sent = 1, .w = 16, .h = 16 };
+    pthread_mutex_init(&d.mu, NULL); pthread_mutex_init(&d.dmu, NULL); pthread_mutex_init(&d.wmu, NULL); pthread_cond_init(&d.wcv, NULL);
+    assert(!pthread_create(&d.wk, NULL, md_worker, &d));
+    md_avc_open(&d); writer w; size_t n = sps(&w, 100, 0, 1, 0); keep_ps(d.avc, w.p, n);   // POC type 0: reorder depth 4
+    for (int i = 0; i < 6; i++) queue_picture(d.avc);
+    md_pump(&d);
+    assert(d.noutq == 2 && d.avc_ahead == 2 && mavc_queued(d.avc) == 4);
+    for (int k = 0; k < 2; k++) assert(d.out[d.outq[k]].pic && !d.out[d.outq[k]].flags);
+    md_pump(&d);   // nothing more until the decoder has more than its depth
+    assert(d.noutq == 2 && d.avc_ahead == 2);
+    queue_picture(d.avc); d.in_eos = 1;
+    md_pump(&d);   // after an end-of-stream packet only its drain hands pictures out
+    assert(d.noutq == 2 && d.avc_ahead == 2 && mavc_queued(d.avc) == 5);
+    md_defer_drop(&d);
+    md_job(&d, MDJ_QUIT); pthread_join(d.wk, NULL);
+    for (int i = 0; i < MD_NOUT; i++) free(d.out[i].frm);
+}
 // No output slots: submissions remain queued, so input ownership and the EOS commit can be checked independently of decode scheduling.
 static void terminal_inputs(void) {
     mdec_t d = { .type = MD_TYPE_AVC, .fmt_sent = 1, .started = 1, .ninfree = MD_NIN };
@@ -271,6 +291,8 @@ int main(void) {
     puts("AVC: POC type 2 returns the final picture without EOS; other POC modes retain reordering and EOS drain");
     drain(MD_NOUT_VIDEO); drain(2);
     puts("AVC end of stream: every queued picture leaves without the flag, then an output without a picture carries it, also when the client holds the slots");
+    ahead();   // PEANUTS(upstream-candidate)
+    puts("AVC ahead: pictures past the reorder depth leave with no packet waiting, none after end of stream");   // PEANUTS(upstream-candidate)
     terminal_inputs();
     puts("movie inputs: already-held inputs after EOS are returned once without another output; rejected sends keep the stream open, Flush accepts a new stream");
 }

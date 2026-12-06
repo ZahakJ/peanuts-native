@@ -29,6 +29,19 @@ struct pn_nup {
 
 int pn_nup_is_spec(const char *spec) { return nup_is_spec(spec) || pn_nsp_is_spec(spec); }
 
+// The child of directory entry dir named name[0..len) (a binary search of its sorted children: memcmp, then the shorter name first); -1 when there is none
+static int64_t child_find(const romfs_img *m, uint64_t dir, const char *name, size_t len) {
+    uint64_t lo = m->e[dir].a, hi = lo + m->e[dir].b;
+    while (lo < hi) {
+        uint64_t mid = lo + (hi - lo) / 2; const img_ent *x = &m->e[mid];
+        int c = memcmp(m->names + x->name, name, x->nlen < len ? x->nlen : len);
+        if (!c) c = (x->nlen > len) - (x->nlen < len);
+        if (!c) return (int64_t)mid;
+        if (c < 0) lo = mid + 1; else hi = mid;
+    }
+    return -1;
+}
+
 // The entry a RomFS path names in an image (hle_fs.c img_find: a binary search of each directory's sorted children); -1 when there is none
 static int64_t find(const romfs_img *m, const char *rest) {
     uint64_t k = 0;
@@ -39,15 +52,8 @@ static int64_t find(const romfs_img *m, const char *rest) {
         size_t len = (size_t)(end - rest);
         if (!(len == 1 && rest[0] == '.')) {
             if (m->e[k].type) return -1;
-            uint64_t lo = m->e[k].a, hi = lo + m->e[k].b; int found = 0;
-            while (lo < hi) {
-                uint64_t mid = lo + (hi - lo) / 2; const img_ent *x = &m->e[mid];
-                int c = memcmp(m->names + x->name, rest, x->nlen < len ? x->nlen : len);
-                if (!c) c = (x->nlen > len) - (x->nlen < len);
-                if (!c) { k = mid; found = 1; break; }
-                if (c < 0) lo = mid + 1; else hi = mid;
-            }
-            if (!found) return -1;
+            int64_t c = child_find(m, k, rest, len); if (c < 0) return -1;
+            k = (uint64_t)c;
         }
         rest = end;
     }
@@ -166,16 +172,8 @@ int pn_nup_romfs_list(void *user, const char *dir, void (*cb)(void *, const char
                 const img_ent *x = &m->e[d->a + j]; char name[0x301];
                 memcpy(name, m->names + x->name, x->nlen); name[x->nlen] = 0;
                 int shadowed = 0;
-                for (int s = 0; s < ns && !shadowed; s++) {   // named by an upper layer already?
-                    const img_ent *u = &seen[s]->e[seen_k[s]]; uint64_t lo = u->a, hi = lo + u->b;
-                    while (lo < hi) {
-                        uint64_t mid = lo + (hi - lo) / 2; const img_ent *y = &seen[s]->e[mid];
-                        int c = memcmp(seen[s]->names + y->name, name, y->nlen < x->nlen ? y->nlen : x->nlen);
-                        if (!c) c = (y->nlen > x->nlen) - (y->nlen < x->nlen);
-                        if (!c) { shadowed = 1; break; }
-                        if (c < 0) lo = mid + 1; else hi = mid;
-                    }
-                }
+                for (int s = 0; s < ns && !shadowed; s++)   // named by an upper layer already?
+                    shadowed = child_find(seen[s], (uint64_t)seen_k[s], name, x->nlen) >= 0;
                 if (!shadowed) cb(cb_user, name, !x->type);
             }
         }

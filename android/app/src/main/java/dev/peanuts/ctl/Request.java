@@ -19,12 +19,20 @@ public final class Request {
         public Bad(String code, String message) { super(message); this.code = code; }
     }
 
-    public static final List<String> COMMANDS = Arrays.asList("status", "list", "scan", "nav", "build", "reimport", "prepare", "job", "play", "game", "screens_off", "set", "companion", "share_build_log", "import_pack");
+    public static final List<String> COMMANDS = Arrays.asList("status", "list", "scan", "nav", "build", "reimport", "prepare", "job", "play", "game", "screens_off", "set", "companion", "share_build_log", "import_pack", "rooms");
     static final List<String> FILTERS = Arrays.asList("all", "building", "ready", "build", "not_in_app");
+    /** Home's views (dev.peanuts.ui.HomeViews.KEYS) */
+    static final List<String> VIEWS = Arrays.asList("grid", "row", "compact", "carousel", "covers");
     static final List<String> COMPANION_ACTIONS = Arrays.asList("list", "install", "update", "remove");
     static final List<String> TABS = Arrays.asList("performance", "game", "saves", "storage");
     /** game's do: stop, ctl (one raw line into the game's control file), then the live controls of the running game (GameLive.ACTIONS) */
-    static final List<String> GAME_ACTIONS = Arrays.asList("stop", "ctl", "fps_cap", "console_mode", "second_screen", "controls");
+    static final List<String> GAME_ACTIONS = gameActions();   // from GameLive.ACTIONS, so a live control it adds (amiibo) is taken here too
+
+    private static List<String> gameActions() {
+        List<String> l = new java.util.ArrayList<>(Arrays.asList("stop", "ctl"));
+        l.addAll(GameLive.ACTIONS);
+        return java.util.Collections.unmodifiableList(l);
+    }
     private static final Set<String> YES = new HashSet<>(Arrays.asList("true", "1", "on", "yes")), NO = new HashSet<>(Arrays.asList("false", "0", "off", "no"));
 
     public final String cmd, id;
@@ -117,13 +125,27 @@ public final class Request {
         switch (cmd) {
             case "nav": {
                 need("to");
-                String to = word("to", Arrays.asList("home", "settings", "game"));
+                String to = word("to", Arrays.asList("home", "settings", "game", "builds"));
                 word("filter", FILTERS);
-                word("tab", TABS);
+                word("view", VIEWS);
+                word("tab", to.equals("builds") ? Arrays.asList("now", "history") : TABS);   // the Builds page's tabs, a game page's
                 if (to.equals("game")) titleId(true);
                 break;
             }
-            case "build": case "prepare": case "play": case "share_build_log": titleId(true); break;
+            case "build": case "prepare": case "share_build_log": titleId(true); break;
+            case "play": {   // Peanuts Local: -e local host|join (-e room <code or address> for join) starts the way Play together does
+                titleId(true);
+                String local = word("local", Arrays.asList("host", "join"));
+                if ("join".equals(local)) need("room");
+                else if (str("room") != null) throw new Bad("bad_args", "room is for -e local join only");
+                break;
+            }
+            case "rooms": {   // Peanuts Local: what Rooms nearby lists for a game, browsed for -e secs (1 to 60, default 5)
+                titleId(true);
+                String secs = str("secs");
+                if (secs != null && !secs.matches("[0-9]{1,2}")) throw new Bad("bad_args", "secs is 1 to 60");
+                break;
+            }
             case "reimport": titleId(true); flag("confirm"); flag("delete_first"); break;   // the question itself is answered where the plan is known (CtlPort.reimport: needs_confirm)
             case "import_pack": titleId(true); need("path"); break;
             case "job": action(); titleId(false); break;

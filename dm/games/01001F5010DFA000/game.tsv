@@ -44,6 +44,8 @@ shader_note	Pokémon Legends: Arceus shaders
 
 # Reviewed Fl4sh Dynamic FPS clock, relocated away from the original function used as a code cave.
 # One guarded backend; the per-present target updates only the clock's minimum period.
+# PEANUTS: experimental badge and note on the frame rate cap: one report of throws falling short above 30 (GitHub issue #277). The default is unchanged.
+fps_limit_present	1
 present_interval	display
 fps_limit	60
 fps_limit_max	120

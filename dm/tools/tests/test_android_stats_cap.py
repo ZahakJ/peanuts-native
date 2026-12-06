@@ -53,9 +53,9 @@ class Wiring(unittest.TestCase):
 
     def test_stats_page_pick(self):
         s = (UI / 'StatsView.java').read_text(encoding='utf-8')
-        pick = s[s.index('row.addView(choice(c, h.capLabel(v0)'):]
-        pick = pick[:pick.index('}), weighted(c, i % 3));')]
-        self.assertLess(pick.index('h.cap(v0);'), pick.index('closeControl();'))
+        pick = s[s.index('PUi.add(box, choices(c, labels, at, offered, i -> {'):]   # PEANUTS: the stats page's picker (StatsView) is Peanuts's
+        pick = pick[:pick.index('}), 8);')]
+        self.assertLess(pick.index('h.cap(caps[i]);'), pick.index('closeControl();'))
         self.assertRegex(pick, r'if \(h\.capRunning\(\) != h\.cap\(\)\) openControl\(from, false\);', 'a pick that waits for a restart shows the note again')
 
     def test_adb_takes_the_same_call(self):
@@ -86,6 +86,8 @@ OWNED_BEFORE = {
     '01001B300B9BE000', '01002C9022770000', '01004D300C5AE000', '01006000040C2000', '010065301A2E0000', '010069401ADB8000', '01006AE02236C000',
     '01006F600FFC8000', '01006F8002326000', '01007A2027548000', '010085500130A000', '010097F018538000', '0100DAE01E4C8000', '0100F7E00C70E000',
     '01008FE00E2F6000',   # PEANUTS: One Piece Pirate Warriors 4 (#714): 30 and 60 fps both at normal game speed on the contributor's runs
+    '010021C000B6A000',   # PEANUTS: The Binding of Isaac: Afterbirth+ (#1188): 20, 30 and 60 fps at normal game speed with Repentance on an AYN Thor; starts at 60
+    '0100C9302832C000',   # PEANUTS: K-Pop Rising 1.0.6962: Game owned and 60 fps verified on Thor.
 }
 
 

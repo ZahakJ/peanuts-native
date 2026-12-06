@@ -64,6 +64,17 @@ def find_patches(patch_dir, build_id):
         for path in sorted(glob.glob(os.path.join(glob.escape(patch_dir), '*' + ext))):
             stem = os.path.splitext(os.path.basename(path))[0]
             if stem_matches(stem, bid): out.append(path)
+    # PEANUTS begin: a .pchtxt names its module inside ('@nsobid-'), whatever the file is called (often the game version): after the binary patches, by name
+    try: names = sorted(os.listdir(patch_dir))
+    except OSError: names = []
+    for n in names:
+        path = os.path.join(patch_dir, n)
+        if not n.lower().endswith('.pchtxt') or not os.path.isfile(path): continue
+        try:
+            with open(path, encoding='utf-8', errors='replace') as f: named = ips.pchtxt_build_id(f.read())
+        except OSError: continue   # unreadable now: as a file that is not there
+        if stem_matches(named, bid): out.append(path)
+    # PEANUTS end
     return out
 
 
@@ -88,6 +99,7 @@ def apply_patches(image, patch_paths):
         try:
             with open(path, 'rb') as f:
                 data = f.read()
+            if path.lower().endswith('.pchtxt'): data = ips.parse_pchtxt(data.decode('utf-8', errors='replace'))   # PEANUTS: its records, the same offsets as an IPS's
             out = ips.apply(out, data, max_size=len(image), header=ips.NSO_HEADER)
         except ips.Error as e:
             raise ips.Error(f'{path}: {e}') from None

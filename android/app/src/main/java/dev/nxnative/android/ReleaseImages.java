@@ -101,7 +101,7 @@ final class ReleaseImages {
     private static byte[] download(String url, UpdateCheck.Source source) throws IOException {
         String cur = url;
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-            if (!UpdateCheck.allowedImage(cur, source)) throw new IOException("host not allowed");
+            if (!UpdateCheck.allowedImageRedirect(hop == 0 ? null : url, cur, source)) throw new IOException("host not allowed");   // PEANUTS: a GitHub attachment's own storage
             HttpURLConnection c = (HttpURLConnection) new URL(cur).openConnection();
             try {
                 c.setRequestProperty("User-Agent", "BananaNative-updater");

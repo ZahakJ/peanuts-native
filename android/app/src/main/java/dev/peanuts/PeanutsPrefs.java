@@ -10,6 +10,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
+import dev.peanuts.ui.StatsConfig;
+
 /**
  * Peanuts Native's own settings (SharedPreferences "peanuts", never upstream's "prefs"): the setup (keys, firmware, the library's folders) and what the user chose per
  * title in its game sheet (the update file, the DLC files, the companion package). Paths are /storage paths the host can open (PathUtil's form), the keys and the
@@ -52,18 +54,22 @@ public final class PeanutsPrefs {
     public static List<String> gameDirs(Context c) {
         return dev.peanuts.folders.FolderList.read(java.util.Collections.singletonList(of(c).getString("game_dir", null)), extra(c, "game_dirs_extra"));
     }
-    public static void gameDirs(Context c, List<String> dirs) { list(c, "game_dir", null, "game_dirs_extra", dirs); }
+    public static void gameDirs(Context c, List<String> dirs) { list(c, new String[] {"game_dir"}, "game_dirs_extra", dirs); }
 
     /**
      * The folders with updates and DLC (one kind since issue #546: the scan tells an update from a DLC by what the file holds, never by its folder). The update
      * folder and the DLC folder an older version kept ("update_dir", "dlc_dir") are the first two; added ones follow in "addon_dirs_extra". A change keeps the
-     * first in "update_dir" and moves the DLC folder into the list
+     * first in "update_dir" and the second in "dlc_dir", where 0.1.8 and older read them, so going back to one finds both folders again
      */
     public static List<String> addonDirs(Context c) {
         SharedPreferences p = of(c);
         return dev.peanuts.folders.FolderList.read(java.util.Arrays.asList(p.getString("update_dir", null), p.getString("dlc_dir", null)), extra(c, "addon_dirs_extra"));
     }
-    public static void addonDirs(Context c, List<String> dirs) { list(c, "update_dir", "dlc_dir", "addon_dirs_extra", dirs); }
+    public static void addonDirs(Context c, List<String> dirs) { list(c, new String[] {"update_dir", "dlc_dir"}, "addon_dirs_extra", dirs); }
+
+    /** The folders with a frontend's scraped pictures (FolderKinds.MEDIA, GamePictures.sync), the first searched first */
+    public static List<String> mediaDirs(Context c) { return dev.peanuts.folders.FolderList.read(java.util.Collections.emptyList(), extra(c, "media_dirs")); }
+    public static void mediaDirs(Context c, List<String> dirs) { list(c, new String[0], "media_dirs", dirs); }
 
     /** A JSON list of paths in key ("[]" when none or unreadable) */
     private static List<String> extra(Context c, String key) {
@@ -75,13 +81,17 @@ public final class PeanutsPrefs {
         return out;
     }
 
-    /** A folder list kept as its first in firstKey and the others in extraKey; oldKey (a second single folder of an older version) is folded into the list */
-    private static void list(Context c, String firstKey, String oldKey, String extraKey, List<String> dirs) {
+    /**
+     * A folder list kept as its first folders in singles (the keys an older version kept one folder each in, in their order: an older version going back
+     * still finds them) and the others in extraKey. A key with no folder left for it is removed
+     */
+    private static void list(Context c, String[] singles, String extraKey, List<String> dirs) {
         SharedPreferences.Editor e = of(c).edit();
-        if (dirs.isEmpty()) e.remove(firstKey); else e.putString(firstKey, dirs.get(0));
-        if (oldKey != null) e.remove(oldKey);
+        for (int i = 0; i < singles.length; i++) {
+            if (i < dirs.size()) e.putString(singles[i], dirs.get(i)); else e.remove(singles[i]);
+        }
         JSONArray extra = new JSONArray();
-        for (int i = 1; i < dirs.size(); i++) extra.put(dirs.get(i));
+        for (int i = singles.length; i < dirs.size(); i++) extra.put(dirs.get(i));
         if (extra.length() == 0) e.remove(extraKey); else e.putString(extraKey, extra.toString());
         e.apply();
     }
@@ -90,6 +100,10 @@ public final class PeanutsPrefs {
     public static File homeFor(Context c, File gameFile) {
         return dev.peanuts.folders.FolderList.home(gameDirs(c), gameFile == null ? null : gameFile.getAbsolutePath());
     }
+
+    /** Settings › Library › Space › Load NSP / XCI directly: false (default in 0.1.10) = import to .nup; true = build and play uncompressed NSP/XCI directly without a .nup copy */
+    public static boolean directNsp(Context c) { return of(c).getBoolean("direct_nsp", false); }
+    public static void directNsp(Context c, boolean on) { of(c).edit().putBoolean("direct_nsp", on).apply(); }
 
     /** Settings › Library › Build folder: null (default) = beside the game, today's behaviour. A folder the user picked, on the phone or an SD card,
      *  to keep every build organized by title ID instead (one folder per game, nothing loose at its top level): {@code <build folder>/<title ID>/}. */
@@ -117,6 +131,18 @@ public final class PeanutsPrefs {
         for (int i = 1; i < dirs.size(); i++) extra.put(dirs.get(i));
         e.putString("build_dirs_extra", extra.toString()).apply();
     }
+
+    /** Settings › Library's Frontend folder (FolderKinds.FRONTEND): null (default) = off. A folder the user picked, where every game ready to play gets its
+     *  entry for frontends (dev.peanuts.launch.FrontendFolder) */
+    public static String frontendDir(Context c) { return of(c).getString("frontend_dir", null); }
+    public static void frontendDir(Context c, String p) { put(c, "frontend_dir", p); }
+    /** Folders that were the Frontend folder and still hold the app's entries (turned off or swapped while they could not be cleared): cleared on a later run */
+    public static List<String> frontendClear(Context c) {
+        List<String> out = new ArrayList<>();
+        for (String p : of(c).getString("frontend_clear", "").split("\n")) if (!p.isEmpty() && !out.contains(p)) out.add(p);
+        return out;
+    }
+    public static void frontendClear(Context c, List<String> dirs) { put(c, "frontend_clear", android.text.TextUtils.join("\n", dirs)); }
 
     public static String chosenBuildDir(Context c, String titleId) {
         String dir = of(c).getString(key(titleId, "build_dir"), null);
@@ -161,8 +187,29 @@ public final class PeanutsPrefs {
 
     private static final java.util.regex.Pattern VARIANT_ID = java.util.regex.Pattern.compile("([0-9A-Fa-f]{16})-mod-([0-9A-Fa-f]+)");
 
+    /** Settings › Library › Builds, both off by default: a new build of the queue starts only while the phone charges, or only at night (BuildQueue.night).
+     *  The game that builds goes on either way (BuildService.waitFor) */
+    public static boolean buildOnlyCharging(Context c) { return of(c).getBoolean("build_only_charging", false); }
+    public static void buildOnlyCharging(Context c, boolean on) { of(c).edit().putBoolean("build_only_charging", on).apply(); }
+    public static boolean buildOvernight(Context c) { return of(c).getBoolean("build_overnight", false); }
+    public static void buildOvernight(Context c, boolean on) { of(c).edit().putBoolean("build_overnight", on).apply(); }
+
     public static boolean setupDone(Context c) { return of(c).getBoolean("setup_done", false); }
     public static void setupDone(Context c, boolean on) { of(c).edit().putBoolean("setup_done", on).apply(); }
+
+    /** The first-run setup's step that shows (dev.peanuts.setup.SetupSteps.Step.key), kept while the setup is open; null: none yet */
+    public static String setupStep(Context c) { return of(c).getString("setup_step", null); }
+    public static void setupStep(Context c, String key) { put(c, "setup_step", key); }
+    /** The furthest step the player has reached in the setup (its key): the peanut cracks only for a step reached; null: the welcome */
+    public static String setupFurthest(Context c) { return of(c).getString("setup_furthest", null); }
+    public static void setupFurthest(Context c, String key) { put(c, "setup_furthest", key); }
+    /** What the player left in the setup: "keys_later", "firmware_later", "addons_skipped" */
+    public static boolean setupMark(Context c, String what) { return of(c).getBoolean("setup_" + what, false); }
+    public static void setupMark(Context c, String what, boolean on) { of(c).edit().putBoolean("setup_" + what, on).apply(); }
+    /** The setup is over: its step and marks go */
+    public static void setupClear(Context c) {
+        of(c).edit().remove("setup_step").remove("setup_furthest").remove("setup_keys_later").remove("setup_firmware_later").remove("setup_addons_skipped").apply();
+    }
 
     /** Off by default: dev.peanuts.Companion only shows the chains/scan developer readout on the second display (instead of leaving it free) when this is on -
      * a long press on Settings › Screens › Companions toggles it (LibrarySettings). A title with no companion package normally gets no second-screen window at
@@ -192,16 +239,40 @@ public final class PeanutsPrefs {
         return GAMES_COVER.equals(p.getString("bottom_screen_games_page", GAMES_STATS)) ? GAMES_COVER : GAMES_STATS;
     }
     public static void bottomScreenGamesPage(Context c, String page) { of(c).edit().putString("bottom_screen_games_page", page).apply(); }
-    /** The stats page's items (dev.peanuts.ui.StatsConfig.format; null: never set, every item) and its burn-in guards (StatsConfig.GUARDS, each on by default), for every game */
-    public static String statsShown(Context c) { return of(c).getString("stats_shown", null); }
+    /** The stats page's items (dev.peanuts.ui.StatsConfig.format; null: never set, every item) and its burn-in guards (StatsConfig.GUARDS, all on by default), for every game */
+    public static String statsShown(Context c) { statsMigrate(c); return of(c).getString("stats_shown", null); }
     public static void statsShown(Context c, String items) { of(c).edit().putString("stats_shown", items).apply(); }
-    public static boolean statsGuard(Context c, String guard) { return of(c).getBoolean("stats_guard_" + guard, true); }
+    public static boolean statsGuard(Context c, String guard) { statsMigrate(c); return of(c).getBoolean("stats_guard_" + guard, true); }   // all on by default: the AMOLED page is black, a stored grey choice stays grey
     public static void statsGuard(Context c, String guard, boolean on) { of(c).edit().putBoolean("stats_guard_" + guard, on).apply(); }
+    /** Once, for the stats page's choices from before "Fewer settings": a stored Normal or hand-picked set becomes Simple when it holds only Simple's items, Full otherwise;
+     *  Black after 30 min on keeps the idle dim (its replacement, on by default) */
+    private static void statsMigrate(Context c) {
+        SharedPreferences p = of(c);
+        if (p.getBoolean("stats_migrated", false)) return;
+        SharedPreferences.Editor e = p.edit().putBoolean("stats_migrated", true);
+        String s = StatsConfig.migrateShown(p.getString("stats_shown", null));
+        if (s != null) e.putString("stats_shown", s);
+        if (p.getBoolean("stats_guard_auto_off", false)) e.putBoolean("stats_guard_auto_dim", true);
+        e.apply();
+    }
+    /** The stats page's graph opens live (true) or on the last 30 s (false, default); a tap on it still switches */
+    public static boolean statsGraphLive(Context c) { return of(c).getBoolean("stats_graph_live", false); }
+    public static void statsGraphLive(Context c, boolean on) { of(c).edit().putBoolean("stats_graph_live", on).apply(); }
+    /** The stats page's brightness, 30..100 % (default 100): a black veil over the page, the system brightness and the top screen untouched */
+    public static int statsBrightness(Context c) { return Math.max(30, Math.min(100, of(c).getInt("stats_brightness", 100))); }
+    public static void statsBrightness(Context c, int pct) { of(c).edit().putInt("stats_brightness", pct).apply(); }
 
     /** Settings > Library > Haptics: false (default) = the launcher's haptics follow the system's touch feedback setting, true = none at all */
     public static boolean hapticsOff(Context c) { return of(c).getBoolean("haptics_off", false); }
     public static void hapticsOff(Context c, boolean off) { of(c).edit().putBoolean("haptics_off", off).apply(); }
     /** Settings > Library > Motion: false (default) = the launcher's animations follow the system's animator scale, true = fades and the progress fill only */
+    /** Settings › App › Look › Theme (dev.peanuts.ui.Themes): the theme's key, "classic" when none was chosen */
+    public static String theme(Context c) { return of(c).getString("theme", "classic"); }
+    public static void theme(Context c, String key) { of(c).edit().putString("theme", key).commit(); }
+    /** Game options › Pictures (dev.peanuts.ui.GamePictures): the game a picture is being picked for, so a pick survives Android making the app anew */
+    public static String pictureFor(Context c) { return of(c).getString("picture_for", null); }
+    public static void pictureFor(Context c, String titleId) { of(c).edit().putString("picture_for", titleId).apply(); }
+
     public static boolean motionReduced(Context c) { return of(c).getBoolean("motion_reduced", false); }
     public static void motionReduced(Context c, boolean on) { of(c).edit().putBoolean("motion_reduced", on).apply(); }
     /** Settings > App > Extras > Smooth Experience (dev.peanuts.smooth.Smooth): the switch, off by default, and each of its items (SmoothItems), on by default.
@@ -210,6 +281,11 @@ public final class PeanutsPrefs {
     public static void smooth(Context c, boolean on) { of(c).edit().putBoolean("smooth", on).commit(); }
     public static boolean smoothItem(Context c, String key) { return of(c).getBoolean("smooth_" + key, true); }
     public static void smoothItem(Context c, String key, boolean on) { of(c).edit().putBoolean("smooth_" + key, on).commit(); }
+    /** Settings > App > Extras > Play with other apps' sound (GameActivity.hostSetup, dev.nxnative.android.AudioFocus; #819): false (default) = a game asks for the
+     *  audio focus as before, so starting it pauses music or a video; true = no focus, the game plays beside them and only a phone call interrupts its sound.
+     *  commit, not apply: the game's process reads it at its start */
+    public static boolean mixAudio(Context c) { return of(c).getBoolean("mix_audio", false); }
+    public static void mixAudio(Context c, boolean on) { of(c).edit().putBoolean("mix_audio", on).commit(); }
     /** Settings > Library > Swap screens: false (default) = the game on the built-in screen and the companion on the other display, true = the other way round
      *  (a clip-on top screen that Android lists as the external display, GitHub issue #131). dev.peanuts.Screens applies it */
     public static boolean swapScreens(Context c) { return of(c).getBoolean("swap_screens", false); }
@@ -220,11 +296,39 @@ public final class PeanutsPrefs {
     /** Home's Sort: true (default) = Ready, Build needed and Not supported yet stay apart in All, the order applies inside each; false = one list */
     public static boolean librarySortGrouped(Context c) { return of(c).getBoolean("library_sort_grouped", true); }
     public static void librarySortGrouped(Context c, boolean on) { of(c).edit().putBoolean("library_sort_grouped", on).apply(); }
+    /** Home's view (the View button, Settings › App › Look › Home view): "grid" (default), "row", "compact", "carousel" or "covers" (dev.peanuts.ui.HomeViews) */
+    public static String homeView(Context c) { return of(c).getString("home_view", "grid"); }
+    public static void homeView(Context c, String key) { of(c).edit().putString("home_view", key).apply(); }
+
+    /** Columns a pinch added to (or took from) a view's grid, by view key (Grid, Covers) */
+    public static int homeZoom(Context c, String view) { return of(c).getInt("home_zoom_" + view, 0); }
+    public static void homeZoom(Context c, String view, int d) { of(c).edit().putInt("home_zoom_" + view, d).apply(); }
 
     /** Settings › TV and monitors (dev.peanuts.Screens, #358): true a game plays on a connected TV or monitor; false (the default) the system decides what the TV
      *  shows (Android mirrors the screen, a handheld's firmware may turn its own screens off), and Peanuts only keeps its pages off the TV */
     public static boolean tvPlay(Context c) { return of(c).getBoolean("tv_play", false); }
     public static void tvPlay(Context c, boolean on) { of(c).edit().putBoolean("tv_play", on).apply(); }
+    /** Settings › Screens › Companion on a TV (#1087): while a game plays on the device, its companion goes to a connected TV or monitor. Play on the TV
+     *  ({@link #tvPlay}) comes first: with it on, the game goes to the TV and the companion stays on the device */
+    public static boolean tvCompanion(Context c) { return of(c).getBoolean("tv_companion", false); }
+    public static void tvCompanion(Context c, boolean on) { of(c).edit().putBoolean("tv_companion", on).apply(); }
+
+    /** Settings › Screens › Companion beside the game (CompanionBeside, #1013): on a device with one screen, with a controller connected, the companion shows
+     *  beside the game. On by default */
+    public static boolean beside(Context c) { return of(c).getBoolean("companion_beside", true); }
+    public static void beside(Context c, boolean on) { of(c).edit().putBoolean("companion_beside", on).apply(); }
+
+    /** A game's own arrangement beside its companion for one screen shape (Arrange screens; BesideLayout.save), null: the automatic one. In a file of its own,
+     *  which only the game's process (:game) writes: kept in "peanuts", the launcher's copy of that file put its old contents back over it at its next write
+     *  (as Prefs.open explains for the launcher's file). Read again when it changed on disk, and written with commit(), so Stop cannot drop it */
+    public static String besideLayout(Context c, String titleId, String shape) { return besidePrefs(c).getString(key(titleId, shape), null); }
+    public static void besideLayout(Context c, String titleId, String shape, String layout) {
+        SharedPreferences.Editor e = besidePrefs(c).edit();
+        if (layout == null) e.remove(key(titleId, shape)); else e.putString(key(titleId, shape), layout);
+        e.commit();
+    }
+    @SuppressWarnings("deprecation")
+    private static SharedPreferences besidePrefs(Context c) { return c.getSharedPreferences("peanuts_beside", Context.MODE_MULTI_PROCESS); }
 
     /** The roots the library scans: the game folders first, then the update and DLC folders, then the build folders (walked the same two levels deep, so their
      *  {@code <title ID>/<name>.nup} entries are found); a folder in two lists once */
@@ -252,16 +356,27 @@ public final class PeanutsPrefs {
     }
     public static String chosenUpdate(Context c, String titleId) { return of(c).getString(key(titleId, "update"), null); }
     public static void chosenUpdate(Context c, String titleId, String path) { put(c, key(titleId, "update"), path); }
+    /** The version of the update the user chose for a title (issue #867): dev.peanuts.build.FileChoice.ANY nothing chosen (the newest found), NONE no update */
+    public static long takeUpdate(Context c, String titleId) { return of(c).getLong(key(titleId, "update_version"), dev.peanuts.build.FileChoice.ANY); }
+    public static void takeUpdate(Context c, String titleId, long version) {
+        SharedPreferences.Editor e = of(c).edit();
+        if (version < 0) e.remove(key(titleId, "update_version")); else e.putLong(key(titleId, "update_version"), version);
+        e.apply();
+    }
+    /** The title IDs of the DLC the user left out of a title's build (issue #867) */
+    public static List<String> skipDlc(Context c, String titleId) { return strings(c, key(titleId, "dlc_out")); }
+    public static void skipDlc(Context c, String titleId, List<String> ids) { of(c).edit().putString(key(titleId, "dlc_out"), new JSONArray(ids).toString()).apply(); }
 
     /** The newer update and add-ons found beside a built game that the player answered "Not now" for (dev.peanuts.build.UpdateFound.Found.key): those ask no more */
     public static String foundSeen(Context c, String titleId) { return of(c).getString(key(titleId, "found_seen"), ""); }
     public static void foundSeen(Context c, String titleId, String found) { put(c, key(titleId, "found_seen"), found); }
 
     /** The DLC files the user added by hand for a title (beside the ones the scan matched) */
-    public static List<String> chosenDlc(Context c, String titleId) {
+    public static List<String> chosenDlc(Context c, String titleId) { return strings(c, key(titleId, "dlc")); }
+    private static List<String> strings(Context c, String key) {
         List<String> out = new ArrayList<>();
         try {
-            JSONArray a = new JSONArray(of(c).getString(key(titleId, "dlc"), "[]"));
+            JSONArray a = new JSONArray(of(c).getString(key, "[]"));
             for (int i = 0; i < a.length(); i++) out.add(a.getString(i));
         } catch (org.json.JSONException e) { /* an unreadable list is an empty one */ }
         return out;
@@ -276,8 +391,8 @@ public final class PeanutsPrefs {
     public static String companion(Context c, String titleId) { return of(c).getString(key(titleId, "companion"), null); }
     public static void companion(Context c, String titleId, String packageName) { put(c, key(titleId, "companion"), packageName); }
 
-    /** "Install the companion after the build" (the sheet's checkbox; on by default when the catalog has one and the device has a second display to show it on) */
-    public static boolean installCompanion(Context c, String titleId) {
+    /** "Install the companion after the build" (the sheet's checkbox; on by default when the catalog has one: a second screen, a TV or the in-game menu shows it) */
+    public static boolean installCompanion(Context c, String titleId) {   // not chosen: on with a second display only, so a phone downloads no companion it did not ask for
         String k = key(titleId, "install_companion");
         return of(c).contains(k) ? of(c).getBoolean(k, true) : Companion.hasSecondDisplay(c);
     }
@@ -293,6 +408,21 @@ public final class PeanutsPrefs {
     public static boolean modsTab(Context c, String titleId) { return of(c).getBoolean(key(titleId, "mods_tab"), true); }
     public static void modsTab(Context c, String titleId, boolean on) { of(c).edit().putBoolean(key(titleId, "mods_tab"), on).apply(); }
 
+    /** Settings › App › Build kits (dev.peanuts.build.KitsAhead): "mine" keeps the kits of the library's games on the phone (the default), "all" every game's,
+     *  "build" downloads a game's kit only when it is built */
+    public static String kitsAhead(Context c) { String m = of(c).getString("kits_ahead", "mine"); return m.equals("all") || m.equals("build") ? m : "mine"; }
+    public static void kitsAhead(Context c, String mode) { of(c).edit().putString("kits_ahead", mode).apply(); }
+    /** The day (days since 1970) the player last tapped Play now on a game's cover question about a newer build kit: it asks again the next day */
+    public static long kitFixSeen(Context c, String titleId) { return of(c).getLong(key(titleId, "kit_fix_seen"), -1); }
+    public static void kitFixSeen(Context c, String titleId, long day) { of(c).edit().putLong(key(titleId, "kit_fix_seen"), day).apply(); }
+    /** Settings › App › Build kits › Use mobile data: ready ahead also without Wi-Fi; off by default */
+    public static boolean kitsMobile(Context c) { return of(c).getBoolean("kits_mobile", false); }
+    public static void kitsMobile(Context c, boolean on) { of(c).edit().putBoolean("kits_mobile", on).apply(); }
+
+    /** Settings › App › Beta updates: the update check offers pre-releases too (dev.nxnative.android.UpdateCheck.pick); off by default */
+    public static boolean betaUpdates(Context c) { return of(c).getBoolean("beta_updates", false); }
+    public static void betaUpdates(Context c, boolean on) { of(c).edit().putBoolean("beta_updates", on).apply(); }
+
     /** Settings › App › Mods tab: the in-game panel's Mods tab for every game; on by default */
     public static boolean modsTabAll(Context c) { return of(c).getBoolean("mods_tab", true); }
     public static void modsTabAll(Context c, boolean on) { of(c).edit().putBoolean("mods_tab", on).apply(); }
@@ -301,6 +431,12 @@ public final class PeanutsPrefs {
      *  0 none; the launcher writes it, the game's process reads it at its start */
     public static int quickKey(Context c) { return of(c).getInt("quick_key", 0); }
     public static void quickKey(Context c, int keyCode) { of(c).edit().putInt("quick_key", keyCode).apply(); }
+
+    /** When a game looks for an amiibo (the quick menu's amiibo tab): Suggest one of mine (a card over the game), Only light up the tab, Place my last one
+     *  at once. In the game's prefs file ("peanuts_panel"): only the game's process reads and writes it */
+    public static final int AMIIBO_SUGGEST = 0, AMIIBO_LIGHT = 1, AMIIBO_AUTO = 2;
+    public static int amiiboWhen(Context c) { int v = panel(c).getInt("amiibo_when", AMIIBO_SUGGEST); return v < 0 || v > 2 ? AMIIBO_SUGGEST : v; }
+    public static void amiiboWhen(Context c, int v) { panel(c).edit().putInt("amiibo_when", v).apply(); }
 
     /**
      * The in-game menus' layout: two menus (the game menu at the left, the quick menu at the right), one menu at the right, or one menu on the bottom screen.

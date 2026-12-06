@@ -92,7 +92,7 @@ adb pull /sdcard/Android/data/dev.nxnative.android/files/logs/
 
 If the game crashed, also send `nxnative-logcat.txt` (it has the phone's own crash report, a `DEBUG` backtrace) or `adb logcat -d -b crash`.
 
-To see what went wrong without reading the whole log, run `python3 scripts/log_digest.py <log, folder of logs or zip>` (add `--logcat <file>` and `--exit <last-exit.txt>` when you have them): about 50-80 lines with the device and driver, the stage the run reached, one verdict in the words of the app's "The game stopped unexpectedly" notice, the crash, the `[RED]` lines grouped, the symptom entries they match and the frame rate. `--filter` prints the log itself without its routine lines (`dm/tools/log_noise.tsv`), each line with its number. Both shorten app folders and leave out key-like lines; the rules are in `dm/tools/log_rules.tsv`.
+To see what went wrong without reading the whole log, run `python3 scripts/log_digest.py <log, folder of logs or zip>` (add `--logcat <file>` and `--exit <last-exit.txt>` when you have them): about 50-80 lines, first the error with its id from `dm/tools/errors.tsv` and one technical line (`crash-host-guest: SIGSEGV, read of 0x40f5710000 (accerr), pc libnxhost.so+0x394f7c, …`), then the device and driver, the stage the run reached, one verdict in the words of the app's "The game stopped unexpectedly" notice, the crash, the `[RED]` lines grouped, the symptom entries they match and the frame rate. `--filter` prints the log itself without its routine lines (`dm/tools/log_noise.tsv`), each line with its number. Both shorten app folders and leave out key-like lines; the rules are in `dm/tools/log_rules.tsv`.
 
 ## What the log says at each stage
 
@@ -170,6 +170,8 @@ adb shell rm /sdcard/Android/data/dev.nxnative.android/files/env.txt     # back 
 The `chmod` is needed: a file `adb shell` writes there belongs to the shell user, readable only by its group, which the app is not in; without it the run goes on with no switches and the log says `[nxlaunch] [RED] env.txt: … exists but cannot be read`. The log lists each switch the host got as `[nxlaunch] env KEY=VALUE`.
 
 `DM_SVC=1` logs the memory SVCs, `DM_THR=1` the thread SVCs, `DM_FS=1` file opens, `DM_NVN_LOG=1` NVN objects, `DM_WATCH_STALL=<s>` dumps every thread when the game stops making progress for that long ([03-bringup.md](../docs/agents/03-bringup.md)).
+
+<!-- PEANUTS --> **ArbitrateLock spin:** `PN_LOCK_SPIN=<µs>` (off by default, at most 200) lets a game thread that would sleep in ArbitrateLock watch the lock word that long while the owner runs; the log says `ArbitrateLock spin: up to N µs while the owner runs`, and every 10 s a `[lockspin]` line counts ArbitrateLock calls, sleeps and spins; `PN_LOCK_SPIN=0` gives those lines without the spin, for an A/B. For games whose worker threads stall each other on one lock ([Lock handoffs to a sleeping waiter queue up threads that share a lock](../docs/reference/threads.md#lock-handoffs-to-a-sleeping-waiter-queue-up-threads-that-share-a-lock-android)).
 
 **A test crash** (test app only): `DM_TEST_CRASH=java` throws an exception on the game's main thread 10 s after the start, `DM_TEST_CRASH=native` faults on a thread of its own; the game's screen goes and the launcher shows "The game stopped unexpectedly" with the cause and Share log ([README, When the game stops unexpectedly](README.md#the-launcher)). The log has `[RED] crash:` lines (java) or `CRASH sig=11` (native); `adb shell run-as dev.nxnative.android cat files/last-exit.txt` shows the record. Remove the line afterwards.
 

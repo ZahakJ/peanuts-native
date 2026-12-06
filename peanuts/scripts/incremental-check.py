@@ -257,19 +257,21 @@ class Check:
         for l in lines: print(f'  {l}', flush=True)
         return rec
 
-    def checked(self, what, rec):
-        """The full check after a build that kept shaders ran and found every shader a full translation's"""
-        c = rec.get('check') or {}
-        ok = bool(c.get('ok'))
+    def _result(self, what, ok):
+        """Record a check in the report and print it"""
         self.report['checks'].append({'check': what, 'ok': ok})
         print(f'{"OK  " if ok else "FAIL"} {what}', flush=True)
         return ok
 
+    def checked(self, what, rec):
+        """The full check after a build that kept shaders ran and found every shader a full translation's"""
+        c = rec.get('check') or {}
+        ok = bool(c.get('ok'))
+        return self._result(what, ok)
+
     def said(self, what, rec, words):
         ok = words in (rec.get('message') or '')
-        self.report['checks'].append({'check': what, 'ok': ok})
-        print(f'{"OK  " if ok else "FAIL"} {what}', flush=True)
-        return ok
+        return self._result(what, ok)
 
     def outputs(self, folder):
         """The pack's library and rewritten modules (SHA-256) and the log's reuse lines; adb failing here is an error, not an empty pack"""
@@ -286,15 +288,11 @@ class Check:
     def used(self, what, rec, pattern):
         """A cache this run had to use, by its log lines: the outputs alone would be the same from a translation of everything"""
         ok = any(re.search(pattern, l) for l in rec.get('reuse') or [])
-        self.report['checks'].append({'check': what, 'ok': ok})
-        print(f'{"OK  " if ok else "FAIL"} {what}', flush=True)
-        return ok
+        return self._result(what, ok)
 
     def same(self, what, a, b, field):
         ok = a.get(field) is not None and a.get(field) == b.get(field)
-        self.report['checks'].append({'check': what, 'ok': ok})
-        print(f'{"OK  " if ok else "FAIL"} {what}', flush=True)
-        return ok
+        return self._result(what, ok)
 
     # scenarios -------------------------------------------------------------------------------------------------------------------------------------
     def fresh(self, name, keep_caches=False, **dirs):
@@ -363,6 +361,7 @@ def main():
     ap.add_argument('--scenarios', default='full,again,new-folder,dlc-later'); ap.add_argument('--out'); ap.add_argument('--keep', action='store_true')
     ap.add_argument('--backup', help='where the app\'s settings are kept on this computer while the check runs (default: a folder in the temp folder)')
     a = ap.parse_args()
+    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+', a.package): sys.exit(f'{a.package!r} is not an Android application id')   # it goes into adb shell lines
     if a.package in NOT_THESE: sys.exit(f'{a.package} is a player\'s app: give the development build\'s id (-PnxAppId)')
     if not re.fullmatch(r'[0-9A-Fa-f]{16}', a.title): sys.exit(f'{a.title} is no title ID')
     scenarios = [s for s in a.scenarios.split(',') if s]

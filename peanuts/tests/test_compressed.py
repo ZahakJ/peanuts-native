@@ -22,6 +22,7 @@ public final class CompressedTest {
             case "step": System.out.println(Compressed.stepText(a[1], Long.parseLong(a[2]), Long.parseLong(a[3]))); break;
             case "pct": System.out.println(Compressed.percent(a[1], Long.parseLong(a[2]), Long.parseLong(a[3]), Long.parseLong(a[4]), Long.parseLong(a[5]), Integer.parseInt(a[6]))); break;
             case "fail": { String f = Compressed.failure(a[1], a[2], a[3].equals("1")); System.out.println(f == null ? "null" : f); break; }
+            case "keys": { String f = Compressed.keys(a[1], a[2], a[3].equals("1")); System.out.println(f == null ? "null" : f); break; }
             case "unpack": System.out.println("[" + SpaceEstimate.unpackSentence(Long.parseLong(a[1])) + "]"); break;
             default: throw new IllegalArgumentException(a[0]);
         }
@@ -91,6 +92,17 @@ class Logic(unittest.TestCase):
             'Game [DLC].xci: abc.nca lies outside its file (1576726 + 128254464 > 100663296 bytes): the file is cut off': 'Game [DLC].xci' + cut,
             'abc.nca: lies outside its file (1 + 2 > 2): a cut-off dump?': 'A game file' + cut,   # the message before the file's name was in it
         })
+        bad = (' is damaged, so Kart was not imported. Nothing was changed. Its contents do not match the checksums inside it, so it changed when it was copied or'
+               ' downloaded. Copy the file again, or dump it again from your console, then build the game again.')
+        cases.update({   # an uncompressed file whose bytes do not match its own hash layers (nx_verify.c, nximport.c; issue #561): the cut-off file's sentence shape
+            'Z-A Update [0100F43008C44800][v393216].nsp: the update v393216 is damaged: the bytes at 0x11b5a0000 of its RomFS do not match their checksum':
+                'Z-A Update [0100F43008C44800][v393216].nsp' + bad,
+            'Base.xci: the base game is damaged: hash level 1 of its RomFS does not match its checksum': 'Base.xci' + bad,
+            "Extra.nsp: the DLC 0100f43008c45001 is damaged: 0123.nca is 4096 bytes, its title's metadata says 8192": 'Extra.nsp' + bad,
+            # a plain NCA inside a compressed file keeps the compressed file's words (what to do differs: compress it again)
+            'Game.nsz: the base game is damaged: the bytes at 0x4000 of its ExeFS do not match their checksum':
+                'Game.nsz is damaged or incomplete, so Kart was not imported. Nothing was changed. Copy or compress the file again, or build from the uncompressed file.',
+        })
         for msg, words in cases.items():
             self.assertEqual(self.java('fail', msg, 'Kart', 1), words, msg)
         self.assertEqual(self.java('fail', 'Game.nsz: abc.ncz does not match its checksum', 'Kart', 0),
@@ -99,6 +111,17 @@ class Logic(unittest.TestCase):
         self.assertEqual(self.java('fail', 'cannot write into /x: No space left on device (unpacking Game.nsz)', 'Kart', 1), 'null', 'out of space is the space code\'s')
         for words in cases.values():   # UI-RULES: no separator glyphs, no dashes, no exclamation marks
             self.assertFalse(re.search(r'[·•—–!]| - ', words), words)
+
+    def test_keys_in_a_players_words(self):   # a file the player's keys cannot open (nx_nca.c, issue #1427): new keys, then Retry
+        tail = (' Your keys come from an older firmware than this file needs. Dump the keys again from your console after updating it, pick them in'
+                ' Settings › Console › Keys, then tap Retry.')
+        msg = 'Mario Kart 8 Deluxe [DLC] [0100152000023001][v65536][US].nsp: 1fa7f2036e3aabdede91fa1cd78705ca.cnmt.nca: prod.keys has no key_area_key_application_0c'
+        self.assertEqual(self.java('keys', msg, 'Kart', 1), 'Mario Kart 8 Deluxe [DLC] [0100152000023001][v65536][US].nsp needs a key your prod.keys does not have'
+                         ' (key_area_key_application_0c), so Kart was not imported. Nothing was changed.' + tail)
+        self.assertEqual(self.java('keys', 'abc.nca: prod.keys has no titlekek_10', 'Kart', 0),
+                         'A game file needs a key your prod.keys does not have (titlekek_10), so Kart was not imported.' + tail, 'no file name: still the key')
+        self.assertEqual(self.java('fail', msg, 'Kart', 1), 'null', 'not a damaged file')
+        self.assertEqual(self.java('keys', 'Game.nsp: abc.nca lies outside its file (1 + 2 > 2): the file is cut off', 'Kart', 1), 'null')
 
     def test_unpack_sentence(self):
         self.assertEqual(self.java('unpack', 0), '[]')
@@ -123,9 +146,10 @@ class Wiring(unittest.TestCase):
         svc = self.read('build/BuildService.java')
         self.assertRegex(svc, r'cancelled = true;\s*Importer\.cancel\(true\);', 'Stop reaches the importer')
         self.assertIn('Importer.cancel(false);', svc)
-        self.assertIn('Importer.sizes(inputs, r.titleId)', svc)
-        self.assertIn('Compressed.percent(step, done, total, unpackBytes + checkBytes, nupBytes, IMPORT_END)', svc)
+        self.assertIn('Importer.sizes(inputs, r.titleId, r.take)', svc)
+        self.assertIn('Compressed.percent(step, done, total, unpackBytes + checkBytes, nupBytes, 1001)', svc)
         self.assertIn('BuildListener.FILE_DAMAGED', svc)
+        self.assertIn('String missingKey = Compressed.keys(why, name, !deleted);', svc)
         self.assertIn('deleteUnpacked(tmp);', svc)
         lib = self.read('ui/Library.java')
         self.assertIn('case BuildListener.FILE_DAMAGED:', lib)

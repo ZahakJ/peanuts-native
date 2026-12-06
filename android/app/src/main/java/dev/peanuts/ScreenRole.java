@@ -47,6 +47,16 @@ final class ScreenRole {
         }
     }
 
+    /**
+     * A second built-in display that copies the default one: the same name and the same size, in either orientation. The AYN Odin 2's firmware lists such a
+     * display (display 4, "Built-in Screen", a presentation display at the default one's 1080 x 1920) with nothing attached, and nobody can see it: the
+     * companion and the bottom-screen page went there (#774, #1049). It is left alone (NONE). A real second screen differs in size (the Thor's Screen-2)
+     */
+    static boolean copyOfDefault(int type, String name, int w, int h, String defaultName, int dw, int dh) {
+        if (type != INTERNAL && type != UNKNOWN || name == null || !name.equals(defaultName) || w <= 0 || h <= 0) return false;
+        return w == dw && h == dh || w == dh && h == dw;
+    }
+
     /** A screen on a cable: with Swap screens on it is the clip-on screen whatever size it reports (a missing EDID size reads as Android's fallback density) */
     private static int byCable(double inches, boolean clipOnSetup) {
         if (clipOnSetup) return DEVICE;

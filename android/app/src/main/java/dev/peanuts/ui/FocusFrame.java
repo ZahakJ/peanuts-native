@@ -6,6 +6,7 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.view.View;
+import android.view.ViewTreeObserver;
 
 /**
  * The controller's focus frame (upstream's PadFocus.frame, put on the focused view as its foreground by PadFocus.watch) where the view is on screen. A view
@@ -21,6 +22,22 @@ public final class FocusFrame extends Drawable {
     private FocusFrame(View view, Drawable frame) {
         this.view = view;
         this.frame = frame;
+    }
+
+    // the watcher by its window's decor; held weakly both ways (the observer holds the watcher, and the watcher reaches the decor through the view it lit)
+    private static final java.util.Map<View, java.lang.ref.WeakReference<ViewTreeObserver.OnGlobalFocusChangeListener>> WATCHERS = new java.util.WeakHashMap<>();
+
+    /**
+     * PadFocus.watch (PEANUTS hook): its focus watcher on a window, in place of the one an earlier activity left there. Android keeps the window when it
+     * makes an activity again for a change of look (Activity.recreate after a theme is chosen), so its decor still held the old activity's watcher.
+     * Each watcher puts back the foreground it found, and the second one found the first one's frame: every view the focus passed kept its frame
+     */
+    public static void watch(View decor, ViewTreeObserver.OnGlobalFocusChangeListener l) {
+        ViewTreeObserver o = decor.getViewTreeObserver();
+        java.lang.ref.WeakReference<ViewTreeObserver.OnGlobalFocusChangeListener> was = WATCHERS.put(decor, new java.lang.ref.WeakReference<>(l));
+        ViewTreeObserver.OnGlobalFocusChangeListener before = was == null ? null : was.get();
+        if (before != null && o.isAlive()) o.removeOnGlobalFocusChangeListener(before);
+        o.addOnGlobalFocusChangeListener(l);
     }
 
     /** PadFocus.watch (PEANUTS hook): the frame for this view, drawn where the view shows */

@@ -24,6 +24,7 @@ public final class BuildPipeline {
     private static final Map<Integer, BuildListener> LISTENERS = new ConcurrentHashMap<>();
     private static final List<Runnable> WATCHERS = new CopyOnWriteArrayList<>();
     private static volatile BuildQueue queue;
+    private static volatile BuildHistory history;
     private static volatile String waitReason;
     private static volatile int waitingFor;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -36,6 +37,9 @@ public final class BuildPipeline {
     private static volatile Boolean endOk;
 
     private BuildPipeline() {}
+
+    /** The launch intent's extra that opens the Builds page (a build's notification), its value the tab: "now" or "history" */
+    public static final String OPEN_BUILDS = "dev.peanuts.builds";
 
     /** The running build, or the last one of this process, for dev.peanuts.ctl's status file; null when none was started */
     public static java.util.Map<String, Object> snapshot() {
@@ -85,9 +89,18 @@ public final class BuildPipeline {
         BuildQueue q = queue;
         if (q != null) return q;
         synchronized (BuildPipeline.class) {
+            if (history == null) history = new BuildHistory(new File(c.getApplicationContext().getFilesDir(), BuildHistory.FILE));
             if (queue == null) queue = new BuildQueue(new File(c.getApplicationContext().getFilesDir(), BuildQueue.FILE));
             return queue;
         }
+    }
+
+    /** The builds that ended on this device (Builds › History, the Build area's time), read from its file once */
+    public static BuildHistory history(Context c) {
+        BuildHistory h = history;
+        if (h != null) return h;
+        queue(c);
+        return history;
     }
 
     /** The queue when it was read already, else null (for a caller without a Context) */
@@ -100,6 +113,218 @@ public final class BuildPipeline {
         // changes that come before the watchers ran are told once: each watcher reads the queue as it is then (Home is drawn again once, not once a change)
         if (TELL.compareAndSet(false, true)) MAIN.post(() -> { TELL.set(false); for (Runnable r : WATCHERS) r.run(); });
         dev.peanuts.ctl.Ctl.progress();
+        told();
+    }
+
+    // ---- The screens that follow a build as it goes (the Builds page, a game's Build area): its progress and every change, at most four times a second ----
+
+    private static final List<Runnable> OBSERVERS = new CopyOnWriteArrayList<>();
+    private static final java.util.concurrent.atomic.AtomicBoolean SEEN = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** Called on the main thread when the running build moves on or the queue changes (one observer a screen that shows it; unobserve when it goes) */
+    public static void observe(Runnable r) { if (r != null && !OBSERVERS.contains(r)) OBSERVERS.add(r); }
+
+    public static void unobserve(Runnable r) { OBSERVERS.remove(r); }
+
+    static void told() {
+        if (!OBSERVERS.isEmpty() && SEEN.compareAndSet(false, true)) MAIN.postDelayed(() -> { SEEN.set(false); for (Runnable r : OBSERVERS) r.run(); }, 250);
+    }
+
+    // ---- The running build's steps, timed (Builds › Now shows them; BuildHistory keeps them for BuildTime) ----
+
+    private static final Object CLOCK = new Object();
+    private static int clockId, stage = -1, lastStage = -1, shaders;
+    private static long stageAt, stageDone, stageTotal;
+    private static final long[] stageMs = new long[BuildHistory.STEPS];
+
+    /** A build starts: its clock from nothing */
+    private static void clockStart(int id) {
+        synchronized (CLOCK) {
+            clockId = id;
+            stage = -1;
+            lastStage = -1;
+            shaders = 0;
+            stageAt = 0;
+            stageDone = 0;
+            stageTotal = 0;
+            java.util.Arrays.fill(stageMs, -1);
+        }
+    }
+
+    /** The running build is in this step now (BuildHistory's constants); the step before it is timed. A step never goes back */
+    private static void clockStage(int s, long done, long total) {
+        synchronized (CLOCK) {
+            if (s < stage) return;
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (s != stage) {
+                if (stage >= 0 && stageAt > 0) stageMs[stage] = Math.max(0, stageMs[stage]) + (now - stageAt);
+                stage = s;
+                stageAt = now;
+            }
+            stageDone = done;
+            stageTotal = total;
+            lastStage = s;
+            if (s == BuildHistory.SHADERS && total > shaders) shaders = (int) Math.min(Integer.MAX_VALUE, total);   // its largest count: the shaders (its last stage counts libraries)
+        }
+    }
+
+    /**
+     * Prepare's step (its STEP_TEXT index: checking the game files, the code, finding the shaders, making them, finishing up) as the running build reports it.
+     * Checking the files is timed with the code: it takes seconds
+     */
+    static void prepareStage(int si, long done, long total) {
+        if (running == 0) return;   // a build with mods (Prepare.runModded) is timed apart
+        int s = si <= 1 ? BuildHistory.CODE : si == 2 ? BuildHistory.FIND : si == 3 ? BuildHistory.SHADERS : BuildHistory.FINISH;
+        clockStage(s, si == 0 ? 0 : done, si == 0 ? 0 : total);
+        told();
+    }
+
+    /** The step the running build is in (BuildHistory's constants), -1 before the first */
+    public static int stage() { synchronized (CLOCK) { return running != 0 && clockId == running ? stage : -1; } }
+
+    /** The running build's percent by time (BuildService hands it over as the build starts): each step's own percent for Builds › Now */
+    private static volatile BuildPercent runPercent;
+
+    static void percent(BuildPercent p) { runPercent = p; }
+
+    /** How far the running build is inside its step, 0 to 1, -1 when its step does not say: BuildPercent's step percent, else the step's count */
+    public static double stageFraction() {
+        BuildPercent p = runPercent;
+        int s;
+        synchronized (CLOCK) {
+            if (running == 0 || clockId != running) return -1;
+            s = stage;
+            if (p == null || s < 0) return stageTotal > 0 ? Math.min(1.0, stageDone / (double) stageTotal) : -1;
+        }
+        int sp = p.stepPercent(part(s));
+        return sp < 0 ? -1 : sp / 100.0;
+    }
+
+    /** The running build's time left in ms, as its percent plans it (BuildPercent), -1 when no build runs or none is planned yet */
+    public static long leftMs() {
+        BuildPercent p = runPercent;
+        synchronized (CLOCK) { if (p == null || running == 0 || clockId != running) return -1; }
+        double s = p.secondsLeft();
+        return s > 0 && !Double.isInfinite(s) ? Math.round(s * 1000) : -1;
+    }
+
+    /** BuildPercent's part for a step of the history (the code is the rewrite: the check of the files before it takes seconds) */
+    static int part(int step) {
+        switch (step) {
+            case BuildHistory.IMPORT: return BuildPercent.IMPORT;
+            case BuildHistory.CODE: return BuildPercent.REWRITE;
+            case BuildHistory.FIND: return BuildPercent.SPLIT;
+            case BuildHistory.SHADERS: return BuildPercent.SHADERS;
+            case BuildHistory.FINISH: return BuildPercent.PACK;
+            default: return BuildPercent.COMPANION;
+        }
+    }
+
+    /** How long each step of the running build took (ms), -1 for one not done yet; the step it is in counts up to now */
+    public static long[] stageTimes() {
+        synchronized (CLOCK) {
+            long[] t = stageMs.clone();
+            if (running != 0 && clockId == running && stage >= 0 && stageAt > 0) t[stage] = Math.max(0, t[stage]) + (android.os.SystemClock.elapsedRealtime() - stageAt);
+            return t;
+        }
+    }
+
+    /** A build of the queue ended (ready, or stopped for good: not a pause that put it back): into the history, with its steps' times when it ran here */
+    private static void record(int id) {
+        BuildHistory h = history;
+        BuildQueue q = queue;
+        BuildQueue.Item it = q == null ? null : q.get(id);
+        if (h == null || it == null || !(it.ready() || it.stopped())) return;
+        BuildHistory.Record r = new BuildHistory.Record();
+        r.id = it.id;
+        r.batch = it.batch;
+        r.titleId = it.titleId();
+        r.name = it.name();
+        r.result = it.ready() ? BuildHistory.READY : BuildHistory.STOPPED;
+        r.code = it.code;
+        r.message = it.message;
+        r.started = it.started;
+        r.ended = it.ended > 0 ? it.ended : System.currentTimeMillis();
+        r.percent = it.ready() ? 100 : lastPercent;
+        if (it.request.needsImport()) r.importBytes = importBytes(it.request);
+        BuildPercent p = runPercent;
+        synchronized (CLOCK) {
+            if (clockId == id) {
+                int at = lastStage;
+                if (stage >= 0 && stageAt > 0) stageMs[stage] = Math.max(0, stageMs[stage]) + (android.os.SystemClock.elapsedRealtime() - stageAt);   // the step it was in, to its end
+                System.arraycopy(stageMs, 0, r.ms, 0, BuildHistory.STEPS);
+                if (p != null) ran(r, p);
+                if (!it.ready() && at >= 0) r.ms[at] = -1;   // a step it did not finish is no time of that step
+                r.stage = it.ready() ? -1 : at;
+                r.shaders = shaders;
+                clockId = 0;
+                stage = -1;
+                stageAt = 0;
+            }
+        }
+        h.add(r);
+        if (h.saveFailed != null) Log.w(TAG, "history: its file could not be written (" + h.saveFailed + ")");
+    }
+
+    /**
+     * Only what ran in this run is a time of this device (BuildPercent.seconds: a part's seconds while it ran, pauses left out): a step the build found done
+     * already (a .nup imported earlier, code rewritten by an earlier run) took no time here and is no time of that step, and an import that did not run
+     * measures no bytes. The code step is the check of the files and the rewrite, also where the rewrite ran beside the split
+     */
+    private static void ran(BuildHistory.Record r, BuildPercent p) {
+        for (int s = 0; s < BuildHistory.STEPS; s++) {
+            double sec = s == BuildHistory.CODE ? p.seconds(BuildPercent.IDENTIFY) + p.seconds(BuildPercent.REWRITE) : p.seconds(part(s));
+            r.ms[s] = sec > 0 ? Math.round(sec * 1000) : -1;
+        }
+        if (r.ms[BuildHistory.IMPORT] < 0) r.importBytes = 0;
+    }
+
+    /** The bytes a build imports (its files as they are on the storage: what BuildTime measures the import by) */
+    public static long importBytes(BuildRequest r) {
+        long n = 0;
+        for (File f : r.inputs()) n += f.length();
+        return n;
+    }
+
+    /** A build with mods ended (ModBuildPipeline): into the history, untimed */
+    static void recordMods(int id, String titleId, String gameName, long started, boolean ok, String message, String code) {
+        BuildHistory h = history;
+        if (h == null || titleId == null || titleId.isEmpty()) return;
+        BuildHistory.Record r = new BuildHistory.Record();
+        r.id = id;
+        r.titleId = titleId;
+        r.name = gameName == null ? "" : gameName;
+        r.result = ok ? BuildHistory.READY : BuildHistory.STOPPED;
+        r.code = ok ? "" : code == null ? BuildListener.OTHER : code;
+        r.message = message == null ? "" : message;
+        r.mods = true;
+        r.started = started;
+        r.ended = System.currentTimeMillis();
+        h.add(r);
+        changed();
+    }
+
+    /** Builds › Up next: Move up (-1) or Move down (+1) a waiting game; false when it cannot */
+    public static boolean move(Context ctx, int id, int delta) {
+        boolean ok = queue(ctx).move(id, delta);
+        if (ok) changed();
+        return ok;
+    }
+
+    /** Builds › Up next: Build next, right after the game that builds now; false when it cannot */
+    public static boolean first(Context ctx, int id) {
+        boolean ok = queue(ctx).first(id);
+        if (ok) changed();
+        return ok;
+    }
+
+    /** Builds › History: Dismiss on a stopped build (and its stopped card in the queue, when it still has one) */
+    public static void dismiss(Context ctx, BuildHistory.Record r) {
+        if (r == null) return;
+        history(ctx).remove(r.id, r.ended);
+        BuildQueue.Item it = queue(ctx).get(r.id);
+        if (it != null && it.stopped() && it.titleId().equalsIgnoreCase(r.titleId)) queue(ctx).remove(r.id);
+        changed();
     }
     private static final java.util.concurrent.atomic.AtomicBoolean TELL = new java.util.concurrent.atomic.AtomicBoolean();
 
@@ -136,6 +361,19 @@ public final class BuildPipeline {
         catch (ClassNotFoundException | RuntimeException e) { Log.w(TAG, "go on anyway: " + e); }
     }
 
+    /** A setting the queue's wait reads changed (Settings › Library › Builds): a service that waits looks again now, not at its next round; a queue parked for the night starts again */
+    public static void lookAgain(Context ctx) {
+        if (!BuildService.alive) { resume(ctx); return; }
+        try { ctx.startService(BuildService.run(ctx)); }
+        catch (RuntimeException e) { Log.w(TAG, "queue: look again: " + e); }
+    }
+
+    /** Whether Android lets the app set exact alarms (Alarms & reminders): Overnight's alarm then parks the queue until the night (BuildService.nightAlarm) */
+    public static boolean exactAlarms(Context ctx) {
+        android.app.AlarmManager am = ctx.getSystemService(android.app.AlarmManager.class);
+        return am != null && am.canScheduleExactAlarms();
+    }
+
     /** The game the queue waits to start, 0 when it does not wait */
     public static int waitingFor() { return waitingFor; }
 
@@ -150,6 +388,7 @@ public final class BuildPipeline {
 
     /** The service: a game of the queue starts now (its listener, if a screen holds one, hears its progress) */
     static void started(int id, String titleId, String gameName) {
+        synchronized (CLOCK) { if (clockId != id) clockStart(id); }
         running = id;
         lastStep = "import"; lastPercent = 0; lastDetail = "Starting";
         title = titleId == null ? "" : titleId; name = gameName == null ? "" : gameName; startedAt = System.currentTimeMillis(); endOk = null;
@@ -175,6 +414,7 @@ public final class BuildPipeline {
     public static boolean remove(Context ctx, int id) {
         boolean ok = queue(ctx).remove(id);
         if (ok) changed();
+        if (ok && !BuildService.alive) BuildService.unpark(ctx);   // the last game a queue parked for the night waited with
         return ok;
     }
 
@@ -309,6 +549,7 @@ public final class BuildPipeline {
             BuildQueue.Item next = q.next();
             if (q.running() == null && running == 0 && waitReason == null && next != null && next.id == it.id) {   // nothing before it: it starts now, as before the queue
                 running = it.id;
+                clockStart(it.id);
                 lastStep = "import"; lastPercent = 0; lastDetail = "Starting";
                 title = req.titleId; name = req.name == null ? "" : req.name; startedAt = System.currentTimeMillis(); endOk = null;
             }
@@ -366,7 +607,7 @@ public final class BuildPipeline {
         if (r == null) return "Nothing to build.";
         if (r.titleId == null || !r.titleId.matches("[0-9A-Fa-f]{16}")) return "The app cannot tell which game this is. Rescan your games, then build again.";
         if (r.base == null) return "Pick the game's base file first.";
-        if (!r.base.exists()) { Log.w(TAG, "check: the base file is missing: " + r.base); return "The game's base file is missing. Open the game's sheet to pick it again."; }
+        if (!r.base.exists()) { Log.w(TAG, "check: the base file is missing: " + r.base); return "The game's base file is missing. Open the game page to pick it again."; }
         if (r.needsImport() && r.gameDir == null && r.buildDestination == null && dev.peanuts.PeanutsPrefs.buildDir(ctx) == null)
             return "Add a game folder in Settings › Library, or pick a Build destination, then build.";
         return null;
@@ -378,12 +619,19 @@ public final class BuildPipeline {
     }
 
     static void progress(int id, String step, int percent, String detail) {
-        if (id == running) { lastStep = step; lastPercent = percent; lastDetail = detail; dev.peanuts.ctl.Ctl.progress(); }
+        if (id == running) {
+            lastStep = step; lastPercent = percent; lastDetail = detail; dev.peanuts.ctl.Ctl.progress();
+            if ("import".equals(step)) clockStage(BuildHistory.IMPORT, 0, 0);
+            else if ("prepare".equals(step)) { synchronized (CLOCK) { if (stage < BuildHistory.CODE) clockStage(BuildHistory.CODE, 0, 0); } }
+            else if ("companion".equals(step)) clockStage(BuildHistory.COMPANION, 0, 0);
+            told();
+        }
         BuildListener l = LISTENERS.get(id);
         if (l != null) MAIN.post(() -> l.progress(step, percent, detail));
     }
 
     static void finish(int id, boolean ok, String message, String code) {
+        record(id);
         if (id == running) { running = 0; ended(ok, message, code); }
         BuildListener l = LISTENERS.remove(id);
         if (l != null) MAIN.post(() -> l.done(ok, message, code));

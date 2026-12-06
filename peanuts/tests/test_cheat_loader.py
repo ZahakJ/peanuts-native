@@ -16,7 +16,14 @@ APP = REPO / 'android/app/src'
 MODS = APP / 'main/java/dev/peanuts/mods'
 LAUNCHER = APP / 'main/java/dev/nxnative/android'
 TEST = APP / 'jvmtest/java/dev/peanuts/mods/CheatLoaderJvmTest.java'
-CORE = [MODS / 'CheatFile.java', MODS / 'CheatImport.java', MODS / 'CheatSources.java', MODS / 'CheatStatus.java', MODS / 'CheatValues.java']
+CORE = [MODS / 'CheatFile.java', MODS / 'CheatImport.java', MODS / 'CheatSources.java', MODS / 'CheatStatus.java', MODS / 'CheatValues.java',
+        MODS / 'MncfBuild.java', MODS / 'MncfConvert.java', MODS / 'MncfMain.java', MODS / 'MncfWords.java']
+MISTEL = REPO / 'dm/third_party/mistel/java'   # Mistel's MIT library, shipped unchanged (test_mncf_vendor.py): the check data beside each file
+
+
+def compile_mistel(out):
+    """Mistel's library into out (its own code: its warnings are Mistel's to fix, so not -Werror here)"""
+    subprocess.run(['javac', '-nowarn', '-encoding', 'UTF-8', '-d', str(out), *map(str, sorted(MISTEL.rglob('*.java')))], check=True, capture_output=True, text=True)
 UI_FILES = [MODS / 'CheatPick.java', LAUNCHER / 'CheatsBridge.java', MODS / 'CheatsPage.java', MODS / 'CheatImportUi.java',
             MODS / 'ModsTab.java', LAUNCHER / 'ModsPanel.java']   # the words the player reads
 
@@ -26,8 +33,10 @@ class Jvm(unittest.TestCase):
     def test_cheat_loader(self):
         with tempfile.TemporaryDirectory() as t:
             d = Path(t)
-            subprocess.run(['javac', '-Xlint:all', '-Werror', '-encoding', 'UTF-8', '-d', str(d / 'classes'), *map(str, CORE), str(TEST)],
-                           check=True, capture_output=True, text=True)
+            compile_mistel(d / 'classes')
+            r = subprocess.run(['javac', '-Xlint:all', '-Werror', '-encoding', 'UTF-8', '-cp', str(d / 'classes'), '-d', str(d / 'classes'), *map(str, CORE), str(TEST)],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
             (d / 'work').mkdir()
             args = ['java', '-cp', str(d / 'classes'), 'dev.peanuts.mods.CheatLoaderJvmTest', str(d / 'work')]
             real = os.environ.get('PEANUTS_CHEATS_REAL')
@@ -76,7 +85,11 @@ class Sources(unittest.TestCase):
         self.assertRegex(panel, r'static int TAB_CONTROLS = 2, TAB_GENERAL = 3;\s+// PEANUTS')
         self.assertRegex(panel, r'if \(!ModsPanel\.shows\(\)\) cheatRows\(\);', "General keeps upstream's cheat switches only without the Mods tab")
         mp = (LAUNCHER / 'ModsPanel.java').read_text(encoding='utf-8')
-        self.assertRegex(mp, r'if \(shows\) names\.add\(CHEATS\);\s+if \(mods\) names\.add\(MODS\);\s+names\.add\("Controls"\);', 'the quick menu: Cheats, then Mods, before Controls (the canvas page "In-game menus")')
+        self.assertRegex(mp, r'if \(shows\) names\.add\(CHEATS\);\s+if \(mods\) names\.add\(MODS\);\s+'
+                             r'(?:if \(dev\.peanuts\.amiibo\.AmiiboTab\.wanted\(a, titleId\)\) names\.add\(dev\.peanuts\.amiibo\.AmiiboTab\.NAME\);[^\n]*\s+)?'
+                             r'(?:if \(dev\.peanuts\.Bridge\.localRoomSafe\(\)\.present\) names\.add\(PLAYERS\);[^\n]*\s+)?'
+                             r'names\.add\("Controls"\);',
+                         'the quick menu: Cheats, then Mods, before Controls (the canvas page "In-game menus"); the amiibo tab (#582) and Peanuts Local\'s Players between Mods and Controls')
         bridge = (LAUNCHER / 'CheatsBridge.java').read_text(encoding='utf-8')
         for call in ('Native.cheatStatus()', 'Native.cheatsReload()', 'Native.cheatSet('):
             self.assertIn(call, bridge, f'the tab reaches {call} through CheatsBridge (Native is package-private)')

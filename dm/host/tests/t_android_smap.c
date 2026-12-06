@@ -69,5 +69,24 @@ int main(void) {
     // 4. the set (cpuw): add twice, remove once
     {   vksm m = {0}; vksm_put(&m, 5, NULL); vksm_put(&m, 5, NULL); CHECK(m.live == 1, "set live %zu", m.live);
         CHECK(vksm_del(&m, 5) && !vksm_del(&m, 5) && !vksm_get(&m, 5), "set remove"); free(m.e); }
+    // PEANUTS begin: removing a serial expires its own stamps and conservatively expires a bucket collision.
+    {
+        vksm m = {0};
+        vksm_epochs epochs = {0};
+        img im = {0};
+        uint64_t colliding_serial = 1 + VKSM_EPOCH_COUNT;
+        CHECK(vksm_put(&m, 1, &im) && vksm_put(&m, 2, &im) && vksm_put(&m, colliding_serial, &im), "map aliases");
+        vksm_stamp removed = vksm_stamp_of(epochs, 1);
+        vksm_stamp other = vksm_stamp_of(epochs, 2);
+        vksm_stamp collision = vksm_stamp_of(epochs, colliding_serial);
+        vksm_del_scoped(&m, epochs, colliding_serial + VKSM_EPOCH_COUNT);
+        CHECK(vksm_stamp_valid(epochs, removed), "a missing serial leaves its bucket alone");
+        vksm_del_scoped(&m, epochs, 1);
+        CHECK(!vksm_get(&m, 1) && !vksm_stamp_valid(epochs, removed), "removed mapping and stamp expire");
+        CHECK(vksm_get(&m, colliding_serial) && !vksm_stamp_valid(epochs, collision), "colliding stamp expires conservatively");
+        CHECK(vksm_get(&m, 2) && vksm_stamp_valid(epochs, other), "unrelated alias remains valid");
+        free(m.e);
+    }
+    // PEANUTS end
     printf(fails ? "t_android_smap: %d FAILED\n" : "t_android_smap: OK\n", fails); return fails != 0;
 }

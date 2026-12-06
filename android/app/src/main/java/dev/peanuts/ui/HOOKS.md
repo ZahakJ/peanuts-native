@@ -1,7 +1,7 @@
 # dev.peanuts.ui — the library inside Banana's Home
 
 Banana's Home (`dev.nxnative.android.MainActivity`) is the one home: its game box is filled by `Library.fill`, its Settings page starts with `LibrarySettings.add`,
-its pickers' results pass through `LibrarySettings.result`, its Manage sheet has one Peanuts row (`GameSheet.open`). The look comes from `PUi`, a verbatim copy of
+its pickers' results pass through `LibrarySettings.result`, a game's page has a Build area (`GameSheet`) and Home's place shows the Builds page while it is open (`BuildsPage`). The look comes from `PUi`, a verbatim copy of
 upstream's package-private `Ui` on the same `R.color`/`R.drawable` resources (`diff Ui.java PUi.java | grep -v '^[<>] *\(package\|import dev\|public\)'` is the
 drift check; re-copy when upstream changes `Ui.java`). The five `dev.peanuts.ui.Feel` lines of `Ui.java` (marked `PEANUTS`) are not copied: Peanuts' screens
 call `Haptics` themselves, and both would play.
@@ -14,7 +14,8 @@ call `Haptics` themselves, and both would play.
 | `MainActivity.buildSettings()` | `dev.peanuts.ui.LibrarySettings.add(this, content);` before the Updates section |
 | `MainActivity.buildSettings()` | `dev.peanuts.ui.SettingsPage.lay(this, content);` last: the rows into the ten sections (`SettingsSections`), a sidebar or a drawer of them |
 | `MainActivity.refresh()` | `dev.peanuts.ui.Library.fill(this, gameBox, games, Ondevice.cardView(), Ondevice::shows, this::gameCard, this::manage, this::refresh);` in place of the "Your games" block |
-| `MainActivity.manage()` | the `🔨 Build again` row → `dev.peanuts.ui.GameSheet.open(this, g.titleId)` |
+| `MainActivity.build()` | `else if (dev.peanuts.ui.BuildsPage.lay(this, content)) { ... }` before `buildHome`: the Builds page in Home's place while it is open |
+| `MainActivity.fromIntent()` | `dev.peanuts.ui.BuildsPage.fromIntent(this, i);` a build's notification opens the Builds page |
 | `MainActivity.onActivityResult()` | `if (dev.peanuts.ui.LibrarySettings.result(this, request, result, data)) return;` first (requests 60–66) |
 | `AndroidManifest.xml` | `CatalogActivity` under `@style/Theme.Banana`; no Peanuts launcher entry (MainActivity keeps LAUNCHER) |
 | `src/ondevice/AndroidManifest.xml` | the `BuildService` line (import → Prepare → companion) |
@@ -23,17 +24,28 @@ call `Haptics` themselves, and both would play.
 
 ## Pieces
 
+- `HomeViews`, `HomeShelf`, `HomeDock`, `CoverMarks`, `Hammer` — Home's five views (Grid, Row, Compact, Carousel, Covers), Row's and Carousel's strip, the
+  phone's dock (Find's field, the pinned tabs, the view's name, Covers' name bar), the covers' marks (the building pill with the hammer, the NO SUPPORT
+  tape). `MainActivity.buildHome`'s Peanuts block adds `Library.headerTools` (Find, Sort, View, Build all) before Screens off.
 - `Library` — Home's game box (SPEC3): the filter row (All · Building · Ready · Build needed · Not Supported Yet, Find; Building only while a build or
   upstream's Prepare runs, its count in banana), then one cover grid (PUi.tile at cell size with the NACP icon, four columns on a handheld, the state on the cover,
   the name under it; Building → Ready by last played → Build needed A–Z → Not Supported Yet A–Z, no sections). Tap = Play (`Upstream.launch`, Banana's
   `MainActivity.launch` by reflection) for a ready listed game, the sheet otherwise; long press / Y = Banana's Manage (listed) or the sheet (scanned); L/R shoulders
   = previous/next filter. The Building filter holds the full cards (the build card, upstream's Ondevice card) two per row; in All the building game is a cover with
-  a progress strip and a `Building · N %` chip that opens that filter. The first-run card when no game folder is set; the scan (`LibraryScanner`) and the catalog
+  a progress strip and a `Building · N %` chip that opens that filter. The first-run setup (`SetupPage`, `SetupPeanut`) in place of the library until a game folder is set and the setup ended; the scan (`LibraryScanner`) and the catalog
   (`CompanionPort`) off the main thread; a scanned game that is ready goes into upstream's list (`Upstream.addToList`) so Play and Manage are Banana's own.
-- `GameSheet` — the game's dialog: Base / Update / DLC / Companion rows, Build or Rebuild, Import again… for a game whose base is a .nup (the .nup made anew from the dumps, `dev.peanuts.build.Reimport`), Add keys… when prod.keys are missing. Its Choose/Add pickers come back
-  through `LibrarySettings.result` (requests 65, 66).
-- `LibrarySettings` — Settings › Library: folders, keys, firmware, Rescan, Haptics (System / Off), Motion (System / Reduced), Companions; the pickers
-  (also the first-run card's and the sheet's).
+- `GameSheet` — a game's build: the Build area of its page (`GamePage`, `GameAreas.BUILD`): what happens now (its build with step, percent and time left;
+  its place in the queue; how its last build stopped and what helps), keys and firmware first, an update found and Rebuild for a built game, the game files as
+  cards (base, update with whether this app knows it, DLC), destination, space, companion and time, and the quiet ways with their reasons (Build anyway, Import
+  again…, Import pack…). The page's one yellow button of a game without a build (`primary`: Build, Add to queue with its place, or the setup step) sits where
+  Play does. What goes in (which update or none, which DLC) is the Update and DLC cards' choosers (`dev.peanuts.build.FileChoice`, issue #867); their file pickers come back
+  through `LibrarySettings.result` (requests 65, 66). A game the scan found but that has no build gets a
+  page of its own (`dev.nxnative.android.GamePagePort.openBuild`): Build, Files and Help.
+- `BuildsPage` — everything about building in Home's place: Now (the build that runs with its steps, why the queue waits, Pause, Stop; Up next with Build next,
+  Move up, Move down, Remove), History (`dev.peanuts.build.BuildHistory`: what ended, why one stopped and what helps), Screens off and Settings in its header.
+  `BuildSteps` holds the step names, the live numbers and the causes in words for both.
+- `LibrarySettings` — Settings › Library: folders (`LibraryFolders`, the kinds in `dev.peanuts.folders`), keys, firmware, Rescan, Haptics (System / Off),
+  Motion (System / Reduced), Companions; the pickers (also the first-run setup's and the sheet's).
 - `SettingsPage`, `SettingsSections`, `Icons` — Settings in ten sections: the table of which row goes where (by title; a row it does not know goes to
   the section of its old heading, under More), the page that shows one section (a sidebar on a window 600 dp wide or more, a drawer on a phone), and the
   Peanuts icons (`pi_*` drawables, their two colours from a style; found by name, so a build without the Peanuts resources keeps its emoji).
@@ -53,7 +65,23 @@ call `Haptics` themselves, and both would play.
 - `Feel`: the same words and tokens for the pages upstream draws (a game's page, held cover; Settings and Home's cards through the same widgets), called from
   marked one-line hooks in upstream's `Ui`, `PadFocus`, `MainActivity` and `GameSettings` and from `dev.peanuts.settings`. The table: `dev/peanuts/settings/HOOKS.md`,
   section 4. `Haptics` and `Motion` themselves still take no upstream hook.
-- `LibraryScanner`, `Upstream`, `CompanionPort`, `ImporterPort`, `BuildPort` — as before (reflection into upstream and the sibling Peanuts packages).
+- `LibraryScanner`, `Upstream`, `CompanionPort`, `ImporterPort` — as before (reflection into upstream and the sibling Peanuts packages).
+- `Themes`, `ThemeStart`, `Backdrop`, `ThemePage`, `ThemeRing` — Settings › App › Look › Theme. `Themes` holds the chosen theme and puts its
+  `PeanutsColors.*` style (src/peanuts/res/values/peanuts_themes.xml) on a theme; `ThemeStart` (a provider per process) does it for every activity
+  before its views, the Peanuts presentations call `Themes.apply` themselves. Banana's `bn_*` colours are theme colour lists in the overlay, so `Ui` and
+  `PUi` stay as they are. `Backdrop` draws the theme's background in `BananaBackgroundView` (three PEANUTS lines) as one field over both screens
+  (`BackgroundFlow.place`); `ThemePage` is the page of cards (the bottom screen stays with it, `AppScreens`, and is made again in a chosen theme,
+  `BottomScreen.restyle`); `ThemeRing` the round ring of a starting game (StartView). `peanuts/tests/test_themes.py`.
+- `GameArt`, `CustomTheme`, `Shade`, `GamePictures` — the Game art and Custom themes and a game's own pictures. `GameArt` hears the focused cover from
+  `BottomScreen.focus` (else the game played last, `RecentGames.latest`) and gives `Backdrop` its blurred, dimmed picture; `CustomTheme` keeps Custom's
+  picture or colour, ground, accent, dim and both-screens switch (its own preferences, `peanuts_custom`), and `Themes.colours` puts its ground and accent
+  styles on (`PeanutsGround.*`, `PeanutsAccent.*`); `Shade` reads, blurs and measures the pictures (quiet text 4.5 : 1 on every part). `GamePictures` is
+  Game options › Pictures (`GamePage`, Game options area): a chosen cover takes the place of `files/icons/<title ID>.png`, the game's own kept beside
+  it; its picker results come back through `LibrarySettings.result` (88, 89). One upstream line: `InGamePanel` keeps a chosen cover over the game's own icon.
+- `Winter`, `ThemeUnlock` — Winter, the limited theme. `ThemeUnlock` reads the file Theme › Import takes (a zip with `peanuts-unlock.txt`, made by
+  `peanuts/scripts/theme_unlock.py`) and checks its code against the SHA-256 in `KNOWN`; `Themes.unlock` keeps it (`peanuts_unlocks`) and `Themes.shown`
+  puts the unlocked theme first on the Theme page. `Winter` draws its snowy night for `Backdrop` (and a puff of snow at a tap, `Backdrop.taps`), its
+  wreath for `ThemeRing` and its candy-cane fill for `Strip`.
 
 ## Launching a Ready game
 

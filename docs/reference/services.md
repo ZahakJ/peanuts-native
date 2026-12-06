@@ -144,6 +144,15 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** hooked: `fs::DeleteDirectory` (an empty directory), `fs::CleanDirectoryRecursively`, `fs::RenameDirectory` (done as `RenameFile`); `fs::EnableGlobalFileDataCache`, `fs::DisableGlobalFileDataCache`, `fs::EnableIndividualFileDataCache` / `DisableIndividualFileDataCache`; `account::StoreSaveDataThumbnailImage` / `DeleteSaveDataThumbnailImage` (nothing kept) (`hle_fs.c`, `hle_account.c`).
 - **Found on:** [Metroid Dread](../../dm/games/010093801237C000/README.md) (SDK 11: `fs::DeleteDirectory` was missing); [13 Sentinels: Aegis Rim](../../dm/games/01003FC01670C000/README.md) (SDK 11: `CleanDirectoryRecursively`, `EnableGlobalFileDataCache`); [DRAGON QUEST XI S](../../dm/games/01006C300E9F0000/README.md) (SDK 7.3.2: `DisableGlobalFileDataCache`); [The Great Ace Attorney Chronicles](../../dm/games/010036E00FB20000/README.md) (SDK 10.4.1: `RenameDirectory`, the thumbnail calls), [Big Brain Academy: Brain vs. Brain](../../dm/games/0100620012D6E000/README.md) (SDK 11.4.3: the individual file data cache).
 
+<!-- PEANUTS begin: the SD card for mods with code -->
+### A mod's code mounts the SD card
+
+- **Symptom:** a mod with code (an exlaunch module, a Skyline plugin) finds none of its own files and settings: Cobalt for Fire Emblem Engage reads its mods from `sd:/engage/mods` and writes `sd:/engage/config`, and its plugins (`.nro` files among those mods) fail to load.
+- **Cause:** `nn::fs::MountSdCardForDebug` and `MountSdCard` had no hook, so the SDK's own code answered them, and the host's `nn::ro::LoadModule` finds an NRO only among those rewritten at the build, which were the ones the game's NRRs list.
+- **Fix:** both mount `DM_SDCARD`, the game's own `sdcard` folder (the Android launcher: beside its mods), which takes the writes, with the SD card files of the mods that are on read first (`DM_SDCARD_OVERLAY`, `mount_rom_ex`'s `rom` 2, as `DM_ROMFS_OVERLAY`); their folders are made in `DM_SDCARD` at the mount, so the game can create files under them. A mod's folders beside `atmosphere/` are its SD card files (`dev.peanuts.mods.ModImporter`), and the build with mods rewrites the `.nro` files among them and in its `romfs/skyline/plugins` (`pack_android.py --mod-nro`), listed in the pack's `nro.tsv` after the game's own, so `LoadModule` finds them by the bytes the mod reads from the card.
+- **Found on:** [Fire Emblem Engage](../../dm/games/0100A6301214E000/README.md) with Cobalt 1.31.0, from its files (one exlaunch module, its loader reads `sd:/engage/mods/<mod>/*.nro`); not run on a device yet.
+<!-- PEANUTS end -->
+
 ### `fs::Commit` with a list of mounts
 
 - **Symptom:** the SDK's own code opened fsp-srv and aborted, leaving the save writes uncommitted.
@@ -174,6 +183,16 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Cause:** after `mkdir` / file creation the host clears a stale guest-name xattr (`set_guest_name`, `hle_fs.c`) and accepts only "no such attribute" as success. Android's shared storage is FUSE and keeps no `user.` attributes: `lremovexattr` answers `EOPNOTSUPP` (95), so `CreateDirectory` failed.
 - **Fix:** `plat_android.c` reports `EOPNOTSUPP` from `getxattr` / `removexattr` as `ENODATA` (`PLAT_ENOATTR`): on a filesystem with no attributes, none is present, as `plat.h` promises. Setting one still fails; FUSE `/sdcard` is case-insensitive, so two guest names differing only in case (a `.dm-case-N` alias, which needs the attribute) still cannot be created there (open; no game has needed it).
 - **Found on:** [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md) on Android, a new game in the play app (its save had only `config.sav`); the test seed already had the slot folder `0`.
+
+<!-- PEANUTS begin: commits keep the save folder (#485) -->
+### Commits keep the Android save folder itself
+
+- **Symptom:** (PEANUTS, Android) a folder sync tool (Syncthing) watching `files/saves/<id>` never sees a save the game made; the files reach the other device only at its next full rescan (hourly by default). The log reads `save commit #N: …/<id>.work swapped atomically into …/<id>`.
+- **Cause:** a commit swapped `<id>.new` and `<id>` with `renameat2(RENAME_EXCHANGE)` where the filesystem had it (app-private ext4 / f2fs). That gives `<id>` a new inode; an inotify watch stays on the old one, which the commit then deletes, so the tool hears nothing.
+- **Fix:** `plat_rename_swap` (`plat_android.c`) brings `<id>` to the new version in place on every filesystem, with the roll-forward journal shared storage already used (`.pend1`: delete what the new version lacks; `.pend2`: rename its files over the old ones, each rename atomic; the launcher's restore, [Save backups](../../android/TESTING.md#save-backups), keeps the same format). The folder stays, each file arrives as a rename into it, and a crash still leaves the old version or the new one. The work folder's reclone after a failed save write takes the same path. A commit that fails after its journal marker (a full disk, an I/O error in stage 2) keeps `<id>.new`: `plat_rename_swap` returns -2, and the next commit or mount finishes it (`plat_swap_recover`) before anything clears `.new`. Stage 2 also gives each folder the new version's mode and attributes (a `.dm-case-N` folder's guest name), which the directory exchange used to carry. Save sync's pull (`save_sync.c`) copies this device's save to its backup before the update, since nothing of it is left in the copy, and stages the cloud's save as `<id>.new`.
+- **Check:** `dm/tools/tests/test_android_saves.py` `HostSwap` commits a version with a subfolder and a removed file and checks the folder's inode, its files, and that no marker stays. `test_failure_after_the_marker_keeps_the_copy` stops a commit after its marker and checks that the marker and the copy stay and that the recovery finishes it; `test_folder_mode_follows_the_new_version` checks a folder's mode.
+- **Found on:** [The Legend of Zelda: Link's Awakening](../../dm/games/01006BB00C6F0000/README.md) on Android 13 (Snapdragon 8 Gen 2), saves synced with Syncthing ([issue #485](https://github.com/igawa6/peanuts-native/issues/485)).
+<!-- PEANUTS end -->
 
 ### Save data size queries
 
@@ -365,6 +384,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** `hle_hid.c` hands both to the front end (`dm_pad_assign_callback`, with players: player 1 on the connected npad, Handheld in handheld mode, else No1) and signals the npads' style events. On Android (`input_android.c` `on_assign`) a swap trades the two players' controllers with their state (`pad_slot_swap`: names, presses, labels, motion calibration); a disconnect lets the controller go: it has no player until its next button press (not a stick), which connects it again with its name and labels (`g_known`). `StartLrAssignmentMode` / `StopLrAssignmentMode` (Joy-Con pairing) only log, as the host has no Joy-Con. The Mac and iOS front ends do not register the callback yet.
 - **Found on:** [Super Mario Bros. Wonder - Nintendo Switch 2 Edition](../../dm/games/040015100B514001/README.md) on an AYN Thor (the built-in Odin Controller and an Xbox Wireless Controller): with the swap the Xbox controller drives the game after its L + R at the title.
 
+<!-- PEANUTS(upstream-candidate): the console's own controls stay connected (#872) -->
+### The built-in controller's stick stops after the game disconnects its npads
+
+- **Symptom:** on a handheld with a built-in controller, The Legend of Zelda: Echoes of Wisdom stops reacting to the left stick on its load and file screens: the Yes / No confirmation cannot leave "No", while A, B and the D-pad still work. The in-game panel shows "Player 1: None". The log has hundreds of `hid: the game disconnects npad 0x20 (player 1)` lines and `input: the game disconnects player 1: device <n> (<controller>) has no player until it presses a button`.
+- **Cause:** the game calls `nn::hid::DisconnectNpad` on every npad again and again on those screens, the Handheld npad (0x20) included. [The game swaps or disconnects controllers](#the-game-swaps-or-disconnects-controllers) let any disconnected controller go until its next button press, and a stick does not reconnect it, so the built-in controller's stick never reached the game. A console does not disconnect its own controls: its Disconnect Controllers setting leaves the attached Joy-Con connected, and the game plays in handheld mode there.
+- **Fix:** general: `hle_hid.c` `DisconnectNpad` leaves the Handheld npad connected (one log line the first time); every other npad's controller is let go as before, and comes back on a press. Test: `t_hid` `t_assign` (Handheld again and again, No2 in handheld mode, No1 docked). Not run on a phone.
+- **Found on:** [The Legend of Zelda: Echoes of Wisdom](../../dm/games/01008CF01BAAC000/README.md#found-on-this-game) (issue #872, a Retroid Pocket Duo's built-in controller, 1.1.0); applies to every game that disconnects the Handheld npad.
+
 ### The controller applet as a join screen
 
 - **Symptom:** a game's controller screen (`nn::hid::ShowControllerSupport`, the "press L + R" screen before local multiplayer) never shows: the host answered at once with the controllers already connected, so the players could not choose who plays, a controller on a player the game does not read stayed unused, and with too few connected the game got a cancel at every try (`hid controller applet: 2 to 2 players wanted, 1 connected: too few, closed as the player would (canceled)`).
@@ -486,6 +513,18 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Check:** every menu, the cards, the map's drag and flick worked by touch with it. `DM_TOUCH_LOG=1` logs each gesture entry, and a `DM_CTL` line `drag <x0> <y0> <x1> <y1> [seconds]` moves a finger for testing pans and swipes on the Mac.
 - **Found on:** [Taiko Risshiden V DX](../../dm/games/0100346017304000/README.md) (SDK 12.3.3, Koei Tecmo's KTGL).
 
+### Touch screen states fill every entry asked for
+
+<!-- PEANUTS: touch history (hle_touch.c touch_history), first met on Brotato -->
+
+<!-- PEANUTS: touch_history, first met on Brotato -->
+
+- **Symptom:** a black screen with sound right after the developer logos, for minutes, with the main thread busy, in handheld mode. `DM_STALL_DUMP` shows it inside one loop of the game's input code.
+- **Cause:** `nn::hid::GetTouchScreenStates<N>(states, count)` filled entry 0 and returned 1. Brotato (Godot 3.6.1, `main+0x1ed38`) reads all 16 entries whatever count comes back, takes those whose sampling number is newer than the last it handled, and walks each one's touch count. Entries 1–15 held the game's own stale stack bytes, with touch counts in the hundreds of thousands.
+- **Fix:** the host keeps its last 16 reads of the touch screen and fills every entry asked for (at most 16), newest first, as hid's ring does on a console once it has run for a moment (`hle_touch.c` `touch_history`, called from `hle_hid.c` `touch_states`). Entries older than the kept reads carry a lower sampling number and no touch point.
+- **Check:** `t_touch_hist` (in `dm/host/tests`, 10 checks) covers the order, the old entries, the count returned and the bounds, with hand-written values; it fails on the old behaviour. Brotato reached its menus and played on the Odin 2 with it.
+- **Found on:** Brotato (`01002EF01A316000`) 1.1.14.5a.
+
 ### Mac pointer stays over the game
 
 - **Symptom:** on the Mac, the mouse pointer stays over the game picture while playing with a controller or the keyboard, in a window and in fullscreen ([issue #675](https://github.com/seedds/nxnative/issues/675)).
@@ -536,6 +575,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** `hle_oe.c` counts open applets apart from the front end's focus. The game sees the front end's state, or 2 while an applet is open over a game in focus; each change of what it sees is one 15 (under focus modes 1 and 2, [Focus handling mode decides whether focus changes are notified](#focus-handling-mode-decides-whether-focus-changes-are-notified)). `DM_APPLET("name");` (`hle.h`) at the top of a stand-in holds the game out of focus until the stand-in returns: the controller applet (both overloads), strap guide and firmware update, `swkbd::ShowKeyboard`, the Mii editor, the user selector and creator, the error applets and the shop pages. Stand-ins that report the applet could not start (friends, web, the license notice, the album, amiibo) open none. The inline keyboard is left as it was: its applet draws into the game's own picture and is not believed to take focus (not checked). An instant open and close merges into one pending 15 that reads 1, which is all Mario Kart needs; a game that must see the 2 would need more. `ShowControllerSupport` with fewer players than the minimum (`ControllerSupportArg` +0) returns `ResultControllerSupportCanceled` (2202-3101), what the SDK's `ShowControllerSupportCore` (SDK 4.4.0 `sdk+0x24eeb0`) returns when the player closes the applet; Mario Kart goes back to its engine class menu, as on a Switch. `DM_OE_SCRIPT` now also starts for a game that only uses the blocking `PopNotificationMessage`.
 - **Found on:** [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md) (4.0.0 and 4.0.1; GitHub issue #550).
 - **Check:** `t_oe` and `t_hid` (`dm/host/tests`). On the Mac, from a save past the Mii pick: L+R at the title, Down, A (2P), A (Grand Prix), A (50cc). The log shows `oe library applet: controller support`, then `oe focus state → 2 (library applet open)` and `→ 1 (library applet closed)`, and the character select takes input. With one controller the applet logs `too few, closed as the player would (canceled)` once and the engine class menu comes back.
+
+<!-- PEANUTS(upstream-candidate): the error applet stand-ins on the big stack -->
+### Error applet stand-ins on a small guest stack
+
+- **Symptom:** SIGSEGV in the host's log line (`fprintf`) under `nn::err::ShowError`, when Mario Kart 8 Deluxe's local play shows an error.
+- **Cause:** the game shows its errors from a thread with a 4 KiB stack; the stand-in's log line and `DM_APPLET`'s own lines need more. On hardware the call only starts the applet.
+- **Fix:** every `nn::err` stand-in (`ShowError` with an `ErrorCode`, an `ErrorResultVariant` and a `Result`, the two version-mismatch errors, `ShowApplicationError`, `ShowNetworkServiceError`) runs on the big host stack (`HLE_FORCE_BIG`, `hle_offline.c`, `hle_misc.c`), as the [add-on content queries](#add-on-content-queries-on-a-small-guest-stack) do.
+- **Found on:** [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md) 4.0.1, local play between two Android devices (2026-11-29).
 
 <!-- PEANUTS: the text check and the moved work buffer (issue 292) -->
 ### The software keyboard's text check and the argument layout of later SDKs
@@ -715,6 +762,7 @@ Most service calls can be found before they crash, before the first boot or the 
 
 - **Symptom:** a null read at `sdk+0x336ccc` in `pdm::QueryApplicationPlayStatistics` (Pokémon Sword, the second boot); undefined `nn::account::` / `nn::friends::` imports with no hook, found from the import list ([Listing a game's unhooked imports before they are met](#listing-a-games-unhooked-imports-before-they-are-met)) before they were met.
 - **Fix:** hooked (`hle_account.c`, `hle_friends.c`, `hle_offline.c`): `account::ListAllUsers`; `account::PushOpenUsers` (nothing to hand over); `account::LoadCachedNintendoAccountInfo` (fails: no Nintendo Account; Big Brain Academy then skips the birthday and country getters); `friends::GetBlockedUserList`, `DeclareOpen` / `DeclareCloseOnlinePlaySession` (unavailable); `friends::StartFacedFriendRequest` / `StartSendingFriendRequest` (fail); the Nintendo Account request's `GetAuthorizationCode` and `GetState` (both fail, as `GetIdToken`); `pdm::QueryApplicationPlayStatistics`, which asks how often this user launched two other games and reads only the launch count, so each is never played.
+- **Also:** the overload without a user (`pdm::QueryApplicationPlayStatistics(ApplicationPlayStatistics*, const ApplicationId*, int)`, which returns how many entries it wrote): PICROSS S4 to S9 ask it at boot for the earlier PICROSS S games and crashed on the SDK's null pdm session (`QueryApplicationPlayStatistics+0xb4`, `sdk+0x387124` on S4 1.4.2). Hooked in `hle_offline.c` with the same answer, never played. <!-- PEANUTS -->
 - **Found on:** [Super Mario 3D World + Bowser's Fury](../../dm/games/010028600EBDA000/README.md) (SDK 10, `ListAllUsers`); [Octopath Traveler 0](../../dm/games/01005270232F2000/README.md) (`PushOpenUsers`); [DRAGON QUEST XI S](../../dm/games/01006C300E9F0000/README.md) (the friends calls); [DRAGON QUEST VII Reimagined](../../dm/games/0100A9D01C446000/README.md) (the Nintendo Account request); [Pokémon Sword](../../dm/games/0100ABF008968000/README.md) (SDK 7, `pdm`); [The Great Ace Attorney Chronicles](../../dm/games/010036E00FB20000/README.md) (SDK 10.4.1: the friend requests); [Big Brain Academy: Brain vs. Brain](../../dm/games/0100620012D6E000/README.md) (SDK 11.4.3: `LoadCachedNintendoAccountInfo`).
 - **Note:** [Super Mario Odyssey](../../dm/games/0100000000010000/README.md)'s `account::OpenPreselectedUser` and `account::GetLastOpenedUser` are in [SDK calls that open a system service through sm](#sdk-calls-that-open-a-system-service-through-sm); SDK 6's `OpenPreselectedUser` in [SDK 6's `account::OpenPreselectedUser` returns a Result](#sdk-6s-accountopenpreselecteduser-returns-a-result); SDK 4's `GetBlockedUserList` without a `Uid` in [SDK 4's `friends::GetBlockedUserList` without a `Uid`](#sdk-4s-friendsgetblockeduserlist-without-a-uid); the save thumbnail calls in [Directory, file data cache and save-thumbnail calls](#directory-file-data-cache-and-save-thumbnail-calls).
 
@@ -772,8 +820,33 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Settings:** `DM_COOP=auto[:<port>]`, `join:<IPv4>[:<port>]` or `host:<port>` selects the protocol role. The Android launcher exposes only joining on profiles that opt in. `DM_COOP_INTERNET=1` permits non-LAN endpoints, including Tailscale; a joining peer also needs `DM_COOP_ROOM`. The module authenticates with the room code but does not encrypt game traffic. See the [game instructions and verification limits](../../dm/games/0400A3A01EE4C000/README.md#link-play-on-android) before using a mode.
 - **Compatibility:** peers check the game build and gameplay-mod fingerprint during discovery and joining. Mismatched hosts are filtered and joins are refused; the [Pokopia instructions](../../dm/games/0400A3A01EE4C000/README.md#joining-a-pc-host) describe the vanilla PC settings needed by the Android adapter.
 - **Existing descriptors:** mixed `Poll` and `Select` serve both the virtual sockets (from descriptor `0x100`) and host eventfds; eventfd-only and empty waits retain their offline behavior. State-event bindings retain their event lifetime so a delayed co-op callback cannot signal an event object reused after destruction. Free-communication permission is granted only while a co-op node exists (`hle_misc.c`).
-- **Dependency:** Android host CMake takes `NX_COOP_VENDOR_DIR`; no `coop.h` builds with `NX_COOP_VENDOR=0`, while a header with a missing required source file fails configuration. The module is pinned and supplied separately; the [Pokopia note](../../dm/games/0400A3A01EE4C000/README.md#optional-module-and-provenance) records the tested source. Its diagnostic logs can expose addresses, room codes and node IDs; redact them before sharing.
+- **Dependency:** Android host CMake takes `NX_COOP_VENDOR_DIR`; no `coop.h` builds with `NX_COOP_VENDOR=0`, while a header with a missing required source file fails configuration. The module is Peanuts Co-op, `dm/peanuts/coop` (its README: the files, how the host uses it, the protocol). <!-- PEANUTS: Peanuts Co-op --> Its diagnostic logs can expose addresses, room codes and node IDs; redact them before sharing.
 - **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#link-play-on-android) (update 655360): earlier Android-to-PC joins over Wi-Fi and Tailscale; on `android` base `0bac816c` (2026-11-12), the Fold 7 on Turnip joined a Recompia 0.10.3 PC host over LAN with room authentication. Movement in both directions, normal visitor return home and subsequent host session shutdown were verified. Reconnection and current-source WAN/Tailscale traversal were not retested.
+
+<!-- PEANUTS(upstream-candidate): the play history key in local play -->
+### The play history key in local play
+
+- **Symptom:** Mario Kart 8 Deluxe as the local host creates its network, closes it four frames later and shows "data transmission error"; it sends nothing.
+- **Cause:** Pia's `CreateMeshJob` (`main+0x989cb0`) asks `nn::friends::GetPlayHistoryRegistrationKey` for each local player, and the host's friends stand-in failed it: `CreateMeshJob::CompleteFailure` reported 0x6c65 and the session destroyed the network. On a console the friends service makes the key from local data, with no network, and the peers register it with `AddPlayHistory`.
+- **Fix:** while a co-op node exists ([above](#opt-in-ldn-sessions-and-virtual-udp-sockets)), `hle_friends.c` makes a key in the console's layout (Ryujinx's `FriendService`, command 10700: type 0x101, the bool argument, the user's UUID at 0x10, then an HMAC that nothing here checks, left zero) and both `AddPlayHistory` overloads succeed (`hle_friends.c`, `hle_offline.c`); without a node they fail as before. The UUID is FNV-1a over the Uid and `DM_UID`, so it differs between devices whose first users share a Uid.
+- **Found on:** [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md) 4.0.1, local play between two Android devices (2026-11-29).
+- **Check:** `t_net_coop` (`dm/host/tests`).
+
+### Local play drops a player in the middle of a race on devices with different panels
+
+- **Symptom:** in Mario Kart 8 Deluxe's local play between two Android devices, the lobby and the race start work, then one player leaves the room in the middle of the race (station: `Close`, then `ldn: state 5 -> 4`, the game's own disconnect reason 1; host: `node 1 left`). Every datagram arrived; nothing in the network failed.
+- **Cause:** the host's pacing clocks (acquire pacer, frame limiter, vi vsync event) ticked in whole refreshes of each device's measured panel (`DM_VK_PACE_PANEL`). Two 120 Hz panels measured at 121.80 and 118.76 Hz put the two games at 60.9 and 59.4 fps. The race keeps every player's frames in step, so the slower game fell further behind each second until it left.
+- **Fix:** while a co-op node is up, `vka_panel_tick` (`vka_present.c`, through `vkpanel_tick` in `vka_panel.h`) returns the period as given, so every player paces on the host's 60.000 Hz clock. The panel line says `fallback: local play`. A panel that is not exactly 60 or 120 Hz then shows a frame for one refresh more now and then (about once a second at 121.8 Hz).
+- **Found on:** [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md), local play between an Odin 3 (host) and an Odin 2 Portal (station), 0.1.10 (2026-12-02).
+- **Check:** `t_android_panel` (`dm/host/tests`); the panel line in each device's log shows `acquire pacer 16.667 ms a frame (fallback: local play)`.
+
+### Local-play datagrams that would need IP fragments
+
+- **Symptom:** Mario Kart 8 Deluxe's datagrams of up to 1,460 bytes (lobby and race set-up; 340 bytes in a race) go out as IP-fragmented UDP packets. On a path that drops fragments they never arrive while smaller ones do (seen on WSL's mirrored loopback: 1,488-byte UDP payloads lost, 1,200-byte ones delivered).
+- **Cause:** the co-op module sent every game datagram over UDP once the station's endpoint was proven. Its 16-byte header (24 and a 16-byte tag in internet play) plus IPv4 and UDP make a 1,460-byte datagram 1,516 bytes, over a 1,500-byte link's MTU; a console's own local network carries it in one frame.
+- **Fix:** a datagram whose UDP payload would exceed 1,200 bytes (`UDP_SAFE_MAX`, `coop_mpnet.c`) rides the TCP control link as `M_DGRAM`, which every build already reads; smaller ones stay on UDP. The same limit applies to the relay's UDP extension.
+- **Found on:** [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md) 4.0.1, datagram sizes from local play between two Android devices (2026-11-29).
+- **Check:** `t_peanuts_local` (`dm/host/tests`).
 
 <!-- PEANUTS(upstream-candidate): offline NSD application environment query. -->
 ### NSD application server environment query aborts during startup
@@ -799,6 +872,15 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Cause:** it calls `nn::socket::Poll(fds, 0, 33)`: no descriptors and a 33 ms timeout, which on hardware is a 33 ms sleep. The host failed every socket call at once, so the thread spun 11,000 times a second (88,000 hits of a probe in 8 s).
 - **Fix:** `Poll` and `Select` with nothing to wait on (no descriptors, or only negative ones, which POSIX ignores) now wait out their timeout and return 0, in every mangling the host takes over, including SDK 4's `Select(int, fd_set*, …, timeval*)`; an endless timeout returns 0 after 100 ms, since a thread inside a host hook pauses for IL2CPP's collector only once the hook returns (`hle_net.c`, `dm_guest_sleep_ns` in `hle_thread.c`).
 - **Found on:** [DARK SOULS: REMASTERED](../../dm/games/01004AB00A260000/README.md) (SDK 4.5.0; one boot). Guest CPU fell from 1,030 to 60 ms per second.
+
+<!-- PEANUTS(upstream-candidate): socket error numbers -->
+### Socket error numbers are Linux's
+
+- **Symptom:** Mario Kart 8 Deluxe's local play ends with error 2618-0006 right after its first datagram socket calls.
+- **Cause:** Horizon's bsd service numbers its errors as Linux does, though its stack is FreeBSD's (libnx's `convert_errno.c`: "Nintendo actually used the Linux errno definitions for their FreeBSD build"; yuzu's sockets `Errno` and Ryujinx's `LinuxError` agree). The host used FreeBSD's: `EAGAIN` 35 (Linux's `EDEADLK`) and `ENETDOWN` 50 (Linux's `ENOCSI`), and the co-op module's virtual sockets passed the module's FreeBSD values on. Pia calls `RecvFrom` without waiting, reads `nn::socket::GetLastErrno` and waits again only on 4, 11, 12 and 16 (its table at `main+0xf8b160`, used from `main+0xb4a404`); 35 was a failure.
+- **Fix:** with a co-op node (`DM_COOP`) the socket error code is Linux's in every path (`SK_ENETDOWN` 100 and `SK_EAGAIN` 11, `hle_net.c`, `hle_offline.c`); `dm_coop_ret` (`hle_coop.c`) maps the module's FreeBSD socket range 35..65 to Linux's, and a failed co-op socket call sets the game's C `errno` too, as the [eventfds](#eventfds-served-offline) do. Without a node every game keeps the numbers it had, `ENETDOWN` 50 and `EAGAIN` 35 (`SK_ENETDOWN_OFF`, `SK_EAGAIN_OFF`), until a separate change, tested for regressions, moves offline too.
+- **Found on:** [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md) 4.0.1, local play between two Android devices (2026-11-29).
+- **Check:** `t_net_coop` and `t_net_eventfd` (`dm/host/tests`).
 
 ## Settings, languages and fonts
 

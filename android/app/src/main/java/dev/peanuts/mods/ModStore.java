@@ -40,6 +40,7 @@ public final class ModStore {
         public boolean enabled;
         public int order;           // lower = applied/checked first = wins first (DM_ROMFS_OVERLAY's first-match-wins order)
         public String kind;         // KIND_FILES or KIND_CODE
+        int savedOrder;             // order as its mod.json has it
 
         Mod(File dir) { this.dir = dir; }
 
@@ -57,6 +58,61 @@ public final class ModStore {
         // patches, dm/tools/patch_ips.py) are independent: a mod may ship either, or both.
         public boolean hasExefs() { return nonEmpty(exefs()); }
         public boolean hasExefsPatches() { return nonEmpty(exefsPatches()); }
+
+        // PEANUTS: files for the game's add-on content (#633): aoc/<index>/romfs, one folder per add-on (its title ID's last three hex digits), read first by
+        // that add-on's mount (DM_AOC_OVERLAY_<index>, hle_fs.c MountAddOnContent), never by the game's own rom
+        public File addOnRomfs(int index) { return new File(new File(new File(dir, "aoc"), Integer.toString(index)), "romfs"); }
+        /** The add-on indexes this mod has files for, ascending (empty for none) */
+        public List<Integer> addOns() {
+            List<Integer> out = new ArrayList<>();
+            String[] names = new File(dir, "aoc").list();
+            if (names != null) for (String n : names) if (n.matches("[1-9][0-9]{0,3}") && nonEmpty(addOnRomfs(Integer.parseInt(n)))) out.add(Integer.parseInt(n));
+            out.sort(null);
+            return out;
+        }
+        // PEANUTS: a mod's SD card files (what its zip has beside atmosphere/: Cobalt's engage/...), seen by the game under the SD card's mount (DM_SDCARD_OVERLAY)
+        public File sdcard() { return new File(dir, "sdcard"); }
+        public boolean hasSdcard() { return nonEmpty(sdcard()); }
+        /** PEANUTS: a game mod that went in as SD card files (atmosphere/ picked itself, or a download wrapped twice, before ModImporter.detect knew both):
+         *  its contents/&lt;title ID&gt;/ is under sdcard/, where the game never reads it */
+        public boolean misplaced() { return gameFolderIn(sdcard(), 3); }
+        private static boolean gameFolderIn(File d, int depth) {
+            File[] kids = d.listFiles(File::isDirectory);
+            if (kids == null) return false;
+            for (File k : kids) {
+                if (k.getName().equalsIgnoreCase("contents")) {
+                    File[] ids = k.listFiles(f -> f.isDirectory() && f.getName().matches("[0-9A-Fa-f]{16}"));
+                    if (ids != null && ids.length > 0) return true;
+                }
+                if (depth > 0 && gameFolderIn(k, depth - 1)) return true;
+            }
+            return false;
+        }
+        /** PEANUTS: the NRO modules a mod's code loads at run time with nn::ro, which the build with mods rewrites (pack_android.py --mod-nro): every .nro among its SD card
+         *  files (Cobalt's plugins: engage/mods/&lt;mod&gt;/&lt;name&gt;.nro) and in romfs/skyline/plugins (Skyline's), in name order */
+        public List<File> nros() {
+            List<File> out = new ArrayList<>();
+            File[] top = sdcard().listFiles();   // switch/ beside the game's folders holds homebrew apps, not the game's plugins
+            if (top != null) {
+                java.util.Arrays.sort(top);
+                for (File k : top) {
+                    if (k.isDirectory()) { if (!k.getName().equalsIgnoreCase("switch")) addNros(k, out); }
+                    else if (k.getName().toLowerCase(Locale.ROOT).endsWith(".nro")) out.add(k);
+                }
+            }
+            addNros(new File(new File(romfs(), "skyline"), "plugins"), out);
+            return out;
+        }
+        public boolean hasNros() { return !nros().isEmpty(); }
+        private static void addNros(File d, List<File> out) {
+            File[] kids = d.listFiles();
+            if (kids == null) return;
+            java.util.Arrays.sort(kids);
+            for (File k : kids) {
+                if (k.isDirectory()) addNros(k, out);
+                else if (k.getName().toLowerCase(Locale.ROOT).endsWith(".nro")) out.add(k);
+            }
+        }
     }
 
     /** A folder with something in it, in one listing (list() is null for what is not a folder): the Mods section asks this of every mod at every render */
@@ -77,15 +133,22 @@ public final class ModStore {
             if (!k.isDirectory() || k.getName().startsWith(".")) continue;   // a mod being deleted (remove); no mod's own folder has a dot name (sanitizeName)
             File manifest = new File(k, "mod.json");
             if (!manifest.isFile()) continue;
-            Mod m = new Mod(k);
-            try { readJson(manifest, m); } catch (IOException e) { continue; }   // a manifest that fails to parse is skipped, not a crash
-            if (m.name == null || m.name.isEmpty()) m.name = k.getName();
-            if (m.kind == null) m.kind = KIND_FILES;
-            out.add(m);
+            Mod m = read(k);
+            if (m != null) out.add(m);
         }
         out.sort(Comparator.comparingInt((Mod m) -> m.order).thenComparing(m -> m.dir.getName()));
         normalizeOrder(out);
         return out;
+    }
+
+    /** One mod's manifest; null when its folder has none or it fails to parse (skipped, not a crash) */
+    static Mod read(File dir) {
+        Mod m = new Mod(dir);
+        try { readJson(new File(dir, "mod.json"), m); } catch (IOException e) { return null; }
+        if (m.name == null || m.name.isEmpty()) m.name = dir.getName();
+        if (m.kind == null) m.kind = KIND_FILES;
+        m.savedOrder = m.order;
+        return m;
     }
 
     /** Renumbers 0..n-1 in list order, without touching anything on disk (the in-memory order {@link #list} always returns) */
@@ -95,11 +158,49 @@ public final class ModStore {
     public static void save(Mod m) throws IOException {
         File manifest = new File(m.dir, "mod.json");
         writeJson(manifest, m);
+        m.savedOrder = m.order;
+    }
+
+    /** Numbers the mods as this list has them and writes the manifests whose number changed. A delete leaves a gap in the saved numbers, and a manifest written
+     *  with its number in the list ({@link #normalizeOrder}) while the others keep theirs could share another's: the folder names then decided */
+    static void saveOrder(List<Mod> mods) throws IOException {
+        normalizeOrder(mods);
+        for (Mod m : mods) if (m.order != m.savedOrder) save(m);
+    }
+
+    /** Puts the game's mods in this order (folder names, the first wins) and saves it; a mod that is not named (installed meanwhile) stays after them */
+    public static void setOrder(File modsRoot, String titleId, List<String> folderNames) throws IOException {
+        List<Mod> mods = list(modsRoot, titleId);
+        mods.sort(Comparator.comparingInt((Mod m) -> folderNames.contains(m.dir.getName()) ? folderNames.indexOf(m.dir.getName()) : folderNames.size()));
+        saveOrder(mods);
+    }
+
+    /** A mod that was just added takes an older install's place: that one's folder goes, its place in the order and its switch are the new one's, and the new one has the
+     *  name it would have had alone. Off the UI thread (the old one's files can be GBs). Its folder's name in the end */
+    public static String takePlace(File modsRoot, String titleId, String newFolder, String oldFolder, String name, DeleteProgress progress) throws IOException {
+        Mod old = read(new File(gameDir(modsRoot, titleId), oldFolder));
+        remove(modsRoot, titleId, oldFolder, progress);
+        File dir = new File(gameDir(modsRoot, titleId), newFolder), to = new File(gameDir(modsRoot, titleId), freeName(modsRoot, titleId, name));
+        if (!sanitizeName(name).equals(newFolder) && to.getName().equals(sanitizeName(name)) && dir.renameTo(to)) dir = to;
+        Mod m = read(dir);
+        if (m == null) throw new IOException("the mod's folder has no manifest");
+        m.name = dir.getName();
+        if (old != null) m.enabled = old.enabled;
+        save(m);
+        if (old != null) {
+            List<Mod> l = list(modsRoot, titleId);
+            List<String> order = new ArrayList<>();
+            for (Mod x : l) if (!x.dir.getName().equals(dir.getName())) order.add(x.dir.getName());
+            order.add(Math.min(old.order, order.size()), dir.getName());
+            setOrder(modsRoot, titleId, order);
+        }
+        return dir.getName();
     }
 
     /** Enables/disables a mod by folder name and persists it; does not reorder */
     public static void setEnabled(File modsRoot, String titleId, String modFolderName, boolean enabled) throws IOException {
-        for (Mod m : list(modsRoot, titleId)) if (m.dir.getName().equals(modFolderName)) { m.enabled = enabled; save(m); return; }
+        List<Mod> mods = list(modsRoot, titleId);
+        for (Mod m : mods) if (m.dir.getName().equals(modFolderName)) { m.enabled = enabled; save(m); saveOrder(mods); return; }
     }
 
     /** Deletes a mod's whole folder (the confirm dialog is the UI's job, not this method's) */
@@ -204,6 +305,20 @@ public final class ModStore {
         return out;
     }
 
+    /** The enabled mods' files for each add-on, by its index, each list in priority order as {@link #enabledRomfsDirs}' (DM_AOC_OVERLAY_&lt;index&gt;) */
+    public static java.util.SortedMap<Integer, List<File>> enabledAddOnRomfsDirs(List<Mod> mods) {
+        java.util.SortedMap<Integer, List<File>> out = new java.util.TreeMap<>();
+        for (Mod m : mods) if (m.enabled) for (int i : m.addOns()) out.computeIfAbsent(i, k -> new ArrayList<>()).add(m.addOnRomfs(i));
+        return out;
+    }
+
+    /** The enabled mods' SD card folders, in priority order as {@link #enabledRomfsDirs}' (DM_SDCARD_OVERLAY) */
+    public static List<File> enabledSdcardDirs(List<Mod> mods) {
+        List<File> out = new ArrayList<>();
+        for (Mod m : mods) if (m.enabled && m.hasSdcard()) out.add(m.sdcard());
+        return out;
+    }
+
     /** The enabled mods' cheats directories, in priority order (first wins when two mods both ship a same-named {@code <build id>.txt}) */
     public static List<File> enabledCheatsDirs(List<Mod> mods) {
         List<File> out = new ArrayList<>();
@@ -215,7 +330,7 @@ public final class ModStore {
      *  mod's exefs/exefs_patches apply over an earlier one's, same rule as the romfs overlay) */
     public static List<Mod> enabledCodeMods(List<Mod> mods) {
         List<Mod> out = new ArrayList<>();
-        for (Mod m : mods) if (m.enabled && m.hasCode() && (m.hasExefs() || m.hasExefsPatches())) out.add(m);
+        for (Mod m : mods) if (m.enabled && m.hasCode() && (m.hasExefs() || m.hasExefsPatches() || m.hasNros())) out.add(m);   // PEANUTS: || hasNros
         return out;
     }
 
@@ -251,12 +366,12 @@ public final class ModStore {
     /**
      * Every variant id a choice of switches can give with the mods installed now (mods: {@link #list}): one per non-empty set of the code mods that have exefs
      * files or patches, on or off, in their order. A build with mods under any other id is of a mod that was deleted (or deleted and installed again: the same
-     * name, other files) and no start of the game takes it again: dev.peanuts.build.ModdedBuild.sweepVariants removes those. null with more than REACHABLE_MAX
+     * name, other files) or of another order, and no start of the game takes it as the mods are now: dev.peanuts.build.ModdedBuild.sweepVariants removes those. null with more than REACHABLE_MAX
      * code mods (nothing is told then, and nothing removed)
      */
     public static Set<String> reachableVariantIds(String titleId, List<Mod> mods) {
         List<Mod> code = new ArrayList<>();
-        for (Mod m : mods) if (m.hasCode() && (m.hasExefs() || m.hasExefsPatches())) code.add(m);
+        for (Mod m : mods) if (m.hasCode() && (m.hasExefs() || m.hasExefsPatches() || m.hasNros())) code.add(m);   // PEANUTS: || hasNros
         if (code.size() > REACHABLE_MAX) return null;
         Set<String> out = new HashSet<>();
         for (int set = 1; set < 1 << code.size(); set++) {
@@ -312,7 +427,7 @@ public final class ModStore {
         b.append("}\n");
         File tmp = new File(f.getPath() + ".tmp");
         Files.write(tmp.toPath(), b.toString().getBytes(StandardCharsets.UTF_8));
-        if (!tmp.renameTo(f)) throw new IOException("could not write " + f);
+        Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);   // (a rename over a file fails on Windows, where this class is tested too)
     }
 
     /** A JSON string field's value, unescaped for the two sequences {@code mod.json} ever needs ({@code \"} and {@code \\}); null when the key is absent

@@ -175,6 +175,38 @@ public final class BuildLogBundle {
         return b.toString();
     }
 
+    /** A number field of a JSON object's text, -1 when absent */
+    static long number(String json, String key) {
+        Matcher m = Pattern.compile("\"" + Pattern.quote(key) + "\"\\s*:\\s*(-?\\d+)").matcher(json);
+        return m.find() ? Long.parseLong(m.group(1)) : -1;
+    }
+
+    /**
+     * What the importer's probe (dev.peanuts.importer.Native.probe: a JSON array of {title_id, kind 0 base / 1 update / 2 dlc, version, name}) says a build input
+     * holds, for the build log's base/update/dlc lines: "update 0100…0800 v327680; dlc 0100…1001 v65536 "Name"". null when the probe gave nothing
+     */
+    public static String holds(String probe) {
+        if (probe == null) return null;
+        List<String> objs = new ArrayList<>();
+        int depth = 0, start = -1;
+        boolean str = false;
+        for (int i = 0; i < probe.length(); i++) {   // the array's top-level objects (a name may hold braces: skipped inside strings)
+            char c = probe.charAt(i);
+            if (str) { if (c == '\\') i++; else if (c == '"') str = false; continue; }
+            if (c == '"') str = true;
+            else if (c == '{' && depth++ == 0) start = i;
+            else if (c == '}' && depth > 0 && --depth == 0 && start >= 0) objs.add(probe.substring(start, i + 1));
+        }
+        List<String> out = new ArrayList<>();
+        for (String o : objs) {
+            long kind = number(o, "kind"), version = number(o, "version");
+            String tid = field(o, "title_id"), name = field(o, "name");
+            out.add((kind == 0 ? "base" : kind == 1 ? "update" : kind == 2 ? "dlc" : "kind " + kind) + (tid == null ? "" : " " + tid.toUpperCase(Locale.ROOT))
+                    + (version >= 0 ? " v" + version : "") + (kind == 2 && name != null && !name.isEmpty() ? " \"" + name + "\"" : ""));
+        }
+        return out.isEmpty() ? null : String.join("; ", out);
+    }
+
     /** The first bytes of a file as text, null when it cannot be read */
     public static String head(File f, int max) {
         try (RandomAccessFile r = new RandomAccessFile(f, "r")) {
@@ -385,6 +417,22 @@ public final class BuildLogBundle {
             case 1000: return "gone";
             default: return String.valueOf(i);
         }
+    }
+
+    /**
+     * summary.txt's first block, for a failed job: its error's id (job.json's error_id, PrepareText.ID_*), the step, what the card said, the technical line
+     * (the first line of error_detail) and how many runs of the build log ended the same way. Nothing for a job that did not fail
+     */
+    public static void errorBlock(Text s, String json, String logText) {
+        if (json == null || !"failed".equals(field(json, "state"))) return;
+        String detail = field(json, "error_detail"), end = BuildLog.lastEnd(logText);
+        int same = BuildLog.sameEnds(logText, end);
+        s.head("Error");
+        s.kv("code", field(json, "error_id"));
+        s.kv("step", field(json, "step"));
+        s.kv("card", field(json, "error"));
+        s.kv("tech", detail == null ? null : detail.split("\n", 2)[0]);
+        if (same > 1) s.kv("same end", same + " runs of the build log ended this way (Retry did not change it)");
     }
 
     /** The summary's text: sections of "key: value" lines */

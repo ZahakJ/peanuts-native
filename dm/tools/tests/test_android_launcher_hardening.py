@@ -31,7 +31,7 @@ class PinLoop(unittest.TestCase):
         self.assertLess(tick.index('if (!asked && stopped) return;'), tick.index('cpuGroup()'))
 
     def test_the_loop_starts_again_at_on_start_and_undoes_a_placement(self):
-        self.assertIn('|| !topResumed || pinnedAway) ui.postDelayed(pinRun, 2000);', body(self.g, 'private void pinStart()', '\n    }\n'))
+        self.assertIn('|| !topResumed || pinnedAway || pinnedSeparateMain) ui.postDelayed(pinRun, 2000);', body(self.g, 'private void pinStart()', '\n    }\n'))   # PEANUTS: || pinnedSeparateMain (#969)
         start = body(self.g, 'protected void onStart()', '\n    }\n')
         self.assertLess(start.index('if (!started) return;'), start.index('pinStart();'))
         self.assertLess(start.index('stopped = false;'), start.index('pinStart();'))

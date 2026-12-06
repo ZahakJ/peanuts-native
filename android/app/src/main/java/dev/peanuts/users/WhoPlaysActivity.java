@@ -134,7 +134,7 @@ public final class WhoPlaysActivity extends Activity {
         col.setGravity(Gravity.CENTER_HORIZONTAL);
         int p = PUi.dp(this, 26);
         col.setPadding(p, PUi.dp(this, 20), p, p);
-        col.addView(PUi.badge(this, 52));   // the app's peanut badge, as at the top of Home
+        col.addView(dev.peanuts.ui.Themes.badge(this, 52));   // the app's mark, as at the top of Home
         TextView title = PUi.text(this, "Who's playing?", 26, R.color.bn_text, 800);
         title.setGravity(Gravity.CENTER);
         title.setAccessibilityHeading(true);

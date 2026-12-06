@@ -1,0 +1,357 @@
+package dev.peanuts.ingame;
+
+import android.content.Context;
+import android.graphics.Typeface;
+import android.os.SystemClock;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.function.Consumer;
+
+import dev.peanuts.Bridge;
+import dev.peanuts.local.RoomState;
+
+/**
+ * Peanuts Local: the quick menu's Players tab (DESIGN 6.4, CONTRACT C7). Who is in the room: the host first and marked Host, this device's own row
+ * marked, the names as the game set them. The host also sees the room code, when each other player joined (PlayersList.joined, T1), and Remove on every
+ * other row, asked once inline (Bridge.localKick), with the
+ * result under the list. While there is no room, a line in the list's place: waiting for the game's local play, or why the room was left (PlayersList).
+ * dev.nxnative.android.ModsPanel adds the tab while the run has a co-op node (Bridge.localRoomSafe().present) and hands it the panel's box. The room is
+ * read at most twice a second and only while the tab is in sight; the list is built again only when what it shows changed, the controller's focus
+ * staying on its row. No view of its own on the bottom screen (decided 2026-11-29): the tab is in the quick menu wherever the player put that menu.
+ */
+public final class PlayersTab extends LinearLayout {
+    static final long POLL_MS = 500;   // CONTRACT C2: readers poll at most twice a second
+
+    private final Consumer<View> style;
+    private final Runnable tick = this::tick;
+    private RoomState room = RoomState.NONE;
+    private String shownKey;
+    private boolean styled;          // false only while SidePanel.look still styles the first build itself
+    private boolean visible;
+    private long readAt;
+    private RoomState.Node asking;   // the player Remove asks about, null when it does not ask
+    private String result;           // what the last Remove did, under the list; null none
+    private boolean resultBad;
+
+    /** The tab into the panel's box; style: the panel's look over views added after the build (ModsPanel.style) */
+    public static void fill(Context c, LinearLayout box, Consumer<View> style) {
+        box.addView(new PlayersTab(c, style), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private PlayersTab(Context c, Consumer<View> style) {
+        super(c);
+        this.style = style;
+        setOrientation(VERTICAL);
+        read();
+        styled = true;
+    }
+
+    /**
+     * The room code on the host's card and in the game's notification (CONTRACT C4: this device's LAN IPv4 and the room's control port); null: no card
+     * (a station, no LAN address)
+     */
+    public static String roomCode(Context c, RoomState r) {
+        if (!r.host || r.port < 1) return null;
+        dev.peanuts.local.RoomCode.Endpoint at = dev.peanuts.local.LanAddress.of(c);
+        return at == null ? null : dev.peanuts.local.RoomCode.encode(at.ip, r.port);
+    }
+
+    // ---- Reading the room: twice a second at most, only while the tab is in sight ----
+
+    @Override public void onVisibilityAggregated(boolean isVisible) {
+        super.onVisibilityAggregated(isVisible);
+        visible = isVisible;
+        removeCallbacks(tick);
+        if (isVisible) post(tick);
+    }
+
+    private void tick() {
+        removeCallbacks(tick);
+        if (!visible) return;
+        long wait = readAt + POLL_MS - SystemClock.uptimeMillis();
+        if (wait <= 0) { read(); wait = POLL_MS; }
+        postDelayed(tick, wait);
+    }
+
+    private void read() {
+        readAt = SystemClock.uptimeMillis();
+        show(Bridge.localRoomSafe());
+    }
+
+    // ---- The tab's views, built again when what they show changed ----
+
+    private void show(RoomState r) {
+        room = r;
+        long now = SystemClock.elapsedRealtime();
+        PlayersList.seen(r, now);
+        List<PlayersList.Row> rows = PlayersList.rows(r);
+        List<String> joined = new ArrayList<>();   // "Joined 4 min ago" per row: it changes once a minute, and the tab is built again then
+        for (PlayersList.Row w : rows) joined.add(PlayersList.joined(r, w, now));
+        if (!r.inRoom()) result = null;
+        if (asking != null) {   // the question goes once its player left, or once that node is someone else's
+            boolean still = false;
+            for (PlayersList.Row w : rows) still |= w.removable && PlayersList.same(w.node, asking);
+            if (!still) asking = null;
+        }
+        String key = PlayersList.key(r) + "\n" + (asking != null ? asking.index : -1) + "\n" + result + "\n" + resultBad + "\n" + joined;
+        if (key.equals(shownKey)) return;
+        shownKey = key;
+
+        View f = findFocus();
+        Object at = f != null ? f.getTag() : null;   // the controller's place (a row's or a button's tag), to put it back after the rebuild
+        removeAllViews();
+        Context c = getContext();
+        String code = r.host && r.inRoom() ? roomCode(c, r) : null;
+        if (code != null) add(codeCard(c, code));
+        String state = PlayersList.state(r);
+        if (state != null) {
+            TextView t = text(c, state, 15, Look.TEXT, true);
+            t.setPadding(0, Look.dp(c, 14), 0, Look.dp(c, 6));
+            t.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
+            add(t);
+        } else {
+            add(heading(c, PlayersList.heading(r), PlayersList.count(r)));
+            for (int i = 0; i < rows.size(); i++) {
+                PlayersList.Row w = rows.get(i);
+                add(row(c, w, joined.get(i)));
+                if (asking != null && w.node.index == asking.index) add(ask(c, w));
+            }
+            if (result != null) {
+                TextView t = text(c, result, 13, resultBad ? Look.BAD : Look.TAN, false);
+                t.setPadding(0, Look.dp(c, 10), 0, 0);
+                t.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
+                add(t);
+            }
+            TextView n = new TextView(c);   // a note as SidePanel.note makes it (PanelPolish gives it the panel's note look)
+            n.setText(PlayersList.note(r));
+            n.setTextSize(12);
+            n.setTextColor(android.graphics.Color.LTGRAY);
+            n.setPadding(0, Look.dp(c, 12), 0, 0);
+            add(n);
+        }
+        if (f != null) {
+            View back = at != null ? findViewWithTag(at) : null;
+            if (back == null) back = first();
+            if (back != null) back.requestFocus();
+        }
+    }
+
+    /** A view of the tab; after the first build with the panel's look (SidePanel.look styles the first build itself: once, or text sizes grow twice) */
+    private void add(View v) {
+        addView(v);
+        if (styled && style != null) style.accept(v);
+    }
+
+    private View first() {
+        ArrayList<View> all = getFocusables(FOCUS_DOWN);
+        return all.isEmpty() ? null : all.get(0);
+    }
+
+    // ---- Remove, asked once inline: Cancel (the safe choice, the controller's first) or Remove ----
+
+    private void ask(PlayersList.Row w) {
+        asking = w.node;
+        result = null;
+        show(room);
+        View cancel = findViewWithTag("cancel");
+        if (cancel != null && !isInTouchMode()) cancel.requestFocus();
+    }
+
+    private void cancel() {
+        int i = asking != null ? asking.index : -1;
+        asking = null;
+        show(room);
+        focusRow(i);
+    }
+
+    private void remove(PlayersList.Row w) {
+        asking = null;
+        RoomState now = Bridge.localRoomSafe();   // the player may have left since the list was read; the node index could be someone else's now
+        readAt = SystemClock.uptimeMillis();
+        if (!PlayersList.same(now.node(w.node.index), w.node)) {
+            result = PlayersList.gone(w);
+            resultBad = false;
+        } else {
+            int r;
+            try { r = Bridge.localKick(w.node.index); } catch (UnsatisfiedLinkError e) { r = -1; }
+            android.util.Log.i("peanuts", "local: remove node " + w.node.index + ": " + (r == 0 ? "done" : "result " + r));
+            result = r == 0 ? PlayersList.removed(w) : PlayersList.notRemoved(w);
+            resultBad = r != 0;
+        }
+        show(now);
+        focusRow(w.node.index);
+    }
+
+    private void focusRow(int index) {
+        if (isInTouchMode()) return;
+        View r = findViewWithTag("node:" + index);
+        if (r == null) r = first();
+        if (r != null) r.requestFocus();
+    }
+
+    // ---- Views in the panel's look (Look; ModsTab's rows) ----
+
+    private TextView text(Context c, String s, float sp, int color, boolean medium) {
+        TextView t = new TextView(c);
+        t.setText(s);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        t.setTextColor(color);
+        if (medium) t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        return t;
+    }
+
+    /** The host's room code, large, with what it is for */
+    private View codeCard(Context c, String code) {
+        LinearLayout card = new LinearLayout(c);
+        card.setOrientation(HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(Look.dp(c, 14), Look.dp(c, 12), Look.dp(c, 14), Look.dp(c, 12));
+        card.setBackground(Look.round(Look.PEANUT, Look.dp(c, 14)));
+        TextView t = text(c, code, 22, Look.TEXT, false);
+        t.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        t.setLetterSpacing(0.05f);
+        t.setSingleLine(true);
+        card.addView(t);
+        TextView hint = text(c, "Your room code. Others join from Join a room in Peanuts.", 12, Look.TAN, false);
+        hint.setGravity(Gravity.END);
+        LinearLayout.LayoutParams hl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        hl.leftMargin = Look.dp(c, 12);
+        card.addView(hint, hl);
+        StringBuilder spelled = new StringBuilder("Room code");
+        for (char ch : code.toCharArray()) spelled.append(' ').append(ch);   // read out one character at a time
+        card.setContentDescription(spelled + ". Others join from Join a room in Peanuts.");
+        card.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Look.dp(c, 6);
+        card.setLayoutParams(lp);
+        return card;
+    }
+
+    /** The list's heading in the panel's section look (peanut tan, capitals) with the count at its right */
+    private View heading(Context c, String title, String count) {
+        LinearLayout h = new LinearLayout(c);
+        h.setOrientation(HORIZONTAL);
+        h.setGravity(Gravity.CENTER_VERTICAL);
+        h.setPadding(0, Look.dp(c, 18), 0, Look.dp(c, 2));
+        TextView t = text(c, title, 12, Look.TAN, false);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setAllCaps(true);
+        t.setLetterSpacing(0.08f);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        h.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        if (count != null) h.addView(text(c, count, 12, Look.QUIET, true));
+        h.setContentDescription(count != null ? title + ", " + count + " players" : title);
+        h.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
+        return h;
+    }
+
+    /** One player: the initial, the name (and This device, or when they joined), the Host mark, and for the host a Remove that asks first */
+    private View row(Context c, PlayersList.Row w, String joined) {
+        LinearLayout r = new LinearLayout(c);
+        r.setOrientation(HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(Look.dp(c, 10), Look.dp(c, 6), Look.dp(c, 8), Look.dp(c, 6));
+        r.setMinimumHeight(Look.dp(c, 50));
+        r.setBackground(Look.round(Look.ROW, Look.dp(c, 12)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Look.dp(c, 5);
+        r.setLayoutParams(lp);
+
+        String name = w.node.name;
+        TextView initial = text(c, name.isEmpty() ? "" : name.substring(0, Character.charCount(name.codePointAt(0))).toUpperCase(Locale.ROOT), 14, Look.TEXT, false);
+        initial.setTypeface(Typeface.DEFAULT_BOLD);
+        initial.setGravity(Gravity.CENTER);
+        initial.setBackground(Look.round(Look.CHIP, Look.dp(c, 16)));
+        initial.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        r.addView(initial, new LinearLayout.LayoutParams(Look.dp(c, 32), Look.dp(c, 32)));
+
+        LinearLayout col = new LinearLayout(c);
+        col.setOrientation(VERTICAL);
+        col.setPadding(Look.dp(c, 12), 0, Look.dp(c, 8), 0);
+        TextView n = text(c, w.name(), 15, name.isEmpty() ? Look.QUIET : Look.TEXT, true);
+        n.setSingleLine(true);
+        n.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(n);
+        if (w.self) col.addView(text(c, "This device", 12, Look.QUIET, false));
+        else if (joined != null) col.addView(text(c, joined, 12, Look.QUIET, false));
+        r.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+
+        if (w.node.isHost()) {
+            TextView tag = text(c, "Host", 12, Look.ON_YELLOW, false);
+            tag.setTypeface(Typeface.DEFAULT_BOLD);
+            tag.setPadding(Look.dp(c, 8), Look.dp(c, 2), Look.dp(c, 8), Look.dp(c, 2));
+            tag.setBackground(Look.round(Look.YELLOW, Look.dp(c, 999)));
+            r.addView(tag);
+        }
+        StringBuilder desc = new StringBuilder(w.name());
+        if (w.node.isHost()) desc.append(", host");
+        if (w.self) desc.append(", this device");
+        else if (joined != null) desc.append(", ").append(joined.toLowerCase(Locale.ROOT));
+        if (w.removable) {
+            TextView rm = text(c, "Remove", 13, Look.TEXT, true);   // the row itself is the button (a tap, or the controller's A on the row)
+            rm.setGravity(Gravity.CENTER);
+            rm.setPadding(Look.dp(c, 12), 0, Look.dp(c, 12), 0);
+            rm.setMinHeight(Look.dp(c, 34));
+            rm.setBackground(Look.round(Look.CHIP, Look.dp(c, 999)));
+            r.addView(rm);
+            r.setClickable(true);
+            r.setOnClickListener(v -> ask(w));
+            desc.append(". Remove from the room");
+        }
+        r.setFocusable(true);   // every row: the controller steps through the list
+        r.setTag("node:" + w.node.index);
+        r.setContentDescription(desc);
+        return r;
+    }
+
+    /** Remove's question under the player's row */
+    private View ask(Context c, PlayersList.Row w) {
+        LinearLayout q = new LinearLayout(c);
+        q.setOrientation(VERTICAL);
+        q.setPadding(Look.dp(c, 10), Look.dp(c, 10), Look.dp(c, 10), Look.dp(c, 10));
+        q.setBackground(Look.round(Look.ROW, Look.dp(c, 12)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Look.dp(c, 5);
+        q.setLayoutParams(lp);
+        TextView t = text(c, PlayersList.ask(w), 14, Look.TEXT, true);
+        t.setPadding(0, 0, 0, Look.dp(c, 10));
+        q.addView(t);
+        LinearLayout b = new LinearLayout(c) {
+            // Left from Remove goes to Cancel beside it: Rail sends Left from the rows back to the tab on the rail
+            @Override public View focusSearch(View focused, int direction) {
+                return direction == FOCUS_LEFT && focused == getChildAt(1) ? getChildAt(0) : super.focusSearch(focused, direction);
+            }
+        };
+        b.setOrientation(HORIZONTAL);
+        TextView cancel = button(c, "Cancel", Look.TEXT, v -> cancel());
+        TextView remove = button(c, "Remove", Look.BAD, v -> remove(w));
+        cancel.setTag("cancel");
+        remove.setTag("remove");
+        LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(0, Look.dp(c, 40), 1);
+        rl.leftMargin = Look.dp(c, 8);
+        b.addView(cancel, new LinearLayout.LayoutParams(0, Look.dp(c, 40), 1));
+        b.addView(remove, rl);
+        q.addView(b);
+        return q;
+    }
+
+    private TextView button(Context c, String s, int color, View.OnClickListener l) {
+        TextView t = text(c, s, 14, color, true);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(Look.round(Look.CHIP, Look.dp(c, 10)));
+        t.setFocusable(true);
+        t.setClickable(true);
+        t.setOnClickListener(l);
+        return t;
+    }
+}

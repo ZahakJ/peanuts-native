@@ -62,13 +62,17 @@ final class GameLanguage {
     /**   // PEANUTS: #639
      * The language the console hands a game for a wanted one (oe::GetDesiredLanguage takes the title's supported languages into account): the code itself when
      * the NACP's SupportedLanguageFlag (bit i: Nacp.LANGUAGES[i]) has it, else the same language's other variant (en-US → en-GB, fr → fr-CA ...), else the
-     * game's first language. flags 0 (not known) and codes outside the NACP's sixteen (pl, th) come back as they are. Xenoblade Chronicles 3's European
-     * release has BritishEnglish but not AmericanEnglish, and its RomFS has no us/ data: given en-US it crashed at boot (main+0x10141ac)
+     * game's first language. flags 0 (not known) come back as they are. Xenoblade Chronicles 3's European release has BritishEnglish but not AmericanEnglish,
+     * and its RomFS has no us/ data: given en-US it crashed at boot (main+0x10141ac)
+     * PEANUTS: codes outside the NACP's sixteen (pl, th) come back as they are only from a NACP that marks languages past the sixteen (SDK 21's Polish and Thai,
+     * which Ocarina of Time and Donkey Kong Bananza 1.1 have); a NACP of the sixteen alone cannot list them, so its game gets one of its own languages, as for
+     * any language it lacks. Given pl, which it does not know, Super Mario 3D World + Bowser's Fury started in Chinese (issue #1430)
      */
     static String supported(String code, int flags) {
         if (code == null || flags == 0) return code;
         int i = index(code);
-        if (i < 0 || (flags >> i & 1) != 0) return code;
+        if (i < 0 && flags >>> Nacp.LANGUAGES.length != 0) return code;   // PEANUTS: #1430
+        if (i >= 0 && (flags >> i & 1) != 0) return code;
         String lang = code.split("-", 2)[0];
         for (int j = 0; j < Nacp.LANGUAGES.length; j++) if ((flags >> j & 1) != 0 && Nacp.LANGUAGES[j][0].split("-", 2)[0].equals(lang)) return Nacp.LANGUAGES[j][0];
         for (int j = 0; j < Nacp.LANGUAGES.length; j++) if ((flags >> j & 1) != 0) return Nacp.LANGUAGES[j][0];

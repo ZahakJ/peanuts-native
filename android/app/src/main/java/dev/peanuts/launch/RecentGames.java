@@ -17,16 +17,16 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Dynamic shortcuts for the last 3 games played (LAUNCHERS.md "Dynamic shortcuts", owner request item 3, optional). {@link #touch} is the one-line hook
+ * Dynamic shortcuts for the last 4 games played (as many as the launcher takes, ShortcutManager.getMaxShortcutCountPerActivity) (LAUNCHERS.md "Dynamic shortcuts", owner request item 3, optional). {@link #touch} is the one-line hook
  * in {@code GameActivity.onCreate}: every run that reaches the game's own host (not a failed load) moves that title to the front of a small list this
  * class keeps in its own file ({@code files/peanuts-recent.json}, independent of upstream's {@code Game.used} and of {@link dev.peanuts.PeanutsPrefs}'s
- * other keys, so this stays entirely inside the files Peanuts already owns). {@link #refresh} then hands the launcher the top 3 as
+ * other keys, so this stays entirely inside the files Peanuts already owns). {@link #refresh} then hands the launcher the top 4 as
  * {@link ShortcutManager#setDynamicShortcuts}, each one the same explicit title-ID intent {@link GameShortcuts} uses for a pinned shortcut, so the same
  * validation applies: only a title ID this device actually started reaches the list, and {@code FrontendLaunch.byTitleId} re-checks it against the
  * library before launching anything.
  */
 public final class RecentGames {
-    private static final int MAX = 3;
+    private static final int MAX = 4;   // a long press on the app's icon: the last four games, as a console's Home shows them first
 
     private RecentGames() { }
 
@@ -43,6 +43,12 @@ public final class RecentGames {
         }, "peanuts-recent").start();
     }
 
+    /** The title ID of the game started last, or null (Game art without a focused game: dev.peanuts.ui.GameArt). Does its own I/O */
+    public static String latest(Context c) {
+        List<Entry> list = load(c);
+        return list.isEmpty() ? null : list.get(0).titleId;
+    }
+
     /** Re-publishes the current top 3 (e.g. after a rename is noticed elsewhere); normally {@link #touch} does this on its own */
     public static void refresh(Context c) { publish(c, load(c)); }
 
@@ -50,7 +56,9 @@ public final class RecentGames {
         ShortcutManager sm = c.getSystemService(ShortcutManager.class);
         if (sm == null) return;
         List<android.content.pm.ShortcutInfo> infos = new ArrayList<>();
+        int room = Math.max(1, sm.getMaxShortcutCountPerActivity());
         for (Entry e : list) {
+            if (infos.size() >= room) break;
             File icon = new File(PeanutsPrefs.iconsDir(c), e.titleId + ".png");
             Bitmap cover = icon.isFile() && icon.length() > 0 ? BitmapFactory.decodeFile(icon.getPath()) : null;
             infos.add(GameShortcuts.build(c, e.titleId, e.name, cover));

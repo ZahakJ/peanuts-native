@@ -1,4 +1,4 @@
-"""Share log asks which log (dev.peanuts.ui.BuildLogUi.shareLog, its words in dev.peanuts.ui.LogChoice; peanuts/UPSTREAM-EDITS.md Round 42): every place that
+"""Share log asks which log (dev.peanuts.ui.BuildLogUi.shareLog, its words in dev.peanuts.ui.LogChoice): every place that
 shares a game's log offers its newest run and its build when it has both, and shares the one there is when it has one. LogChoiceJvmTest drives the words on
 the JVM (javac compiles LogChoice and BuildLog, no Android types); the wiring part reads the call sites. The JVM part is skipped without a JDK."""
 import re

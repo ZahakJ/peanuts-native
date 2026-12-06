@@ -33,9 +33,6 @@ public:
     void SetBackend(Backend backend_) {
         backend = backend_;
     }
-    [[nodiscard]] const Backend& GetBackend() const {
-        return backend;
-    }
 
     [[nodiscard]] bool IsValidVirtualAddressRange(VAddr base, u64 size) const;
     [[nodiscard]] u8* GetPointerSilent(VAddr vaddr);
@@ -50,9 +47,6 @@ public:
     void Write64(VAddr addr, u64 value);
 
     bool ReadBlock(VAddr src_addr, void* dest_buffer, std::size_t size);
-    bool ReadBlockUnsafe(VAddr src_addr, void* dest_buffer, std::size_t size) {
-        return ReadBlock(src_addr, dest_buffer, size);
-    }
     bool WriteBlock(VAddr dest_addr, const void* src_buffer, std::size_t size);
     [[nodiscard]] std::string ReadCString(VAddr vaddr, std::size_t max_length);
 

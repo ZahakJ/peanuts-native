@@ -28,13 +28,25 @@ public final class CtlPort {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("filter", l.filterName());
         m.put("find", l.findText());
+        m.put("view", l.viewName());
+        m.put("chosen", l.chosenTitle());
         m.put("show_hidden", l.hiddenShown());
         m.put("scanning", l.scanningNow());
+        m.put("layout", l.layout());   // where Home's parts are (peanuts/scripts/home_layout.py)
         return m;
     }
 
     /** The title whose game sheet is open, null when none is */
     public static String sheetTitle() { return GameSheet.openTitle(); }
+
+    /** The Builds page's tab while it shows ("now", "history"), null when it does not */
+    public static String buildsTab() { return BuildsPage.tabShown(); }
+
+    /** The Builds page at a tab (null: Now) */
+    public static void openBuilds(Activity a, String tab) { BuildsPage.openTab(a, tab); }
+
+    /** Home itself in place of the Builds page, when that shows */
+    public static void closeBuilds(Activity a) { BuildsPage.onBack(a); }
 
     public static boolean screensOff() { return ScreensOff.on(); }
 
@@ -42,12 +54,19 @@ public final class CtlPort {
     public static boolean hasHome(Activity a) { return Library.of(a) != null; }
 
     /** Home's filter chip and Find text set as a tap would (null: left as it is); returns the filter Home shows afterwards */
-    public static String view(Activity a, String filter, String find) {
+    public static String view(Activity a, String filter, String find) { return view(a, filter, find, null); }
+
+    /** The same, and Home's view (grid, row, compact, carousel, covers; null: left as it is), as the View button would */
+    public static String view(Activity a, String filter, String find, String homeView) {
         Library l = Library.of(a);
         if (l == null) return null;
+        if (homeView != null) dev.peanuts.PeanutsPrefs.homeView(a, homeView);
         l.view(filter, find);
         return l.filterName();
     }
+
+    /** Home's view as it is now */
+    public static String homeView(Activity a) { return HomeViews.KEYS[HomeViews.of(dev.peanuts.PeanutsPrefs.homeView(a))]; }
 
     /** Settings › Library › Rescan; false when this activity's Home was never drawn */
     public static boolean rescan(Activity a) {
@@ -78,7 +97,7 @@ public final class CtlPort {
     }
 
     /**
-     * The sheet's Build for a title with no sheet open: the base, the update chosen earlier (else the newest found), the DLC found and added, the companion
+     * The sheet's Build for a title with no sheet open: the base, the update chosen earlier or none (else the newest found), the DLC found and not left out, the companion
      * as its switch stands (GameSheet.resumeState, what the build card's Resume uses). anyway is the answer to "Build anyway?"; without it a title that
      * would be asked is refused. A game that is built already is refused: this is the first build, not Rebuild.
      * Returns null when the build was handed to the pipeline (a refusal of the pipeline itself then comes through dev.peanuts.ctl.Ctl.buildRefused), else
@@ -103,7 +122,8 @@ public final class CtlPort {
         if (!PeanutsPrefs.hasKeys(a)) return new String[] {"no_keys", "Add your keys first (Settings › Console), then build."};
         if (!PeanutsPrefs.hasFonts(a)) return new String[] {"no_firmware", "Add your firmware first (Settings › Console), then build."};
         if (!anyway && GameSheet.wouldAsk(a, t))
-            return new String[] {"wrong_version", "This version is not one of this app's versions of " + t.name + ": the sheet asks \"Build anyway?\" first. The job command's try_anyway with this title_id gives that answer."};
+            return new String[] {"wrong_version", "This version is not one of this app's versions of " + t.name + ": the game page asks \"Build anyway?\" first. The job command's try_anyway with this title_id gives that answer."};
+        if (GameSheet.differs(a, t)) return new String[] {"refused", "The .nup of " + t.name + " does not hold what was chosen on its page: the reimport command makes it again."};
         GameSheet.State s = GameSheet.resumeState(a, t, CompanionPort.forTitle(Library.catalogNow(), t.titleId));
         s.buildAnyway = anyway;
         String why = lib.startBuild(s);
@@ -145,7 +165,7 @@ public final class CtlPort {
         data.put("delete_first", first);
         if (!confirm) return new String[] {"needs_confirm", (first ? dev.peanuts.build.Reimport.deleteFirst(p, t.name) + " Found: " + dev.peanuts.build.Reimport.found(p) + "."
                 : dev.peanuts.build.Reimport.confirm(p, t.name)) + " Add -e confirm true."};
-        String why = GameSheet.reimport(a, lib, t, CompanionPort.forTitle(Library.catalogNow(), t.titleId), p, first);
+        String why = GameSheet.reimport(a, lib, t, CompanionPort.forTitle(Library.catalogNow(), t.titleId), p, first, false);
         return why == null ? null : new String[] {"refused", why};
     }
 
@@ -163,7 +183,7 @@ public final class CtlPort {
         File source = new File(path);
         if (!source.isFile() && !source.isDirectory()) return new String[] {"no_file", path + " is neither a file nor a folder."};
         dev.peanuts.pack.FirstImport.Game g = PackImportUi.game(a, t, GameSheet.storedUpdate(a, t));
-        if (new File(g.target, "pack.tsv").isFile()) return new String[] {"pack_there", g.target + " holds a pack already, and this command replaces none. Import the pack on the game's sheet."};
+        if (new File(g.target, "pack.tsv").isFile()) return new String[] {"pack_there", g.target + " holds a pack already, and this command replaces none. Import the pack on the game page."};
         PackImportUi.start(a, g, source, answer::accept);
         return null;
     }

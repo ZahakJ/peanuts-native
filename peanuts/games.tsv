@@ -10,7 +10,7 @@
 #   since      optional: the release a game first ships in ("0.1.6"); while peanuts/VERSION is older, the README counts it as coming
 #              in that release and marks its row. Empty: it shipped in an earlier release
 #   contributors  optional: the GitHub accounts, comma-separated, of the community members who brought the game or a supported update
-#              of it to Peanuts Native; the README's Contributor column shows each with a star and a badge. Empty: none listed
+#              of it to Peanuts Native; the README's Brought by column has a badge for each. Empty: none listed
 01006BB00C6F0000	The Legend of Zelda: Link's Awakening		yes
 01008CF01BAAC000	The Legend of Zelda: Echoes of Wisdom		yes
 010055D009F78000	Fire Emblem: Three Houses		yes
@@ -30,7 +30,7 @@
 0100F2C0115B6000	The Legend of Zelda: Tears of the Kingdom		yes
 0100606026F12000	FINAL FANTASY RESONANCE		yes
 01002DA013484000	The Legend of Zelda: Skyward Sword HD		yes
-01001F5010DFA000	Pokémon Legends: Arceus		no
+01001F5010DFA000	Pokémon Legends: Arceus		yes
 010099A00BC1E000	Resident Evil 4	131072	yes
 01004D300C5AE000	Kirby and the Forgotten Land		no		intermission88
 01006B601380E000	Kirby's Return to Dream Land Deluxe		yes		intermission88
@@ -43,7 +43,7 @@
 01009720213B0000	Captain Tsubasa 2: World Fighters		no
 010097F018538000	DAVE THE DIVER		yes
 0100AD80208A8000	Demon Slayer -Kimetsu no Yaiba- The Hinokami Chronicles 2		no
-0100453019AA8000	Xenoblade Chronicles X: Definitive Edition		no
+0100453019AA8000	Xenoblade Chronicles X: Definitive Edition		yes
 0100B63016916000	My Time at Sandrock		yes
 0100A0F00DA68000	Monster Sanctuary		yes
 01007300020FA000	Astral Chain		no
@@ -86,8 +86,8 @@
 01006F600FFC8000	LEGO MARVEL Super Heroes		no	0.1.8	intermission88
 0100A7C01B792000	Minecraft Dungeons II		no	0.1.8	intermission88
 01003D100E9C6000	The Witcher 3: Wild Hunt — Complete Edition		no	0.1.8
-01003D200BAA2000	Pokémon Mystery Dungeon: Rescue Team DX		no	0.1.8	shamonj03
-01008FE00E2F6000	One Piece: Pirate Warriors 4		no	0.1.9	codetz7
+01003D200BAA2000	Pokémon Mystery Dungeon: Rescue Team DX		yes	0.1.8	shamonj03
+01008FE00E2F6000	One Piece: Pirate Warriors 4		no	0.1.9
 0100EB100AB42000	FINAL FANTASY XII THE ZODIAC AGE		no	0.1.9	shamonj03
 01000EA014150000	FINAL FANTASY (Pixel Remaster)		no	0.1.9	shamonj03
 0100C5000F294000	Battle Brothers		no	0.1.9	marojiro
@@ -98,3 +98,69 @@
 01004BC0166CC000	CRISIS CORE –FINAL FANTASY VII– REUNION		no	0.1.9	tapionallanaire
 0100ACD0163D0000	Batman: Arkham Knight		no	0.1.9	tapionallanaire
 010057D006492000	OCTOPATH TRAVELER		no	0.1.9	Alliance-Sky
+0100E95004038000	Xenoblade Chronicles 2		no	0.1.10	tapionallanaire
+010074F013262000	Xenoblade Chronicles 3		yes	0.1.10	tapionallanaire
+01002E7016C46000	Cult of the Lamb		yes	0.1.10	bryan-era24
+01006A800016E000	Super Smash Bros. Ultimate		no	0.1.10	bryan-era24
+0100A3501946E000	OCTOPATH TRAVELER II		no	0.1.10	zelkibuilds
+010088401495E000	THE HOUSE OF THE DEAD: Remake		no	0.1.10	Sed-El
+01007A3024D10000	THE HOUSE OF THE DEAD 2: Remake		no	0.1.10	Sed-El
+0100F6701FED4000	The Legend of Heroes: Trails through Daybreak II		no	0.1.10	tapionallanaire
+01002A000CD48000	Resident Evil 6		no	0.1.10	aldotms89
+0100276009872000	Ōkami HD		no	0.1.10	darth0n3
+01006C7021024000	MotoGP 25		no	0.1.10	ridhanwara
+01008C2019598000	Bluey: The Videogame		no	0.1.10	Filip722
+0100A250097F0000	DRAGON BALL FIGHTERZ		no	0.1.10	dnyan007
+0100D1B006744000	Crash Bandicoot N. Sane Trilogy		no	0.1.10	Sed-El
+01005A20190A6000	NARUTO X BORUTO Ultimate Ninja STORM CONNECTIONS		no	0.1.10	tapionallanaire
+0100D2D0190A4000	NARUTO X BORUTO Ultimate Ninja STORM CONNECTIONS (US release)		no	0.1.10	tapionallanaire
+0100C99024EDE000	Mega Man Star Force Legacy Collection		no	0.1.10	ddagent
+010082400BCC6000	Untitled Goose Game	458752	no	0.1.10	Alliance-Sky
+01007E3006DDA000	Kirby Star Allies		no	0.1.10	intermission88
+01004A4010FEA000	Bayonetta 3		no	0.1.10
+0100FF500E34A000	Xenoblade Chronicles: Definitive Edition		no	0.1.10	tapionallanaire
+010076F0049A2000	Bayonetta		no	0.1.10
+01007960049A0000	Bayonetta 2		no	0.1.10
+0100646009FBE000	Dead Cells		no	0.1.10	rossmessing
+010069C01AB82000	SHIN MEGAMI TENSEI V: Vengeance		no	0.1.10
+0100633007D48000	Hollow Knight		no	0.1.10	rossmessing
+010013C00E930000	Hollow Knight: Silksong		no	0.1.10	rossmessing
+0100B0C0086B0000	Mega Man 11		no	0.1.10
+01008DD013200000	Ori and the Will of the Wisps		no	0.1.10
+0100C8E01DD16000	Europa		no	0.1.10
+01007C600EB42000	No More Heroes 3		no	0.1.10
+0100149019460000	Master Detective Archives: RAIN CODE		no	0.1.10
+0100EAE010560000	Captain Tsubasa: Rise of New Champions	1048576	no	0.1.10
+0100DCD01F306000	Mina the Hollower		no	0.1.10
+0100D9601A994000	One Piece Odyssey Deluxe Edition		no	0.1.10
+010021C000B6A000	The Binding of Isaac: Afterbirth+		yes	0.1.10
+0100713016CCC000	AI: THE SOMNIUM FILES - nirvanA Initiative		no	0.1.10
+01006C300E9F0000	DRAGON QUEST XI S		no	0.1.10
+0100535012974000	Hades		no	0.1.10
+010012101468C000	Metroid Prime Remastered		yes	0.1.10	raptaml
+0100189018E56000	GrimGrimoire OnceMore		no	0.1.10	ydorb-design
+010060A00B53C000	Broforce		no	0.1.10	rossmessing
+01006D0017F7A000	Mario & Luigi: Brothership		yes	0.1.10	aaron4567891-prog
+010086A022444000	BALL x PIT		no	0.1.10	rossmessing
+01008BA02525A000	Dispatch		no	0.1.10	delusional-png
+01009D901BC56000	Donkey Kong Country Returns HD		no	0.1.10	aaron4567891-prog
+0100B8A026F14000	FINAL FANTASY RESONANCE (Asian release)		no	0.1.10	joonhyuk
+0100B98019068000	Pepper Grinder		no	0.1.10	rossmessing
+0100CAC01C2E4000	Mighty Morphin Power Rangers: Rita's Rewind		no	0.1.10	Filip722
+0100ECD018EBE000	Paper Mario: The Thousand-Year Door		no	0.1.10	Filip722
+0100CC80140F8000	TRIANGLE STRATEGY		no	0.1.10	zelkibuilds
+01009CC00C97C000	DEAD OR ALIVE Xtreme 3 Scarlet		no	0.1.10	marojiro
+0100C9302832C000	K-Pop Rising - Dream to Shine		no	0.1.10	Filip722
+0100C9600A88E000	PICROSS S2		no	0.1.10	zeedif
+0100AC30133EC000	PICROSS S5		no	0.1.10	zeedif
+01002CE017D26000	PICROSS S8		no	0.1.10	zeedif
+0100BA0003EEA000	PICROSS S		no	0.1.10	zeedif
+0100C250115DC000	PICROSS S4		no	0.1.10	zeedif
+010025901432A000	PICROSS S6		no	0.1.10	zeedif
+010079200D330000	PICROSS S3		no	0.1.10	zeedif
+01009B2016104000	PICROSS S7		no	0.1.10	zeedif
+010021A0197BA000	PICROSS S9		no	0.1.10	zeedif
+010089701567A000	PICROSS S GENESIS & Master System edition		no	0.1.10	zeedif
+0100F8D01A06E000	ASTLIBRA Revision		no	0.1.10	ydorb-design
+0100A00019DE0000	Hades II		no	0.1.10
+010008301AA96000	Tiebreak: Official Game of the ATP and WTA		no	0.1.10

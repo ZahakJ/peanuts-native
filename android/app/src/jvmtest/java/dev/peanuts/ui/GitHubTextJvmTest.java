@@ -20,9 +20,12 @@ public final class GitHubTextJvmTest {
         return s.toString();
     }
 
-    public static void main(String[] a) {
+    public static void main(String[] a) throws java.io.IOException {
         text();
         companion();
+        release();
+        hostile();
+        if (a.length > 0) real(new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(a[0])), java.nio.charset.StandardCharsets.UTF_8));
         System.out.println("ok " + n);
     }
 
@@ -134,5 +137,81 @@ public final class GitHubTextJvmTest {
         eq("Encounter tables and battle icons are now read from your game files.", CompanionNotes.body("Encounter tables and battle icons are now read from your game files."));
         eq("", CompanionNotes.body(null));
         eq("", CompanionNotes.gameVersion(null));
+    }
+
+    private static String release(String md) { return GitHubText.outline(GitHubText.parseRelease(md)); }
+
+    /** The app's own release notes: pictures in their place, tables, folded sections, quotes, nested lists */
+    private static void release() {
+        eq("[picture https://github.com/a.png] Poster\n# App 1.0", release("![Poster](https://github.com/a.png)\n\n# App 1.0"));
+        eq("Text.\n[picture https://github.com/a.png] shot", release("Text. <img src=\"https://github.com/a.png\" alt=\"shot\">"));
+        eq("[picture https://github.com/a.png] ", release("<a href=\"https://github.com/x\"><img src=\"https://github.com/a.png\"></a>"));
+        eq("Words", release("![x](http://github.com/a.png) ![y](data:image/png;base64,AA) ![z](/a.png) Words"));
+        eq("|! New game | Update\n| Hades | 1.0\n| A|B | v2", release("|New game|Update|\n|---|---|\n|Hades|1.0|\n|A\\|B|v2|"));
+
+        eq("Before.\n[+] All changes (3)\n  ## Games\n  \u2022 one\n    \u2022 two\nAfter.",
+                release("Before.\n\n<details>\n<summary><b>All changes</b> (3)</summary>\n\n## Games\n\n- one\n  - two\n\n</details>\n\nAfter."));
+        eq("[+] Outer\n  a\n  [+] Inner\n    b\n  c", release("<details><summary>Outer</summary>\n\na\n\n<details>\n<summary>Inner</summary>\n\nb\n\n</details>\n\nc\n</details>"));
+        eq("[+] Details\n  never closed", release("<details>\n\nnever closed"));
+        eq("shown", release("</details>\nshown\n</details>"));
+        eq("<details>\nx\n</details>\nend", release("```\n<details>\nx\n</details>\n```\nend"));
+        eq("Uses <details> here", release("Uses `&lt;details&gt;` here"));
+        eq("", release("<details><summary>Nothing inside</summary></details>"));
+        eq("a\nb", release("a\n\n<!-- <details>\nhidden\n</details> -->\n\nb"));
+        eq("a", release("a <!-- never closed <details>"));
+        GitHubText.Block folded = GitHubText.parseRelease("<details open><summary>S</summary>\n\n![p](https://github.com/p.png)\n</details>").get(0);
+        eq(GitHubText.Kind.DETAILS, folded.kind);
+        eq("https://github.com/p.png", folded.inside.get(0).url);
+
+        eq("> quoted\nmore", release("> quoted\n> more"));
+        eq("[Warning] Careful", release("> [!WARNING]\n> Careful"));
+        eq("\u2022 a\n  \u2022 b\n    \u2022 c\n  \u2022 d\n\u2022 e", release("* a\n    * b\n        * c\n    * d\n* e"));
+        eq("1. a\n  \u2022 b\n2. c", release("1. a\n   - b\n2. c"));
+        eq("\u2022 a\n\u2022 b", release("- a\n - b"));
+        eq("\u2022 a\nText\n\u2022 b", release("- a\n\nText\n\n- b"));
+
+        // markup is only ever text: no address that is not https becomes a link, no script runs, no tag stays
+        eq("alert(1) bad data", release("<script>alert(1)</script> [bad](javascript:alert) [data](intent://x#Intent;end)"));
+        eq(0, GitHubText.parseRelease("[x](intent://scan) [y](http://a.b) [z](file:///sdcard)").get(0).spans.size());
+
+        // nothing is cut at GitHub's own length
+        StringBuilder big = new StringBuilder();
+        while (big.length() < 124000) big.append("- a line of the changelog with **bold** and `code` number ").append(big.length()).append('\n');
+        List<GitHubText.Block> all = GitHubText.parseRelease(big.toString());
+        eq(big.toString().split("\n").length, all.size());
+
+        // other screens keep reading pictures and folded sections as before
+        eq("S\nx", GitHubText.outline(GitHubText.parse("<details><summary>S</summary>\n\n![p](https://github.com/p.png)\nx\n</details>")));
+    }
+
+    /** Text made to be slow or to run out of stack ends soon, as text */
+    private static void hostile() {
+        String[] seeds = {"<a ", "<a href=\"x\">", "<https://", "<img ", "<details>\n", "<details>", "</details>", "<!--", "[", "![", "![](", "**a ", "*", "_a", "`", "``` \n", "> ", "| ", "|-|", "- ", "&#", "<summary>",
+                "![a](https://b) ", "[a](https://b", "~~", "# ", "\\", "<h1 ", "https://", "(", "1. ", "\t", "- - "};
+        for (String seed : seeds) {
+            for (String tail : new String[] {"", "x", "\n\n| a |\n|---|\n"}) {
+                String md = seed.repeat(125000 / seed.length()) + tail;
+                long t0 = System.nanoTime();
+                GitHubText.parseRelease(md);
+                GitHubText.parse(md);
+                long ms = (System.nanoTime() - t0) / 1000000;
+                if (ms > 4000) throw new AssertionError("\"" + seed + "\" took " + ms + " ms");
+                n++;
+            }
+        }
+    }
+
+    /** A real release's text: what must be there, and no markup left in it */
+    private static void real(String md) {
+        List<GitHubText.Block> all = GitHubText.parseRelease(md);
+        System.out.println(GitHubText.outline(all));
+        System.out.println("--");
+        int rows = 0, pictures = 0, folded = 0;
+        for (GitHubText.Block b : all) {
+            if (b.kind == GitHubText.Kind.ROW) rows++;
+            if (b.kind == GitHubText.Kind.IMAGE) pictures++;
+            if (b.kind == GitHubText.Kind.DETAILS) folded++;
+        }
+        System.out.println(rows + " rows, " + pictures + " pictures, " + folded + " folded");
     }
 }

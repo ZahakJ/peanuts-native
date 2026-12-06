@@ -64,17 +64,21 @@ rest of the file.
 | `status` | `-e cmd status` | Writes the file again, the library rows read anew |
 | `list` | `-e cmd list` | The same, and the library rows alone into `ctl/library.json` |
 | `scan` | `-e cmd scan` | Settings › Library › Rescan. `screen.home.scanning` goes false when it has ended |
-| `nav` | `-e cmd nav -e to home -e filter ready -e find zelda` | Home, with the filter (`all`, `building`, `ready`, `build`, `not_in_app`) and the Find text (`-e find_clear true` empties it) |
+| `nav` | `-e cmd nav -e to home -e filter ready -e find zelda -e view carousel` | Home, with the filter (`all`, `building`, `ready`, `build`, `not_in_app`), the Find text (`-e find_clear true` empties it) and the view (`grid`, `row`, `compact`, `carousel`, `covers`; kept, as the View button) |
 | | `-e cmd nav -e to settings -e section Graphics` | Settings with that section showing (`Library`, `Console`, `Graphics`, `Controls`, `Screens`, `Users`, `App`, `Help`, `Developer`, `About`), or scrolled to one of its groups (`-e section Picture`). The old long page's headings still lead to the section that has their rows now (`System` to `Console`, `Performance and picture` and `Game defaults` to `Graphics`, `Display` to the group of Screens). `data.section` says which shows |
-| | `-e cmd nav -e to game -e title_id 0100F2C0115B6000 -e tab storage` | A listed game's page and tab (`performance`, `game`, `saves`, `storage`) |
-| `build` | `-e cmd build -e title_id 0100F2C0115B6000` | The game sheet's Build with the files the sheet would choose: the base, the update chosen earlier (else the newest found), the DLC found, the companion as its switch stands. First build only. Refused with `wrong_version` when the sheet would ask "Build anyway?". While another game builds or the build queue waits, the game goes into the queue: `ok`, with `data.queue_place` and `data.queue_total` (its place in the batch, "2 of 5"); `busy` only for the game that builds now |
-| `reimport` | `-e cmd reimport -e title_id 0100F2C0115B6000 -e confirm true` | The game sheet's Import again: the game's `.nup` is made again from its dumps (the base, the update chosen earlier or else the newest found, the DLC found now), then the game is built. The new file is written beside the old one and replaces it only when the import is complete. See below |
-| `import_pack` | `-e cmd import_pack -e title_id 0100F2C0115B6000 -e path /sdcard/Download/banana-pack-0100F2C0115B6000-0.zip` | The game sheet's Import pack… for a game that is not built yet, with a path instead of the picker: a `.zip` made by Export pack…, or a pack folder. It never replaces a pack. See below |
+| | `-e cmd nav -e to game -e title_id 0100F2C0115B6000 -e tab storage` | A listed game's page and tab (`performance`, `game`, `saves`, `storage`). A game the scan found that has no build yet: its page at the Build area (`data.area` is `build`) |
+| | `-e cmd nav -e to builds -e tab history` | The Builds page in Home's place, at its tab (`now`: the build that runs and the queue; `history`: the builds that ended). `to=home` closes it |
+| `build` | `-e cmd build -e title_id 0100F2C0115B6000` | The Build area's Build with the files it would choose: the base, the update chosen on the game page or none (else the newest found), the DLC found and not left out there, the companion as its switch stands. First build only. Refused with `wrong_version` when the game page would ask "Build anyway?". While another game builds or the build queue waits, the game goes into the queue: `ok`, with `data.queue_place` and `data.queue_total` (its place in the batch, "2 of 5"); `busy` only for the game that builds now |
+| `reimport` | `-e cmd reimport -e title_id 0100F2C0115B6000 -e confirm true` | The Build area's Import again: the game's `.nup` is made again from its dumps (the base, the update chosen on the game page or none, else the newest found, the DLC found now and not left out there), then the game is built. The new file is written beside the old one and replaces it only when the import is complete. See below |
+| `import_pack` | `-e cmd import_pack -e title_id 0100F2C0115B6000 -e path /sdcard/Download/banana-pack-0100F2C0115B6000-0.zip` | The Build area's Import pack… for a game that is not built yet, with a path instead of the picker: a `.zip` made by Export pack…, or a pack folder. It never replaces a pack. See below |
 | `prepare` | `-e cmd prepare -e title_id 0100F2C0115B6000` | Storage › Prepare again for a listed game, without its question. A dialog the app answers with is the refusal (`refused`, its text in `message`). While a build runs or the build queue waits, it goes into the queue as `build` does |
 | `job` | `-e cmd job -e do pause` (or `stop`) | The button of the card that shows: Stop on the build card, Pause on the Prepare card. For the build queue `stop` stops the game that builds and the queue goes on with the next; `pause` pauses the queue (the game goes on first at `resume`) |
 | | `-e cmd job -e do resume` (or `retry`) | Resume or Retry: a paused build queue goes on, a stopped build builds on; a Prepare job's own button is pressed |
 | | `-e cmd job -e do try_anyway -e title_id 0100F2C0115B6000` | The answer "yes" to "Build anyway?" or to the Prepare card's "Try anyway": the game may not start or may draw wrongly |
 | `play` | `-e cmd play -e title_id 0100F2C0115B6000` | Home's Play: the same checks, the build with mods when one is ready (while code mods are on and their build is not, Play's message that it is not ready is the refusal). A dialog Play would show is the refusal: its text comes back and the dialog is closed |
+| | `-e cmd play -e title_id 0100152000022000 -e local host` | Peanuts Local: starts the game as Play together › Host a room does (the same start lines, Wi-Fi lock and room beacon). Refused (`local_refused`, the sheet's sentence) where the sheet would refuse |
+| | `-e cmd play -e title_id 0100152000022000 -e local join -e room C008M` | Peanuts Local: as Play together › Join a room with that room code or `a.b.c.d[:port]`. A `play` without `local` clears a Local start armed before |
+| `rooms` | `-e cmd rooms -e title_id 0100152000022000 -e secs 5` | Peanuts Local: what Rooms nearby lists for the game, browsed for `secs` (1 to 60, default 5) without the screen. `data.rooms`: one map a room with `name` (the host's), `host`, `port`, `count`, `max`, `compat`, `found_ms`, `resolve_ms`. Pending until the browse ends |
 | `game` | `-e cmd game -e do stop -e confirm true` | Ends the running game as its panel's Stop does. Unsaved progress is lost |
 | | `-e cmd game -e do ctl -e line "A~0.5"` | One line into the running game's live control file (the lines of `android/TESTING.md`, "Live control"). Its answer is in the run's log. `-e line` without `do` is the same |
 | | `-e cmd game -e do fps_cap -e value 30` | The running game's frame rate cap, as the stats page on the second screen sets it: a rate (`30`), `own` (Game owned) or `default`. See below |
@@ -83,7 +87,7 @@ rest of the file.
 | | `-e cmd game -e do controls` | The running game's console mode, frame rate cap, the caps it offers and whether the second screen shows |
 | `screens_off` | `-e cmd screens_off -e on true` | The black cover while a build runs; `-e on false` lifts it |
 | `set` | `-e cmd set -e key fps_cap -e value 30 -e title_id 0100F2C0115B6000` | One of the settings below, for every game or, with `title_id`, for one |
-| `share_build_log` | `-e cmd share_build_log -e title_id 0100F2C0115B6000` | Share build log without the sheet: the game's `.zip` into `ctl/build-logs/` (`adb pull` it). `data`: `file` (relative to `ctl/`), `path`, `bytes`, `files`, `jobs`, `mod_jobs`, `cut`. Pending while it is written; `no_build_log` when the game has no build log and no job folder. Bundles older than a day are deleted when the next one is made |
+| `share_build_log` | `-e cmd share_build_log -e title_id 0100F2C0115B6000` | Share build log without the game page: the game's `.zip` into `ctl/build-logs/` (`adb pull` it). `data`: `file` (relative to `ctl/`), `path`, `bytes`, `files`, `jobs`, `mod_jobs`, `cut`. Pending while it is written; `no_build_log` when the game has no build log and no job folder. Bundles older than a day are deleted when the next one is made |
 | `companion` | `-e cmd companion -e do list` | The catalog against the library: one row a game in `data.companions` (below). With `title_id`, that game alone |
 | | `-e cmd companion -e do install -e title_id 0100F2C0115B6000` | The catalog's newest companion for the game, downloaded and checked as the catalog screen does. One that is installed and older is replaced |
 | | `-e cmd companion -e do update -e title_id 0100F2C0115B6000` | The same, refused (`not_installed`) when the game has none |
@@ -94,7 +98,7 @@ rest of the file.
 
 ### `game`: the running game's controls
 
-`fps_cap`, `console_mode`, `second_screen` and `controls` work on the game that runs now, through the same
+`fps_cap`, `console_mode`, `second_screen`, `controls` and `amiibo` work on the game that runs now, through the same
 calls as the stats page on the second screen and the in-game panel. The game runs in a process of its own,
 so the app asks it and waits for its answer: `last_result` is `pending` for a moment, then the answer. A
 `title_id` is optional; when it is given and another game runs, the command is refused with `other_game`.
@@ -107,6 +111,8 @@ adb shell am start -n dev.nxnative.android.peanutsdev/dev.peanuts.ctl.Command -e
 adb shell am start -n dev.nxnative.android.peanutsdev/dev.peanuts.ctl.Command -e cmd game -e do console_mode -e value docked -e id x4
 adb shell am start -n dev.nxnative.android.peanutsdev/dev.peanuts.ctl.Command -e cmd game -e do second_screen -e value toggle -e id x5
 adb shell am start -n dev.nxnative.android.peanutsdev/dev.peanuts.ctl.Command -e cmd game -e do controls -e id x6
+adb shell am start -n dev.nxnative.android.peanutsdev/dev.peanuts.ctl.Command -e cmd game -e do amiibo -e value status -e id x7
+adb shell am start -n dev.nxnative.android.peanutsdev/dev.peanuts.ctl.Command -e cmd game -e do amiibo -e value 0000000003710102 -e id x8
 ```
 
 `fps_cap` takes only a cap the game offers. A cap the stats page shows greyed out, or one it does not show,
@@ -133,12 +139,20 @@ keeps no choice of its own. For a game that started Game owned before 0.1.8 (opt
 `running`, `running_label`, `caps` (every cap of the menu: `value`, `label`, `offered`) and
 `second_screen` (`on`, `off`, or null when there is no second display or the game is not in front).
 
+`amiibo` works the game's amiibo stand (dm/peanuts/peanuts_amiibo.c), in a game started with amiibo on (`peanuts/docs/AMIIBO.md`; in any other the
+answer is `not_for_this_game`): `status` answers it, `off` takes the amiibo off, an ID of
+16 hex digits places that amiibo of the app's list (the player's own copy of it, made the first time) and `own:<key>` one of the player's
+own (`<ID>-<UID>`, the folder's name under `files/amiibo/own`). `data.placed` is `found` when the game was searching and took it at once,
+`ready` when the game takes it at its next search. Every answer carries the stand as `amiibo_enabled` (1), `amiibo_lib`, `amiibo_state` (0 initialized,
+1 searching, 2 found, 3 taken off, 4 read by the game), `amiibo_search` (searches so far), `amiibo_searching_ms`, `amiibo_on`,
+`amiibo_ready`, `amiibo_reads` and `amiibo_access` (the game's area last opened). No animation and no card: this is the stand alone.
+
 | Code | Meaning |
 |---|---|
 | `not_running` | No game runs |
 | `other_game` | `title_id` names another game than the one that runs |
-| `not_offered` | `fps_cap`: the game does not offer that cap. `data.offered` lists the ones it does |
-| `not_for_this_game` | `console_mode`: the game's Resolution sets the console mode |
+| `not_offered` | `fps_cap`: the game does not offer that cap. `data.offered` lists the ones it does. `amiibo`: no such amiibo |
+| `not_for_this_game` | `console_mode`: the game's Resolution sets the console mode. `amiibo`: amiibo is off for this game, or the host has no stand |
 | `no_second_screen` | `second_screen`: there is no second display, or the game is not in front |
 | `not_ready` | The game's screen is still starting and has no controls yet |
 | `no_answer` | The game did not answer within 4 s (its screen is starting or stopping) |
@@ -187,7 +201,7 @@ app's `packs/peanuts`), and `message` says so. `data`: `title_id`, `name` (the c
 ### `reimport`
 
 It replaces a file, so it wants `-e confirm true`, as `game` with `do=stop` does. Without it the command
-is refused with `needs_confirm`; `message` is then the question the sheet asks (what is deleted, what is
+is refused with `needs_confirm`; `message` is then the question the game page asks (what is deleted, what is
 kept, what was found) and `data` says what would be used, so a script can look before it agrees.
 
 `data`, whatever the answer: `nup` (the file to replace), `old_bytes`, `base`, `update`, `update_version`,
@@ -214,16 +228,16 @@ with `reimport`, or with `job` `do=try_anyway` to build without those shaders.
 ### `import_pack`
 
 The pack goes where the game's next Build puts its own (its Build destination, else the app's pack folder for
-the game), with the checks and dialogs of the sheet: its pack.tsv must name the game; against a dump folder or
+the game), with the checks and dialogs of the Build area: its pack.tsv must name the game; against a dump folder or
 `.nup` its code must be of that file's build, and the game is then ready to play; for a game Build still
 imports from an NSP or XCI its version must be the one Build uses (the update chosen earlier, else the newest
 found, else the base), and Build then makes the `.nup` and takes the pack. `last_result` is `pending` while the
 pack is copied and checked; then `ok` with what the "Pack imported" dialog says, or `refused` with the
-sentence of "Pack not imported". Both dialogs stay on the screen, as after the sheet's button.
+sentence of "Pack not imported". Both dialogs stay on the screen, as after the Build area's button.
 
 | Code | Meaning |
 |---|---|
-| `pack_there` | The game's pack folder holds a pack already. This command replaces none: the sheet's Import pack… does, after the user picked the file |
+| `pack_there` | The game's pack folder holds a pack already. This command replaces none: the Build area's Import pack… does, after the user picked the file |
 | `built` | The game is built: its page's Storage tab has Import pack… |
 | `no_file` | `path` is neither a file nor a folder |
 | `no_base`, `file_gone` | No base game was found, or its file is gone (scan first) |
@@ -277,11 +291,11 @@ is old (`written` says when). What the app cannot tell for sure is null or left 
 |---|---|
 | top | `schema` (1), `written` (ms), `seq` |
 | `app` | `package`, `version`, `build_id` (as Home's header shows it), `commit`, `keys`, `firmware`, `folders` (`game`, `update`, `dlc`, `build`, `app`: each `path` and `free` bytes, null when not set; `game` and `build` are the first of their lists, `update` and `dlc` the first two update and DLC folders; every folder is in `game_folders`, `addon_folders` and `build_folders`, each `path` and `free`), `gpu_driver` (the default's label, or `system`), `gate` |
-| `screen` | `in_front`, `activity`, `page` (`home`, `settings`, `game`, `advanced`: Settings › Advanced or a game's Advanced page, over either; `to=home` and `to=settings` close it), `home` (`filter`, `find`, `show_hidden`, `scanning`), `game_page` (`title_id`, `tab`), `settings_section` (the section of Settings that shows: `library`, `console`, `graphics`, `controls`, `screens`, `users`, `app`, `help`, `developer`, `about`; `hub` while a tablet shows the tiles of the sections), `sheet` (`title_id` of the open game sheet), `screens_off` |
+| `screen` | `in_front`, `activity`, `page` (`home`, `settings`, `game`, `advanced`: Settings › Advanced or a game's Advanced page, over either; `to=home` and `to=settings` close it), `home` (`filter`, `find`, `view`, `chosen`: the game Row's or Carousel's strip or a controller is on, `show_hidden`, `scanning`), `game_page` (`title_id`, `tab`), `settings_section` (the section of Settings that shows: `library`, `console`, `graphics`, `controls`, `screens`, `users`, `app`, `help`, `developer`, `about`; `hub` while a tablet shows the tiles of the sections), `sheet` (`title_id` of the game page whose Build area shows), `builds` (the Builds page's tab, `now` or `history`, while it shows in Home's place), `screens_off` |
 | `library` | one row a game: `title_id`, `name`, `state` (`ready`, `build`, `building`, `queued`, `not_in_app`), `listed` (it is in Home's list), `game` (the .nup, dump or file), `pack`, `has_companion`, `companion` (`package`, `version`). `library_read` says when the rows were read (at most 30 s old, read anew by `status`, a scan's end and a build's end) |
 | `job` | the Prepare job the launcher shows, from its `job.json`: `title_id`, `name`, `state` (`pending`, `running`, `paused`, `failed`, `done`), `process_alive`, `interrupted`, `paused_reason`, `step`, `counts` (per step: `state`, `done`, `total`), `percent`, `eta_s`, `eta`, `text` (the card's line), `error`, `error_detail`, `fix`, `cause` (`addon_not_imported` or null), `try_anyway`, `updated`, `job_file`, `log`; `unreadable` (the reason) when its `job.json` could not be read |
 | `build` | the library's build of this app process: `running`, `title_id`, `name`, `step` (`import`, `prepare`, `companion`, `done`), `percent`, `detail`, `started`, and after its end `ended`, `failed`, `error`, `code` |
-| `queue` | the build queue, kept in the app's own storage: `items` (each `id`, `title_id`, `name`, `state` (`waiting`, `running`, `ready`, `stopped`), `place` in the batch (0 for a stopped game of an earlier batch), `tries`, and for a stopped one `code`, `error`, `step`), `total` (the batch: the games since the queue last ran empty), `waiting_for` (`heat`, `battery`, `game`, `mods`, `pack`: a pack of the next game is being imported, or null). Null until the launcher has read the queue |
+| `queue` | the build queue, kept in the app's own storage: `items` (each `id`, `title_id`, `name`, `state` (`waiting`, `running`, `ready`, `stopped`), `place` in the batch (0 for a stopped game of an earlier batch), `tries`, and for a stopped one `code`, `error`, `step`), `total` (the batch: the games since the queue last ran empty), `waiting_for` (`heat`, `battery`, `game`, `mods`, `pack`: a pack of the next game is being imported, `charger` and `night`: Settings › Library › Builds; for `night` the build service usually ends and an alarm starts it at the night's start, or null). Null until the launcher has read the queue |
 | `game` | from the game's own run record: `running`, `title_id`, `name`, `pid`, `since`, `log` (a file in `files/logs`), `ended_as` (the last state the game wrote, when it no longer runs); `pack` and `mods_pack` for a game Home's Play started |
 | `last_result`, `results` | see Answers |
 

@@ -18,7 +18,7 @@ public final class GameAreasJvmTest {
     private static void yes(boolean b, String what) { n++; if (!b) throw new AssertionError(what); }
 
     public static void main(String[] a) {
-        // the nine areas, in the tiles' order, each with its icon and its line
+        // the ten areas, in the tiles' order, each with its icon and its line (amiibo only shows for a game that uses amiibo)
         List<String> labels = new ArrayList<>();
         Set<String> icons = new HashSet<>();
         for (GameAreas.Area ar : GameAreas.ALL) {
@@ -29,7 +29,7 @@ public final class GameAreasJvmTest {
             yes(!ar.line.contains("·") && !ar.line.contains("—") && !ar.line.contains("–"), ar.key + "'s line has no separator glyph or dash");
             eq(ar, GameAreas.area(ar.key));
         }
-        eq("[Graphics, Mods & Cheats, Saves, Game options, Controls, Companion, Files, Help, Advanced]", labels);
+        eq("[Graphics, Mods & Cheats, Saves, Game options, Controls, amiibo, Companion, Build, Files, Help, Advanced]", labels);   // PEANUTS: the Build area
         eq(null, GameAreas.area("nope"));
 
         // L1 / R1: round, among the areas the page has
@@ -53,14 +53,16 @@ public final class GameAreasJvmTest {
         eq("options/Game options/sun", GameAreas.place("Time of day", "Game options", "🕒"));
         eq("saves/Saves/save-up", GameAreas.place("Back up saves", null, "💾"));
         eq("saves/Saves/users", GameAreas.place("Copy to another user", null, ""));
-        eq("files/Build/build", GameAreas.place("Build again", "Pack", "🔨"));
-        eq("files/Build/prism", GameAreas.place("Prepare again", "Pack", "🔁"));
+        eq("build/Prepare/prism", GameAreas.place("Prepare again", "Pack", "🔁"));   // PEANUTS: upstream's Prepare rows in the Build area
+        eq("build/Prepare/hourglass", GameAreas.place("Preparing", "Pack", "⏳"));
         eq("files/Pack/pack-out", GameAreas.place("Export pack…", "Pack", "📦"));
         eq("files/On this device/shortcut", GameAreas.place("Add to home screen", "More", "🏠"));
         eq("help/Help/clock", GameAreas.place("Played", "More", "⏱️"));
         eq("help/Help/share", GameAreas.place("Share log…", "More", "📨"));
         eq("advanced/Advanced/search", GameAreas.place("Advanced switches", "Advanced", "🛠️"));
         eq("advanced/Advanced/memory", GameAreas.place("RAM saver", "Advanced", "💾"));
+        eq("companion/Companion/companion", GameAreas.place("Dual-screen companion", null, "🖥️"));   // PEANUTS: the row's title
+        eq("companion/Companion/pack-in", GameAreas.place("Install from file", null, "📦"));
         eq("companion/Companion/screens-cover", GameAreas.place("Second screen", null, "📱"));
 
         // a profile's own switch: Game options, its icon by its emoji (GameSettings.optionIcon)
@@ -78,7 +80,8 @@ public final class GameAreasJvmTest {
 
         // the groups of an area in their order, More last
         eq("[Driver, Picture, Speed, More]", GameAreas.groups(GameAreas.GRAPHICS));
-        eq("[Build, Pack, On this device, More]", GameAreas.groups(GameAreas.FILES));
+        eq("[Pack, On this device, More]", GameAreas.groups(GameAreas.FILES));
+        eq("[Prepare, More]", GameAreas.groups(GameAreas.BUILD));   // PEANUTS: upstream's Prepare rows, in the Build area
         eq("[More]", GameAreas.groups(GameAreas.MODS));
 
         // icons that follow the value

@@ -21,7 +21,18 @@ package	v589824
 shader_versions	v589824
 
 # ---- Graphics ----
+# PEANUTS: on Android the guest's Vulkan goes straight to the phone's loader/driver (dm/gfx/vk_android/vka_guest.c, DM_GUEST_VULKAN): the SPIR-V from the RomFS
+# is the driver's input as it is. guest_vulkan <main build>: the launcher and pack_android.py allow that path only for this build
+guest_vulkan	d41357a3da356b09fa400b90f303b564
 # main imports Vulkan, not NVN: the host's Vulkan layer (dm/gfx/vk/hle_vk.m); dm/gfx/tools/vk_shaders.py translates the SPIR-V shaders into <shader dir>/vk/
+
+# ---- Frame rate ----
+# PEANUTS: on Android the guest's own vkQueuePresentKHR waits for the host's frame limit (vka_guest.c, hle_fpslock.c fps_limit_wait). The game steps by elapsed
+# time: on the AYN Thor (Turnip 27.0.0-R2, 2026-11-30) a 0.4 s walk moved the camera 38-42 px at 30, 60 and 120 fps and Game owned (118 fps uncapped), and
+# 20 fps matched too. Caps 20-60 pace on the 60 Hz panel; 120 needs the cap at the start (the panel goes to 120 Hz). The Switch runs 60, the default
+present_interval	display
+fps_limit	60
+fps_limit_max	120
 
 # ---- Files ----
 # subsdk0 / subsdk1 (Vulkan loader, NVIDIA driver) are replaced by the host's Vulkan layer and not loaded

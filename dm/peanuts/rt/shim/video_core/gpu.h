@@ -1,6 +1,7 @@
 // PNRT shim for Eden's video_core/gpu.h: the lifted code asks the GPU for DSModAux() and (runtime
-// 24) for guest texture readback, which this host cannot do (no texture cache): the capability is
-// not advertised and a request is refused.
+// 24) for guest texture readback. Readback is forwarded to the host's Vulkan replay
+// (PnShim::ReadbackAvailable / ReadbackSubmit in shim_readback.cpp, over vka_rb_*); without the
+// replay the capability is not advertised and a request is refused.
 #pragma once
 
 #include "video_core/dsmod/aux_routing.h"

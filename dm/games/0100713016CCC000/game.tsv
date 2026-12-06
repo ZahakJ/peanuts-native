@@ -40,11 +40,22 @@ zip_store	.assets:.bundle:.dat:.json:.resource:.ress:.metallib
 # The highest region end climbs (+3.77 GB after 7 minutes) while the live total stays flat: the SDK places each region at the bottom of the highest gap that fits (sdk+0x37c2d0 walks
 # the gaps from the top down), so new regions go above the highest live one until the top is used and only then into the holes below
 sys_resource	0x1000000
-mem_reserve	0x140000000
-mem_alias	0x118000000
+# PEANUTS: a 16 GB alias region (a 16.6 GB block) for Android, where it is address space only, with the retail pool, as Advance Wars 1+2: Re-Boot Camp (0100300012F2A000).
+# The 1 GB pool above was set before the host refused maps past the pool: on the AYN Thor (Turnip) right after the opening movies of a new game, MapPhysicalMemory was refused
+# at 0.94 GB mapped and Unity then wrote to an unmapped page of its region (SIGSEGV at main+0x986548)
+mem_reserve	0x428000000
+mem_alias	0x400000000
 mem_stack	0x10000000
-app_pool	0x40000000
+# PEANUTS: the retail application pool (was 0x40000000)
+app_pool	0xCD500000
 
 # ---- Shader split (shader_split.py; Unity Shader objects, read by unityfs.py) ----
 shader_groups	/Data/=data
 shader_note	AI: THE SOMNIUM FILES - nirvanA Initiative shaders
+# ---- Frame rate ----
+# PEANUTS: Unity 2020.3 steps by elapsed time as far as main shows (1.0.2: 519 Time.deltaTime callers, no captureFramerate; the game sets targetFrameRate only to -1 and,
+# while loading, 1000); it runs 60 fps at interval 1. No Warehouse or community entry.
+# PEANUTS: measured on the AYN Thor (Turnip 27.0.0-R2, 2026-11-30): the right-stick camera turn scales with the frame rate (about 1/3, 1/2 and 2x the 60 fps turn at
+# 20, 30 and 120), so only 60 keeps it right
+fps_modes	60
+fps_limit	60

@@ -110,11 +110,25 @@ def is_image(path):
     except (OSError, TypeError): return False
 
 
+# PEANUTS begin: direct NSP/XCI RomFS via <dir>/nsp-direct.tsv:<romfs|aoc/N>[/<subpath>] (dm/peanuts/nsp_romfs.py)
+def _nsp_resolve(path):
+    pdir = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), '..', 'peanuts')
+    if pdir not in sys.path: sys.path.insert(0, pdir)
+    import nsp_romfs
+    return nsp_romfs.resolve(path, _fd_ranges)
+# PEANUTS end
+
+
 def _resolve(path):
     p = _os.path.abspath(_os.fsdecode(path))
     if '.nup:' in p or '.nsp:' in p:
         found = _nup.resolve(p)
         if found: return _NupView(*found), ''
+    # PEANUTS begin: direct NSP/XCI RomFS manifest path
+    if 'nsp-direct.tsv:' in p:
+        found = _nsp_resolve(p)
+        if found: return found
+    # PEANUTS end
     parts = p.replace(_os.sep, '/').split('/') if _os.sep != '/' else p.split('/')   # Windows: abspath gives '\\'; the image is opened as 'C:/…/RomFS.img'
     for i, part in enumerate(parts):
         if not part.endswith('.img'): continue

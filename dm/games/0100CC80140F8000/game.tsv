@@ -28,6 +28,15 @@ zip_store	.pak:.ttf:.metallib
 # The game sets near-zero NVN depth (nvnDeviceSetDepthMode); offline pipeline bases use main0_z.
 depth_mode	zero
 fps_target	60
+# PEANUTS: the Android caps are whole vsyncs of Unreal's rhi.SyncInterval (60 / 30 / 20 / 15, measured on an AYN Thor with Turnip at game speed 0.96-1.01);
+# 45 and 40 cannot be held ("rhi.SyncInterval cannot hold 45 fps (whole vsyncs only)": 45 ran at 60, 40 between 30 and 60), so they are not offered; 15 held too but is not a rate fps_modes can list. README.md
+fps_modes	20,30,60
+# PEANUTS: Qualcomm's driver before 512.800 (512.676.53, Adreno 740): with push descriptors a SIGSEGV in the driver's descriptor writes (vulkan.adreno.so,
+# vkUpdateDescriptorSets / vkCmdPushDescriptorSetKHR) in 5 of 5 runs, within 3 minutes or at the first scene; without them no crash in 11.5 minutes, at
+# 46-60 fps (README.md). Turnip and newer Qualcomm drivers keep push descriptors. DM_VK_PUSH_DESC still overrides it
+push_desc_qcom_old	off
+# PEANUTS: cold start with async pipelines skips draws whose result the game keeps (opening map drawn white on Turnip; Qualcomm <512.800 forces DM_VK_PREWARM=0 so a seed cannot help). README.md
+recommend	any	pso_async=off
 
 # ---- Memory ----
 # Unreal Engine 4.27: as OCTOPATH TRAVELER II (0100A3501946E000/game.tsv), nninitStartup needs virtual address memory and reserves a 62 GB region for the engine. The rewriter's engine-wide rules cut the
@@ -49,3 +58,7 @@ pad_layout	full
 # The shader code archives of Newera-Switch.pak (ShaderArchive-*.ushaderbytecode), each shader LZ4-compressed (uepak.py lz4_shaders): the engine's global shaders and the game's material shaders
 shader_groups	ShaderArchive-Global-=global ShaderArchive-=game
 shader_note	TRIANGLE STRATEGY shaders
+
+# ---- Graphics ----
+# PEANUTS: Qualcomm's own driver crashes or draws this game wrong (README.md); the launcher suggests Turnip there
+recommend	driver.id=8	driver=18

@@ -32,7 +32,7 @@ std::vector<u8> ModRuntime::DecodeLzss(std::span<const u8> in) {
     u32 size{};
     std::memcpy(&size, in.data(), 4);
     std::vector<u8> out;
-    out.reserve(size);
+    out.reserve(std::min<size_t>(size, in.size() * 9)); // PNRT: 2 bytes give at most 18, so no 4 GiB reserve from a 32-bit size
     std::array<u8, 4096> ring{};
     u32 r = 0xFEE;
     size_t i = 4;
@@ -109,6 +109,8 @@ bool ModRuntime::DecodeSosXtx(std::span<const u8> raw, Image& out) {
     if (xtx == raw.end())
         return false;
     const size_t xtx_at = static_cast<size_t>(xtx - raw.begin());
+    if (raw.size() - xtx_at < 8) // PNRT: a DFvN in the last bytes has no header size to read
+        return false;
     size_t at = xtx_at + read32(xtx_at + 4);
     u32 width{}, height{}, format{}, block_height = 16;
     std::span<const u8> pixels;
@@ -116,20 +118,27 @@ bool ModRuntime::DecodeSosXtx(std::span<const u8> raw, Image& out) {
         const u64 data_size = read64(at + 8);
         const s64 data_offset = static_cast<s64>(read64(at + 16));
         const u32 type = read32(at + 24);
-        const size_t data_at = static_cast<size_t>(static_cast<s64>(at) + data_offset);
-        if (data_at + data_size > raw.size())
+        // PNRT: the data lies past the block's start and inside the file, checked without a sum
+        // that wraps: a zero or negative offset walked back (a zero size and offset looped for
+        // good) and a huge size passed the check and made a span past the buffer
+        if (data_offset <= 0 || static_cast<u64>(data_offset) > raw.size() - at)
+            break;
+        const size_t data_at = at + static_cast<size_t>(data_offset);
+        if (data_size > raw.size() - data_at)
             break;
         if (type == BlockTexture && data_size >= 0x70) {
             width = read32(data_at + 12);
             height = read32(data_at + 16);
             format = read32(data_at + 28);
-            block_height = 1u << read32(data_at + 40 + 17 * 4);
+            block_height = 1u << std::min<u32>(read32(data_at + 40 + 17 * 4), 5); // PNRT: GOB heights 1..32; a larger shift made 8 * block_height 0 (a divide by zero)
         } else if (type == BlockData) {
             pixels = std::span<const u8>(raw.data() + data_at, static_cast<size_t>(data_size));
         }
         at = data_at + static_cast<size_t>(data_size);
     }
     if (width == 0 || height == 0 || pixels.empty())
+        return false;
+    if (width > 16384 || height > 16384) // PNRT: the largest Switch texture; larger, the u32 size math wrapped
         return false;
     if (format == FormatBc1 || format == FormatBc3 || format == FormatBc7) {
         const u32 block_bytes = format == FormatBc1 ? 8u : 16u;

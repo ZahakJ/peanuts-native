@@ -12,6 +12,7 @@ Update 1.0.30000 (v655360) over the base game, SDK 20.5.8. Unity 6000.0.50f1 IL2
 | `nn::hid::GetDebugPadStates` | host, `hle_hid.c` (every game) | an `nn::diag` abort in the first frames; see [Services](#services) |
 | `shader_groups /Data/=data` | `game.tsv` | everything is under `Data/`: the player's serialized files and the `StreamingAssets` bundles |
 | No `pad_layout` (the 2D default) | `game.tsv` | A binds, B jumps, Y attacks; see [Input](#input) and [Open](#open) |
+| `push_desc_qcom_old off` <!-- PEANUTS --> | `game.tsv` | Android: brief lighting artefacts on Qualcomm's driver before 512.800 with push descriptors on; see [Tested on Android](#tested-on-android) |
 
 ## Frame rate
 
@@ -43,6 +44,33 @@ Update 1.0.30000 (v655360) over the base game, SDK 20.5.8. Unity 6000.0.50f1 IL2
 
 - From a fresh save, `DM_KEYS="f1600:A,f1900:A,f2200:A,f2500:A,f2800:A,f9400:A~1.5,f9700:LLeft~60,f9800:B~0.5*60/50,f9830:Y*60/50"` starts a new file in slot 1, plays the poem and the opening cinematic (control at about frame 9,200), binds, and walks left into the second room (its "B Jump" prompt), jumping and attacking as it goes.
 
+<!-- PEANUTS begin: Android -->
+## Tested on Android
+
+The test app with this profile only (`-PnxGames=010013C00E930000`), the pack made on a Mac from the `.nup` of the base and the update; the build IDs are the `build` row's (`main` `fc9ea4cc…`, `subsdk0` `c89c804f…`, `sdk` `e01950c5…`). The rewrite cuts nothing in `main` or `subsdk0`; `sdk` gets the SDK-wide function-matched cuts. All 2,450 shaders translate, the geometry shader among them, and pass `spirv-val` (Vulkan 1.3); the library is 5.4 MB. Of what a readiness row could ask for, it needs shader draw parameters (all 1,189 vertex modules), the geometry shader feature (1 module) and storage image writes without format (1 module) (`dm/tools/library_caps.py` on the v655360 Android library, 2,450 modules: 1,189 vertex, 1,193 pixel, 67 compute, 1 geometry); 8 modules use subgroup ballot, shuffle and vote, and none uses more than Vulkan's minimum shared memory.
+
+| Device | Driver | Readiness | Result |
+|---|---|---|---|
+| Retroid Pocket Flip 2 (Snapdragon 865, Adreno 650, 7.5 GiB, Android 13) | Turnip T30 (PurpleVK 26.3.0-devel, git-62ac221a33; package 26.3.0-T30-1.4.359; driver version 0x6802063; Vulkan 1.4.359) | passes | a new save played by hand to the first bench, the first boss and several cinematics: about 17 minutes, 60 fps median (frame time p50 16.7 ms, p95 window 18.8 ms; slowest 788 ms and 744 ms at loads), 0.03 % of frames dropped, footprint 2.04 GB peak, no crash |
+| AYN Odin 2 (Snapdragon 8 Gen 2, Adreno 740, 11.0 GiB, Android 13) | Qualcomm (Driver Build 1a285a84ae, I2991b7e11e, dated 06/04/23; compiler E031.41.03.36; driver version 0x802a4000, 512.676; Vulkan 1.3.128) | passes: no placed maps, so guest memory goes through the exported-memory alias | with `push_desc_qcom_old off`: a new save played by hand through the first boss, no artefacts: about 6 minutes, 60 fps median (frame time p50 16.67 ms, p95 window 18.0 ms), 0.06 % of frames dropped, footprint 1.46 GB peak, no crash and no `[RED]` line |
+| AYN Odin 2 | Turnip T30 (as above) | passes | the save played by hand from the first boss's bench to the first bench bought: 28.6 minutes without a break, 60 fps median (frame time p50 16.67 ms, p95 window 18.7 ms; slowest 513 ms at the first load), 0.04 % of frames dropped, footprint 2.1 GB typical and 2.36 GB peak, thermal status 0, no crash and no `[RED]` line. An earlier run of 7 minutes took in the first boss, a bench, a long pause, and sleep and wake, with the same numbers |
+
+Cinematics play at 30 fps, as the game asks, and the game at 60. Input was the Odin 2's built-in controls; the touchscreen was not used.
+
+**Push descriptors on Qualcomm's driver before 512.800.** With push descriptors on (the default), the Odin 2's Qualcomm driver showed brief lighting artefacts in play; with `DM_VK_PUSH_DESC=0` in `env-010013C00E930000.txt` the same stretch showed none, and with the line removed they came back. Turnip showed none with push descriptors on. The profile asks for `push_desc_qcom_old off` (draw and compute layouts take descriptor sets on that driver only; the log says `[auto] DM_VK_PUSH_DESC=0`), as Untitled Goose Game and Sea of Stars do ([rendering.md](../../../docs/reference/rendering.md#push-descriptors-corrupt-deferred-ubo-updates-inside-a-render-pass-on-qualcomms-driver-android)). It cost no CPU here: command recording took 2.10 ms a frame (median) both ways. The artefacts were too brief to catch in a screenshot.
+
+**Frame rate.** The game asks for 60 fps and held it on both devices and both drivers; the profile offers no cap. The game has no on-screen timer and the host has no game-speed line for it, so game speed is not measured (see Open).
+
+On the release list from 0.1.10 (`peanuts/release-titles.txt`, so in the default APK), with no readiness row. <!-- PEANUTS: on the 0.1.10 release list -->
+
+**Frame rate on an AYN Thor** (Turnip 27.0.0-R2, 120 Hz panel, 2026-11-30): the profile offers caps 30 to 120 (`present_interval display`, `fps_limit 60`, `fps_limit_max 120`, `fps_limit_min 30`). Each cap a new game from the poem to the Moss Grotto wake-up: 30 ran 29.9 fps (p50 33.4 ms), 60 ran 59.3 (16.9 ms), 120 ran 118.6 (8.4 ms); through the app, Game owned keeps the game's own interval, 60 fps here (the launcher passes `DM_PRESENT_INTERVAL=game`; checked through the app on Hollow Knight, not yet on this game; an earlier 118.5 fps reading came from a test override, not the app). Game speed: the time to the "ACT 1" card was the same at 30, 60 and 120 (123 to 124 s) and the scripted wake-up kept its timing, so the game keeps its speed; at 20 the opening cinematic took 33 % longer, so caps start at 30. <!-- PEANUTS -->
+
+**Memory.** The peak footprint was 2.04 GB on the 7.5 GiB Flip 2 and 2.36 GB on the 11.0 GiB Odin 2 (Turnip; 1.46 GB on Qualcomm's driver).
+
+**Fast Prepare.** [`shader_files.tsv`](shader_files.tsv) names the 20 of 2,118 RomFS files that hold shaders. On a Mac, a full split of 1.0.30000 (with `DM_SPLIT_FILES`) took 10.7 s and a targeted one (`DM_SPLIT_TARGETED=1`) 1.9 s; both found the same 2,450 shaders and wrote the same `shader_map.tsv`, `shader_facts.tsv`, `shader_pairs.tsv` and `pso_pairs.tsv`, byte for byte, and the targeted split's tables are the profile's.
+
+<!-- PEANUTS end -->
+
 ## Found on this game
 
 General host changes first needed here; each applies to every game:
@@ -55,4 +83,5 @@ General host changes first needed here; each applies to every game:
 
 - The pad layout disagrees: the profile has no `pad_layout` (the default `simple`, 2D) and the notes say 2D, but README.md's touch-controls paragraph does not list this game among those that start in 2D.
 - Whether it reads touch in handheld mode has not been tried.
-- The one geometry shader does not build.
+- The one geometry shader does not build. <!-- PEANUTS --> On Android it translates and passes `spirv-val` (see Tested on Android).
+- <!-- PEANUTS --> **Android, not checked.** Game speed (the game shows no timer and the host has no speed line for it); a run killed by Android and resumed; the touchscreen and remapped controls; Qualcomm's own driver on the Flip 2; phones with less than 7.5 GiB `totalMem`; areas past the first bench bought.

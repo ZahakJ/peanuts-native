@@ -2,7 +2,7 @@
 
 Owner's direction: everything on the handheld. First run sets up keys, firmware and folders (as Eden does); the home screen is a library of every game found in the game folder (NSP, XCI, .nup or dump folder); a game that is not built yet opens a sheet showing its base, update and DLC (matched by title id from the folders, or added by hand) and its companion (when the catalog has one) with one **Build** button; companion install/update/remove lives inside the game's settings, not in a separate screen.
 
-Overlay rules still apply (PEANUTS.md): new code only under `dev/peanuts/…` and `dm/peanuts/…`; upstream files get one-line `PEANUTS` hooks at listed sites. Upstream's own screens (MainActivity Home, Add game, Ondevice panel, GameSettings) stay intact; the Peanuts launcher entry becomes the library.
+Code placement (PEANUTS.md): new code under `dev/peanuts/…` and `dm/peanuts/…`, called from the listed hook sites. Upstream's own screens (MainActivity Home, Add game, Ondevice panel, GameSettings) stay intact; the Peanuts launcher entry becomes the library.
 
 ## Folders and files (on the device)
 
@@ -28,6 +28,7 @@ int  nximport_icon(const char *file, const char *title_id, const char *out_png);
 int  nximport_write_nup(const char *out_nup, const char **inputs, int n_inputs, const char *base_title_id,
                         void (*progress)(void *user, const char *step, long long done, long long total), void *user);  // base + its update + dlcs from the given NSP/XCI files → one .nup,
                         // each base and update package with its meta block (SPEC §5: main.npdm, NACP, display version; the base's icon, title and publisher; issue #158)
+int  nximport_write_nup_take(..., const NxTake *take, ...);     // the same with the player's choice: which update (all, none, one version) and which add-ons stay out (issue #867)
 int  nximport_firmware_fonts(const char *firmware_dir, const char *out_dir);   // shared fonts (FontStandard / FontNintendoExtended NCAs, bfttf XOR 0x06186249) → ttf files
 const char *nximport_last_error(void);
 ```

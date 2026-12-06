@@ -11,12 +11,14 @@ import java.util.regex.Pattern;
  * GitHubTextStyle draws. It reads the way GitHub shows a release: a line break stays a line break, a bare https address is a link. Headings, lists
  * (-, *, + and the • some authors type), numbered lists, quotes, GitHub's notes and warnings (> [!WARNING]), code, tables, bold, italic, struck text
  * and links are kept. Pictures and badges are left out (a badge repeats the name the text says), so are rules and decorative lines (---, ━━ ×✕× ━━).
+ * parseRelease keeps pictures and folded sections (&lt;details&gt;) too, for the app's own release notes. The text is whoever's who may publish: it is
+ * only ever text and styles, its length, its lines and its nesting are bounded, and what cannot be read stays as plain text.
  * No Android classes, so it runs on the JVM.
  */
 public final class GitHubText {
     private GitHubText() {}
 
-    public enum Kind { HEADING, PARAGRAPH, BULLET, NUMBER, QUOTE, ALERT, CODE, ROW }
+    public enum Kind { HEADING, PARAGRAPH, BULLET, NUMBER, QUOTE, ALERT, CODE, ROW, IMAGE, DETAILS }
     public enum Style { BOLD, ITALIC, CODE, STRIKE, LINK }
 
     /** A style over text[start, end); url for a LINK (https only) */
@@ -27,16 +29,22 @@ public final class GitHubText {
 
     /**
      * One block. level: a heading's 1 to 6, a list item's depth (0 at the top). label: a numbered item's "1.", an alert's "Warning", "head" on a
-     * table's first row. A ROW's cells are split by tabs, a CODE block keeps its lines as written
+     * table's first row. A ROW's cells are split by tabs, a CODE block keeps its lines as written. From parseRelease only: an IMAGE has its https address
+     * in url (text is its alternative text), a DETAILS its folded blocks in inside (text is its summary)
      */
     public static final class Block {
-        public final Kind kind; public final int level; public final String label, text; public final List<Span> spans;
-        Block(Kind kind, int level, String label, String text, List<Span> spans) { this.kind = kind; this.level = level; this.label = label; this.text = text; this.spans = spans; }
+        public final Kind kind; public final int level; public final String label, text, url; public final List<Span> spans; public final List<Block> inside;
+        Block(Kind kind, int level, String label, String text, List<Span> spans) { this(kind, level, label, text, spans, null, null); }
+        Block(Kind kind, int level, String label, String text, List<Span> spans, String url, List<Block> inside) {
+            this.kind = kind; this.level = level; this.label = label; this.text = text; this.spans = spans; this.url = url; this.inside = inside;
+        }
     }
 
-    private static final int MAX = 20000;   // longer notes are cut (GitHub allows 125,000 characters)
+    private static final int MAX = 130000;       // longer notes are cut (GitHub allows 125,000 characters)
+    private static final int MAX_LINE = 4000;    // a longer line, and a block of more, is plain text: no pattern runs over it
+    private static final int MAX_NEST = 8, MAX_DETAILS = 4;
     private static final Pattern FENCE = Pattern.compile(" {0,3}(```|~~~).*");
-    private static final Pattern HEADING = Pattern.compile(" {0,3}(#{1,6})\\s+(.*?)\\s*#*\\s*");
+    private static final Pattern HEADING = Pattern.compile(" {0,3}(#{1,6})\\s+(.*)");
     private static final Pattern BULLET = Pattern.compile("(\\s*)(?:[-*+]\\s+|[•◦▪‣●]\\s*)(.*)");
     private static final Pattern NUMBER = Pattern.compile("(\\s*)(\\d{1,9})([.)])\\s+(.*)");
     private static final Pattern QUOTE = Pattern.compile(" {0,3}>\\s?(.*)");
@@ -45,22 +53,102 @@ public final class GitHubText {
     private static final Pattern RULE = Pattern.compile("([-*_])(\\s*\\1){2,}");
     private static final Pattern IMAGE_LINE = Pattern.compile("(?m)^[ \\t]*(!\\[[^\\]\\n]*]\\([^)\\n]*\\)[ \\t]*)+$");
     private static final Pattern COMMENT = Pattern.compile("(?s)<!--.*?(-->|$)");
-    private static final Pattern LINK_TAG = Pattern.compile("(?is)<a\\b[^>]*?\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')[^>]*>(.*?)</a\\s*>");
-    private static final Pattern AUTOLINK = Pattern.compile("<(https://[^>\\s]+)>");
-    private static final Pattern TAG = Pattern.compile("</?[a-zA-Z][^>]*>");
+    private static final Pattern LINK_TAG = Pattern.compile("(?is)<a\\b[^<>]{0,500}?\\bhref\\s*=\\s*(?:\"([^\"<>]{0,1000})\"|'([^'<>]{0,1000})')[^<>]{0,500}>(.{0,2000}?)</a\\s*>");
+    private static final Pattern AUTOLINK = Pattern.compile("<(https://[^<>\\s]{1,1000})>");
+    private static final Pattern TAG = Pattern.compile("</?[a-zA-Z][^<>]*>");
     private static final Pattern ENTITY = Pattern.compile("&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z]{2,8});");
+    private static final Pattern IMG_TAG = Pattern.compile("(?is)<img\\b[^<>]*>");
+    private static final Pattern DETAILS = Pattern.compile("(?im)^[ \\t]*<details\\b[^<>]*>|</details\\s*>");
+    private static final Pattern SUMMARY = Pattern.compile("(?is)<summary\\b[^<>]*>(.{0,1000}?)</summary\\s*>");
     private static final String ESCAPABLE = "\\`*_[]()#+-.!<>|~{}\"'";
 
     /** The blocks of a text, in order; none for null or empty text */
-    public static List<Block> parse(String src) {
+    public static List<Block> parse(String src) { return safely(src, false); }
+
+    /** The same with its pictures (IMAGE, each after the block that held it) and its folded sections (DETAILS): the app's own release notes. Off the UI thread */
+    public static List<Block> parseRelease(String src) { return safely(src, true); }
+
+    private static List<Block> safely(String src, boolean release) {
+        if (src == null) return new ArrayList<>();
+        String s = (src.length() > MAX ? src.substring(0, MAX) : src).replace("\r\n", "\n").replace('\r', '\n');
+        try { return release ? details(COMMENT.matcher(s).replaceAll(""), 0) : blocks(s, false); }
+        catch (RuntimeException | StackOverflowError e) {   // a text made to break the patterns is still text
+            List<Block> out = new ArrayList<>();
+            if (!s.trim().isEmpty()) out.add(new Block(Kind.PARAGRAPH, 0, null, s.trim(), new ArrayList<>()));
+            return out;
+        }
+    }
+
+    /** A text with its folded sections as DETAILS blocks. One inside a code fence is code; an unclosed one goes to the end; below MAX_DETAILS they stay open */
+    private static List<Block> details(String s, int depth) {
         List<Block> out = new ArrayList<>();
-        if (src == null) return out;
-        String s = src.length() > MAX ? src.substring(0, MAX) : src;
-        String[] lines = html(s.replace("\r\n", "\n").replace('\r', '\n')).split("\n", -1);
-        Open o = new Open(out);
+        String[] lines = s.split("\n", -1);
+        Matcher m = DETAILS.matcher(s);
+        boolean[] code = fences(lines);
+        int[] starts = new int[lines.length];
+        for (int k = 1; k < lines.length; k++) starts[k] = starts[k - 1] + lines[k - 1].length() + 1;
+        int from = 0, open = 0, inner = 0, outer = 0;
+        while (depth < MAX_DETAILS && m.find()) {
+            int at = java.util.Arrays.binarySearch(starts, m.start());
+            if (code[at >= 0 ? at : -at - 2]) continue;
+            if (!m.group().startsWith("</")) {
+                if (open++ == 0) { outer = m.start(); inner = m.end(); }
+            } else if (open > 0 && --open == 0) {
+                out.addAll(blocks(s.substring(from, outer), true));
+                fold(out, s.substring(inner, m.start()), depth);
+                from = m.end();
+            }
+        }
+        if (open > 0) {
+            out.addAll(blocks(s.substring(from, outer), true));
+            fold(out, s.substring(inner), depth);
+        } else out.addAll(blocks(s.substring(from), true));
+        return out;
+    }
+
+    private static void fold(List<Block> out, String body, int depth) {
+        String title = "Details";
+        Matcher t = SUMMARY.matcher(body);
+        if (t.find()) {
+            List<Block> words = blocks(t.group(1), false);
+            if (!words.isEmpty() && !words.get(0).text.isEmpty()) title = words.get(0).text.replace('\n', ' ');
+            body = body.substring(0, t.start()) + body.substring(t.end());
+        }
+        List<Block> inside = details(body, depth + 1);
+        if (!inside.isEmpty()) out.add(new Block(Kind.DETAILS, depth, null, title, new ArrayList<>(), null, inside));
+    }
+
+    /** Which lines are inside a code fence */
+    private static boolean[] fences(String[] lines) {
+        boolean[] in = new boolean[lines.length];
+        String open = null;
+        for (int k = 0; k < lines.length; k++) {
+            String t = lines[k].trim();
+            if (open == null && (t.startsWith("```") || t.startsWith("~~~"))) { open = t.substring(0, 3); in[k] = true; continue; }
+            in[k] = open != null;
+            if (open != null && t.startsWith(open)) open = null;
+        }
+        return in;
+    }
+
+    private static List<Block> blocks(String src, boolean pictures) {
+        List<Block> out = new ArrayList<>();
+        String[] raw = src.split("\n", -1);
+        boolean[] asWritten = fences(raw);
+        StringBuilder read = new StringBuilder(), part = new StringBuilder();   // code stays as written, HTML is read in the rest
+        for (int k = 0; k < raw.length; k++) {
+            if (!asWritten[k]) { part.append(raw[k]).append('\n'); continue; }
+            read.append(html(part.toString(), pictures)).append(raw[k]).append('\n');
+            part.setLength(0);
+        }
+        String[] lines = read.append(html(part.toString(), pictures)).toString().split("\n", -1);
+        Open o = new Open(out, pictures);
+        java.util.ArrayDeque<Integer> items = new java.util.ArrayDeque<>();   // the indents of the open list items
         for (int k = 0; k < lines.length; k++) {
             String line = lines[k], t = line.trim();
             Matcher m;
+            if (line.length() > MAX_LINE) { o.flush(); items.clear(); o.start(Kind.PARAGRAPH, 0, null, t); o.flush(); continue; }
+            if (!t.isEmpty() && indent(line) < 2 && !BULLET.matcher(line).matches() && !NUMBER.matcher(line).matches()) items.clear();
             if ((m = FENCE.matcher(line)).matches()) {   // code, as written, up to its closing fence
                 o.flush();
                 List<String> code = new ArrayList<>();
@@ -92,9 +180,9 @@ public final class GitHubText {
                 else o.start(Kind.QUOTE, 0, null, q);
                 continue;
             }
-            if ((m = HEADING.matcher(line)).matches()) { o.flush(); o.start(Kind.HEADING, m.group(1).length(), null, m.group(2)); o.flush(); continue; }
-            if ((m = BULLET.matcher(line)).matches()) { o.flush(); o.start(Kind.BULLET, depth(m.group(1)), null, m.group(2).trim()); continue; }
-            if ((m = NUMBER.matcher(line)).matches()) { o.flush(); o.start(Kind.NUMBER, depth(m.group(1)), m.group(2) + m.group(3), m.group(4).trim()); continue; }
+            if ((m = HEADING.matcher(line)).matches()) { o.flush(); o.start(Kind.HEADING, m.group(1).length(), null, title(m.group(2))); o.flush(); continue; }
+            if ((m = BULLET.matcher(line)).matches()) { o.flush(); o.start(Kind.BULLET, depth(m.group(1), items), null, m.group(2).trim()); continue; }
+            if ((m = NUMBER.matcher(line)).matches()) { o.flush(); o.start(Kind.NUMBER, depth(m.group(1), items), m.group(2) + m.group(3), m.group(4).trim()); continue; }
             if ((o.kind == Kind.BULLET || o.kind == Kind.NUMBER) && indent(line) >= 2) { o.line(t); continue; }   // the item's next line
             if (o.kind != Kind.PARAGRAPH) { o.flush(); o.start(Kind.PARAGRAPH, 0, null, t); continue; }
             o.line(t);
@@ -128,9 +216,12 @@ public final class GitHubText {
                 case QUOTE: b.append("> "); break;
                 case ALERT: b.append('[').append(x.label).append("] "); break;
                 case ROW: b.append("head".equals(x.label) ? "|! " : "| "); break;
+                case IMAGE: b.append("[picture ").append(x.url).append("] "); break;
+                case DETAILS: b.append("[+] "); break;
                 default: break;
             }
             b.append(x.kind == Kind.ROW ? x.text.replace("\t", " | ") : x.text);
+            if (x.inside != null) b.append("\n  ").append(outline(x.inside).replace("\n", "\n  "));
         }
         return b.toString();
     }
@@ -140,8 +231,9 @@ public final class GitHubText {
     /** The block being read: its lines go into text until flush() makes a Block of it */
     private static final class Open {
         final List<Block> out;
+        final boolean pictures;
         Kind kind; int level; String label; StringBuilder text;
-        Open(List<Block> out) { this.out = out; }
+        Open(List<Block> out, boolean pictures) { this.out = out; this.pictures = pictures; }
 
         void start(Kind k, int lv, String lb, String first) { kind = k; level = lv; label = lb; text = new StringBuilder(first); }
 
@@ -150,17 +242,19 @@ public final class GitHubText {
 
         void flush() {
             if (kind == null) return;
-            Block b = block(kind, level, label, text.toString());
+            List<String[]> images = pictures ? new ArrayList<>() : null;
+            Block b = block(kind, level, label, text.toString(), images);
             if (b != null) out.add(b);
+            if (images != null) for (String[] im : images) out.add(new Block(Kind.IMAGE, 0, null, im[1], new ArrayList<>(), im[0], null));
             kind = null; text = null;
         }
     }
 
     /** A block of Markdown text, its inline styles read; null when nothing is left to show (a paragraph of pictures). An alert keeps its label alone */
-    private static Block block(Kind kind, int level, String label, String md) {
+    private static Block block(Kind kind, int level, String label, String md, List<String[]> images) {
         StringBuilder t = new StringBuilder();
         List<Span> spans = new ArrayList<>();
-        inline(md, t, spans);
+        inline(md, t, spans, images, 0);
         int from = 0, to = t.length();
         while (from < to && Character.isWhitespace(t.charAt(from))) from++;
         while (to > from && Character.isWhitespace(t.charAt(to - 1))) to--;
@@ -208,8 +302,8 @@ public final class GitHubText {
 
     /** A rule (---, ***) or a line drawn of symbols only (━━━━ ×✕× ━━━━): nothing to read */
     private static boolean rule(String t) {
+        if (t.length() < 3 || t.length() > 200) return false;
         if (RULE.matcher(t).matches()) return true;
-        if (t.length() < 3) return false;
         for (int i = 0; i < t.length(); ) {
             int cp = t.codePointAt(i);
             if (Character.isLetterOrDigit(cp) || Character.getType(cp) == Character.OTHER_SYMBOL && cp > 0x2BFF) return false;   // words, or an emoji
@@ -220,44 +314,81 @@ public final class GitHubText {
 
     private static int indent(String line) { int k = 0; while (k < line.length() && line.charAt(k) == ' ') k++; return k; }
 
-    /** Two spaces (or a tab) a level, as GitHub nests lists */
-    private static int depth(String ws) { return Math.min(4, ws.replace("\t", "    ").length() / 2); }
+    /** A heading's words without the hashes that may close it */
+    private static String title(String s) {
+        int e = s.length();
+        while (e > 0 && Character.isWhitespace(s.charAt(e - 1))) e--;
+        int h = e;
+        while (h > 0 && s.charAt(h - 1) == '#') h--;
+        return s.substring(0, h).trim();
+    }
+
+    /** A list item's depth: one more than the open item it is indented under by two or more (lists indent by two, three or four) */
+    private static int depth(String ws, java.util.ArrayDeque<Integer> items) {
+        int w = ws.replace("\t", "    ").length();
+        while (!items.isEmpty() && w < items.peek()) items.pop();
+        if (items.isEmpty() || w >= items.peek() + 2) items.push(w);
+        return Math.min(4, items.size() - 1);
+    }
 
     // ---- HTML ----
 
     /** The HTML GitHub allows in notes, as the Markdown it stands for: links, bold, code, headings, lists, line breaks. Pictures and badges go, any
      *  other tag goes and keeps its text */
-    private static String html(String s) {
+    private static String html(String s, boolean pictures) {
         s = COMMENT.matcher(s).replaceAll("");
-        s = links(s);
+        s = links(s, pictures);
         s = AUTOLINK.matcher(s).replaceAll("[$1]($1)");
-        s = s.replaceAll("(?i)<br\\s*/?>", "\n").replaceAll("(?is)<img\\b[^>]*>", "");
-        for (int n = 1; n <= 6; n++) s = s.replaceAll("(?i)<h" + n + "\\b[^>]*>", "\n\n" + "#".repeat(n) + " ");
+        s = s.replaceAll("(?i)<br\\s*/?>", "\n");
+        s = pictures ? images(s) : IMG_TAG.matcher(s).replaceAll("");
+        for (int n = 1; n <= 6; n++) s = s.replaceAll("(?i)<h" + n + "\\b[^<>]*>", "\n\n" + "#".repeat(n) + " ");
         s = s.replaceAll("(?i)</h[1-6]\\s*>", "\n\n")
-                .replaceAll("(?i)</?(?:b|strong)(?:\\s[^>]*)?>", "**")
-                .replaceAll("(?i)</?(?:i|em)(?:\\s[^>]*)?>", "*")
-                .replaceAll("(?i)</?(?:code|kbd|tt)(?:\\s[^>]*)?>", "`")
-                .replaceAll("(?i)</?(?:del|s|strike)(?:\\s[^>]*)?>", "~~")
-                .replaceAll("(?i)<summary\\b[^>]*>", "\n\n**").replaceAll("(?i)</summary\\s*>", "**\n\n")
-                .replaceAll("(?i)<li\\b[^>]*>", "\n- ")
-                .replaceAll("(?i)<hr\\b[^>]*>", "\n\n---\n\n")
-                .replaceAll("(?i)</?(?:p|div|details|ul|ol|li|table|thead|tbody|tr|blockquote|center|section)\\b[^>]*>", "\n\n");
+                .replaceAll("(?i)</?(?:b|strong)(?:\\s[^<>]*)?>", "**")
+                .replaceAll("(?i)</?(?:i|em)(?:\\s[^<>]*)?>", "*")
+                .replaceAll("(?i)</?(?:code|kbd|tt)(?:\\s[^<>]*)?>", "`")
+                .replaceAll("(?i)</?(?:del|s|strike)(?:\\s[^<>]*)?>", "~~")
+                .replaceAll("(?i)<summary\\b[^<>]*>", "\n\n**").replaceAll("(?i)</summary\\s*>", "**\n\n")
+                .replaceAll("(?i)<li\\b[^<>]*>", "\n- ")
+                .replaceAll("(?i)<hr\\b[^<>]*>", "\n\n---\n\n")
+                .replaceAll("(?i)</?(?:p|div|details|ul|ol|li|table|thead|tbody|tr|blockquote|center|section)\\b[^<>]*>", "\n\n");
         s = TAG.matcher(s).replaceAll("");
-        s = IMAGE_LINE.matcher(entities(s)).replaceAll("");   // a line of pictures only: a paragraph break
+        s = entities(s);
+        if (!pictures) s = IMAGE_LINE.matcher(s).replaceAll("");   // a line of pictures only: a paragraph break
         return s.replaceAll("(?<=\\S)[ \\t]{2,}(?=\\S)", " ");   // the gap a dropped badge leaves
     }
 
     /** &lt;a href="u"&gt;words&lt;/a&gt; → [words](u); a link around a picture only (a badge) goes */
-    private static String links(String s) {
+    private static String links(String s, boolean pictures) {
         Matcher m = LINK_TAG.matcher(s);
         StringBuffer b = new StringBuffer();   // appendReplacement's StringBuilder overload is API 34; minSdk is 33
         while (m.find()) {
             String url = m.group(1) != null ? m.group(1) : m.group(2);
-            String words = TAG.matcher(m.group(3).replaceAll("(?is)<img\\b[^>]*>", "")).replaceAll("").trim();
-            m.appendReplacement(b, Matcher.quoteReplacement(words.isEmpty() ? "" : "[" + words.replace("]", "\\]") + "](" + url.trim().replace(" ", "%20") + ")"));
+            String words = TAG.matcher(IMG_TAG.matcher(m.group(3)).replaceAll("")).replaceAll("").trim();
+            StringBuilder kept = new StringBuilder();   // a linked picture is kept as the picture
+            if (pictures) for (Matcher i = IMG_TAG.matcher(m.group(3)); i.find(); ) kept.append(i.group());
+            m.appendReplacement(b, Matcher.quoteReplacement(kept + (words.isEmpty() ? "" : "[" + words.replace("]", "\\]") + "](" + url.trim().replace(" ", "%20") + ")")));
         }
         m.appendTail(b);
         return b.toString();
+    }
+
+    /** &lt;img src="u" alt="a"&gt; → ![a](u); one without an https address goes */
+    private static String images(String s) {
+        Matcher m = IMG_TAG.matcher(s);
+        StringBuffer b = new StringBuffer();
+        while (m.find()) {
+            String src = attr(m.group(), "src"), alt = attr(m.group(), "alt");
+            m.appendReplacement(b, Matcher.quoteReplacement(src == null || !src.startsWith("https://") ? ""
+                    : "![" + (alt == null ? "" : alt.replaceAll("[\\[\\]\n]", " ")) + "](" + src.replace(")", "%29").replace(" ", "%20") + ")"));
+        }
+        m.appendTail(b);
+        return b.toString();
+    }
+
+    private static String attr(String tag, String name) {
+        Matcher m = Pattern.compile("(?is)\\b" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))").matcher(tag);
+        if (!m.find()) return null;
+        return (m.group(1) != null ? m.group(1) : m.group(2) != null ? m.group(2) : m.group(3)).trim();
     }
 
     private static String entities(String s) {
@@ -295,8 +426,12 @@ public final class GitHubText {
     // ---- Inline ----
 
     /** Inline Markdown of s appended to t as text, its styles into spans (positions in t) */
-    static void inline(String s, StringBuilder t, List<Span> spans) {
+    static void inline(String s, StringBuilder t, List<Span> spans) { inline(s, t, spans, null, 0); }
+
+    /** The same; the pictures met go to images as { https address, alternative text }, or are left out when it is null */
+    private static void inline(String s, StringBuilder t, List<Span> spans, List<String[]> images, int nest) {
         int i = 0, n = s.length();
+        if (n > MAX_LINE || nest > MAX_NEST) { t.append(s); return; }
         while (i < n) {
             char c = s.charAt(i);
             if (c == '\\' && i + 1 < n && ESCAPABLE.indexOf(s.charAt(i + 1)) >= 0) { t.append(s.charAt(i + 1)); i += 2; continue; }
@@ -313,15 +448,25 @@ public final class GitHubText {
                 i += run;
                 continue;
             }
-            if (c == '!' && i + 1 < n && s.charAt(i + 1) == '[') {   // a picture: left out
+            if (c == '!' && i + 1 < n && s.charAt(i + 1) == '[') {   // a picture: left out, or kept for after this block
                 int[] l = link(s, i + 1);
-                if (l != null) { i = l[3]; continue; }
+                if (l != null) {
+                    String url = s.substring(l[1], l[2]).trim();
+                    if (url.startsWith("<") && url.endsWith(">")) url = url.substring(1, url.length() - 1);
+                    if (images != null && url.startsWith("https://") && url.length() > 8) {
+                        StringBuilder alt = new StringBuilder();
+                        inline(s.substring(i + 2, l[0]), alt, new ArrayList<>(), null, nest + 1);
+                        images.add(new String[] {url, alt.toString().trim()});
+                    }
+                    i = l[3];
+                    continue;
+                }
             }
             if (c == '[') {
                 int[] l = link(s, i);
                 if (l != null) {
                     int st = t.length(), had = spans.size();
-                    inline(s.substring(i + 1, l[0]), t, spans);
+                    inline(s.substring(i + 1, l[0]), t, spans, images, nest + 1);
                     for (int k = spans.size() - 1; k >= had; k--) if (spans.get(k).style == Style.LINK) spans.remove(k);   // the link's own address in its words: one link
                     String url = s.substring(l[1], l[2]).trim();
                     if (url.startsWith("<") && url.endsWith(">")) url = url.substring(1, url.length() - 1);
@@ -344,7 +489,7 @@ public final class GitHubText {
                 int close = closing(s, i + 2, String.valueOf(c) + c);
                 if (close > i + 2) {
                     int st = t.length();
-                    inline(s.substring(i + 2, close), t, spans);
+                    inline(s.substring(i + 2, close), t, spans, images, nest + 1);
                     spans.add(new Span(c == '~' ? Style.STRIKE : Style.BOLD, st, t.length(), null));
                     i = close + 2;
                     continue;
@@ -354,7 +499,7 @@ public final class GitHubText {
                 int close = closing(s, i + 1, String.valueOf(c));
                 if (close > i + 1) {
                     int st = t.length();
-                    inline(s.substring(i + 1, close), t, spans);
+                    inline(s.substring(i + 1, close), t, spans, images, nest + 1);
                     spans.add(new Span(Style.ITALIC, st, t.length(), null));
                     i = close + 1;
                     continue;

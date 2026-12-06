@@ -210,6 +210,9 @@ static void force_init(void) {
         }
 }
 static void *force_lookup(const char *name) {
+#ifdef PN_AMIIBO   // PEANUTS: a game the player turned amiibo on for (PN_AMIIBO=1) gets dm/peanuts/peanuts_amiibo.c's nfc and nfp in place of hle_sdk16.c's; NULL for any other
+    { void *peanuts_amiibo_force(const char *), *hlecount_wrap(const char *, const char *, void *); void *p = peanuts_amiibo_force(name); if (p) return hlecount_wrap("FORCE", name, p); }
+#endif
     if (!g_fmask) return NULL;
     for (unsigned j = sym_hash(name) & g_fmask; g_fidx[j]; j = (j + 1) & g_fmask) {
         unsigned i = g_fidx[j] - 1;
@@ -934,6 +937,7 @@ static void pac_patch_text(module_t *m) {
 // the modules' spans (the sizes map_image computes) and each image is placed at the next cursor, so the layout is the console's up to the patch area each module carries.
 // DM_MODULE_ARENA=0: separate mappings, as before
 static uint8_t *g_arena, *g_arena_cur, *g_arena_end;
+static int g_arena_shared;   // the arena is a memfd mapped PROT_NONE (a run with a hook module, hook_pack below): a module's pages are opened, not mapped again
 #define ARENA_TAIL ((size_t)1 << 20)   // PEANUTS
 static uint8_t *g_tail, *g_tail_end;   // PEANUTS: the arena's pages after the last module
 // PEANUTS: the next size bytes (whole 16 KiB pages) after the last module, readable, writable and zero, or NULL (no arena, or its tail is used up)
@@ -943,6 +947,59 @@ void *dm_module_arena_tail(size_t size) {
     if (p == MAP_FAILED) return NULL;
     g_tail += size; return p;
 }
+// PEANUTS begin: a run with an exlaunch-style hook module (dm.h g_hook_pack). The test is ModdedBuild.exlaunchWarning's: a module a mod supplied (pack.tsv's mod_build
+// rows; main never counts) whose bytes hold "exlaunch" or "exl::" in any case, or a subsdk9 from a mod (exlaunch's own default). Only such a run changes; every other
+// pack maps and answers exactly as before
+int g_hook_pack; uint8_t *g_rtld; static char g_hook_name[32];
+// The profile's own module list (game.tsv modules row, copied into the pack), for the subsdk9 test below; 1 when it names subsdk9, 0 when it does not, -1 when there is no list to read
+static int profile_has(const char *dir, const char *name) {
+    char path[1100], line[512]; snprintf(path, sizeof path, "%s/game.tsv", dir);
+    FILE *f = fopen(path, "r"); if (!f) return -1;
+    int r = -1; size_t nl = strlen(name);
+    while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, "modules\t", 8)) continue;
+        r = 0;
+        for (char *t = strtok(line + 8, " \t\r\n"); t; t = strtok(NULL, " \t\r\n")) if (strlen(t) == nl && !strcmp(t, name)) r = 1;
+        break;
+    }
+    fclose(f); return r;
+}
+static int hook_pack(const char *dir, const char **mdir, const char **names, int n) {
+    char path[1100], line[256], name[32]; snprintf(path, sizeof path, "%s/pack.tsv", dir);
+    FILE *f = fopen(path, "r"); if (!f) return 0;
+    int hit = 0;
+    while (!hit && fgets(line, sizeof line, f)) {
+        if (sscanf(line, "mod_build\t%31[^=]=", name) != 1 || !strcmp(name, "main")) continue;
+        for (int i = 0; i < n && !hit; i++) {
+            if (strcmp(names[i], name)) continue;
+            // ModdedBuild.exlaunchWarning counts subsdk9 without a marker only when the profile had none (the mod added it); a mod that replaces the game's own subsdk9 needs the marker
+            if (!(hit = !strcmp(name, "subsdk9") && !profile_has(dir, name))) {
+                snprintf(path, sizeof path, "%s/%s.patched.bin", mdir[i], name);
+                size_t sz; uint8_t *b = slurp(path, &sz);
+                for (size_t k = 0; k + 5 <= sz && !hit; k++)
+                    hit = (b[k] | 0x20) == 'e' && (!strncasecmp((char *)b + k, "exl::", 5) || (k + 8 <= sz && !strncasecmp((char *)b + k, "exlaunch", 8)));
+                free(b);
+            }
+            if (hit) {
+                snprintf(g_hook_name, sizeof g_hook_name, "%s", name);
+                LOG("%s comes from a mod and is an exlaunch-style hook module: shared module memory for its hooks, a stand-in rtld before main", name);
+                if (getpagesize() != 4096) LOG("[RED] host pages are %d bytes: exlaunch writes its hooks through 4 KiB views, which cannot be mapped here, so the hooks will not take effect (hook modules need a 4 KiB-page device)", getpagesize());
+            }
+        }
+    }
+    fclose(f); return hit;
+}
+// The stand-in rtld (dm.h g_rtld). exlaunch's FindModules walks svcQueryMemory up from address 0, takes the first code / read-only / data triple for rtld and the next for
+// main, and asserts both. The host has no rtld, so three pages before main play it: code (the entry word and a MOD0 header with no tables: exlaunch only records where it
+// is), read-only (the module path "rtld", which exlaunch's log prints) and data. svcQueryMemory reports them as a module (hle_svc.c)
+static void rtld_standin(uint8_t *p) {
+    static const uint32_t code[] = {0, 8, 0x30444f4d /* "MOD0" */}, path[] = {0, 4};
+    if (mprotect(p, 3 * RTLD_PAGE, PROT_READ | PROT_WRITE)) die("stand-in rtld mprotect");
+    memcpy(p, code, sizeof code); memcpy(p + RTLD_PAGE, path, sizeof path); memcpy(p + RTLD_PAGE + sizeof path, "rtld", 4);
+    if (mprotect(p, RTLD_PAGE, PROT_READ | PROT_EXEC) || mprotect(p + RTLD_PAGE, RTLD_PAGE, PROT_READ)) die("stand-in rtld mprotect");
+    g_rtld = p;
+}
+// PEANUTS end
 static uint64_t fpslocker_reserve(module_t *m, uint64_t size);
 static size_t module_span(module_t *m, const char *dir) {   // what map_image maps for m, before it runs
     char path[1024]; snprintf(path, sizeof path, "%s/%s.patched.bin", dir, m->name);
@@ -951,11 +1008,17 @@ static size_t module_span(module_t *m, const char *dir) {   // what map_image ma
     return fpslocker_reserve(m, image) + (m->patch_off < 0 ? (size_t)-m->patch_off : 0);
 }
 static void arena_reserve(module_t *mods, int n, const char *dir) {
-    const char *e = getenv("DM_MODULE_ARENA"); if (e && !strcmp(e, "0")) return;
+    const char *e = getenv("DM_MODULE_ARENA"); if (e && !strcmp(e, "0")) { if (g_hook_pack) { g_hook_pack = 0; LOG("[RED] DM_MODULE_ARENA=0: no shared module memory, the hook module's hooks do not take effect"); } return; }   // PEANUTS: the hook-pack part
     size_t total = 0; for (int i = 0; i < n; i++) total += module_span(&mods[i], dir);
     // PEANUTS: 1 MiB more after the last module, for a companion's helper code (dm_module_arena_tail): with the modules back to back and other mappings
     // on both sides of the arena, no other page within a branch's reach of main is free (Pokemon Sword: main first, three modules after it)
-    uint8_t *a = mmap(NULL, total + ARENA_TAIL, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    // PEANUTS: a run with a hook module: the arena is a memfd, so code can get a second, writable view (svcMapProcessMemory), and the stand-in rtld comes first
+    uint8_t *a = g_hook_pack ? plat_mem_reserve_shared(3 * RTLD_PAGE + total + ARENA_TAIL) : NULL;
+    if (a) { g_arena_shared = 1; rtld_standin(a); a += 3 * RTLD_PAGE; }
+    else {   // PEANUTS: no shared memory: the old private arena
+        if (g_hook_pack) { g_hook_pack = 0; LOG("[RED] no shared memory for the hook module (memfd or its executable mapping refused): the run goes on as a run without one, and its hooks do not take effect"); }
+        a = mmap(NULL, total + ARENA_TAIL, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    }
     if (a == MAP_FAILED) { LOG("[RED] module arena of %#zx bytes not reserved: modules mapped apart", total); return; }
     g_arena = g_arena_cur = a; g_arena_end = a + total; g_tail = g_arena_end; g_tail_end = g_tail + ARENA_TAIL;
     LOG("module arena %p +%#zx: %d modules back to back in load order", a, total, n);
@@ -966,7 +1029,8 @@ static void arena_reserve(module_t *mods, int n, const char *dir) {
 static uint8_t *module_mmap(const char *name, size_t len, int nro) {   // the next len bytes of the arena, or a mapping of their own without one
     if (!g_arena || nro) return mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (g_arena_cur + len > g_arena_end) die("%s: %#zx bytes do not fit in the module arena (%#zx left)", name, len, (size_t)(g_arena_end - g_arena_cur));
-    uint8_t *p = mmap(g_arena_cur, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+    uint8_t *p = g_arena_shared ? (mprotect(g_arena_cur, len, PROT_READ | PROT_WRITE) ? MAP_FAILED : g_arena_cur)
+                                : mmap(g_arena_cur, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);   // PEANUTS: a hook pack's arena is opened, not mapped again
     if (p != MAP_FAILED) g_arena_cur += len;
     return p;
 }
@@ -1201,6 +1265,8 @@ void load_modules(const char *dir, const char **names, int n) {
     }
     plat_slots_init();
 #if PLAT_ANDROID
+    g_hook_pack = hook_pack(dir, mdir, names, n);   // PEANUTS: a hook module changes the arena (see hook_pack)
+    if (g_hook_pack) for (int i = 0; i < n; i++) g_mod[i].hook = !strcmp(g_mod[i].name, g_hook_name);   // PEANUTS
     arena_reserve(g_mod, n, dir);   // PEANUTS: module arena (see above)
 #endif
     for (int i = 0; i < n; i++) {
@@ -1224,6 +1290,8 @@ void load_modules(const char *dir, const char **names, int n) {
                              tm / 1e6, tp / 1e6, tg / 1e6, tr / 1e6, (now_ns() - t0) / 1e6);
 }
 
+// PEANUTS: hle_svc.c's; units linked without it (host unit tests) take this one, which has no views to check
+__attribute__((weak)) void svc_hook_views_check(void) {}
 // Plays the role of rtld's InitModules (rtld+0x830): call each module's DT_INIT in forward order of the load list.
 // The timing is decided by nn::init::Start: after nninitStartup and _init_libc2, before nnMain (the 4th argument callback of Start).
 void run_module_inits(void) {
@@ -1244,5 +1312,6 @@ void run_module_inits(void) {
         if (!m->init || m->nro) continue;   // an NRO's init runs when the game loads it (hle_ro.c)
         LOG("%s: DT_INIT +%#llx (init_array %llu entries)", m->name, m->init, m->init_arraysz / 8);
         ((void (*)(void))(m->base + m->init))();
+        if (g_hook_pack) svc_hook_views_check();   // PEANUTS: a hook module writes its hooks in its init, through views it may keep (hle_svc.c)
     }
 }

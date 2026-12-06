@@ -50,6 +50,7 @@ public final class BottomScreen {
         boolean queued;                 // to build: it waits in the build queue (its state is its place, in the cover's quiet pill)
         Runnable primary, second;       // A and Y, null if none
         String primaryLabel = "", secondLabel = "";
+        Runnable together;              // ready, its main imports nn::ldn: Peanuts Local's Play together, a touch button of its own (T2), null if none
         int primaryIcon;
     }
 
@@ -81,7 +82,7 @@ public final class BottomScreen {
     private static final class Launch {
         String titleId, name;
         Bitmap icon;
-        boolean companion, lostFocus;   // companion: the start page shows
+        boolean page, lostFocus;   // page: the start page shows
         String said;                    // loading, playing, shown, free, none, stopped
     }
 
@@ -93,6 +94,7 @@ public final class BottomScreen {
     private static boolean watching, started, resumed;
     private static Runnable openSettings;   // null off Home
     private static Card card;
+    private static String focused;          // the game whose card shows, or comes once the D-pad rests (focus); null: none
     private static BuildInfo building;
     private static Explain explain;   // Settings: what the focus is on
     private static long lastExplainAt;
@@ -140,6 +142,7 @@ public final class BottomScreen {
         decor.getViewTreeObserver().addOnWindowFocusChangeListener(f -> {
             if (a != owner) return;
             ownerFocused = f;
+            rooms();   // a dialog (the Play together sheet browses itself): no rooms browsed for the card meanwhile
             Launch l = launch;
             if (l != null) {   // the start page is not dimmed
                 if (!f) { l.lostFocus = true; UI.removeCallbacks(launchDialog); UI.postDelayed(launchDialog, LAUNCH_DIALOG_MS); }
@@ -160,10 +163,10 @@ public final class BottomScreen {
     }
 
     /** Off Home (Settings, a game's page): the logo */
-    static void page(Activity a) {
+    public static void page(Activity a) {
         if (a != owner) return;
         openSettings = null;
-        card = null; building = null; explain = null;
+        card = null; focused = null; building = null; explain = null;
         show();
     }
 
@@ -187,7 +190,28 @@ public final class BottomScreen {
         if (rested) pendingExplain.run(); else UI.postDelayed(pendingExplain, 90);
     }
 
+    private static Explain pageExplain;   // what a page of the app over Home (UpdatePage) says here
+
+    /** A page of the app over Home (AppScreens): what its focus does, on this display; null: the logo again */
+    static void pageExplain(Explain e) {
+        pageExplain = e;
+        UI.post(BottomScreen::show);
+    }
+
     static boolean showing() { return panel != null && panel.isShowing(); }
+
+    /**
+     * Whether Home has a bottom screen for the chosen game's card: Bottom screen on, the device's own second screen there and on, and no game on it. Without
+     * one (a phone, a tablet, the Thor with its second screen off, or a TV) Row and Carousel show the game's facts at its cover (Library, the one-screen rule)
+     */
+    static boolean twoScreens(Activity a) {
+        if (a == null || !PeanutsPrefs.bottomScreen(a)) return false;
+        Display d = secondDisplay(a);
+        return d != null && on(d) && d.getDisplayId() != activeGameDisplay;
+    }
+
+    /** Home is drawn again when the answer of twoScreens may have changed (its render skips what did not change) */
+    private static void screensChanged() { UI.post(Library::screensChanged); }
 
     static boolean settings() {
         if (!showing() || openSettings == null || launch != null || setup) return false;
@@ -197,14 +221,19 @@ public final class BottomScreen {
 
     /** A cover got focus; while the D-pad is held, only the one it stops on is shown */
     static void focus(Card c, BuildInfo b) {
+        if (c != null) GameArt.focus(c.titleId);   // the Game art theme shows the game in focus, on one screen too
         if (c == null || owner == null || launch != null) return;
         if (pendingCard != null) UI.removeCallbacks(pendingCard);
         long now = SystemClock.uptimeMillis();
         boolean rested = now - lastCardAt > 250;
         lastCardAt = now;
+        focused = c.titleId;
         pendingCard = () -> { pendingCard = null; setup = false; card = c; building = c.kind == Card.K_BUILDING ? b : null; show(); };
         if (rested) pendingCard.run(); else UI.postDelayed(pendingCard, 90);
     }
+
+    /** Whether this game's card shows, or comes once the D-pad rests on its cover (Library: a card made again once its Play together is known) */
+    static boolean shows(String titleId) { return titleId.equals(focused); }
 
     /** The shown card's total play time read again (Library.playTimesAgain, Home's resume after a game): its line is written again when it changed */
     static void playTime(String titleId, dev.peanuts.launch.PlayLedger.Entry e) {
@@ -227,11 +256,26 @@ public final class BottomScreen {
         }
     }
 
+    /** The first-run setup (SetupPage): its step explained on this display; null: the setup is over */
+    static void setup(Activity a, Explain e) {
+        if (a != owner) return;
+        if (pendingCard != null) { UI.removeCallbacks(pendingCard); pendingCard = null; }
+        card = null; building = null;
+        setup = e != null;
+        if (e == null && explain != null && explain.key instanceof String && ((String) explain.key).startsWith("setup:")) explain = null;
+        else if (e != null) {
+            Explain was = explain;
+            explain = e;
+            if (was != null && e.key.equals(was.key) && showing() && panel.page() == BottomPanel.EXPLAIN) { panel.showExplain(e); return; }   // the same step: in place
+        }
+        show();
+    }
+
     /** Nothing focused: the logo; first run without the Settings hint */
     static void idle(boolean firstRun) {
         setup = firstRun;
         if (pendingCard != null) { UI.removeCallbacks(pendingCard); pendingCard = null; }
-        card = null; building = null;
+        card = null; focused = null; building = null;
         show();
     }
 
@@ -251,14 +295,15 @@ public final class BottomScreen {
 
     // ---- Play ----
 
-    /** Library.play, before the launch. With a companion the cover grows into the start page; without, the card stays */
-    static void launching(String titleId, String name, Bitmap icon, boolean companion) {
+    /** Library.play, before the launch. When the game shows its start page here (its companion, or its cover while its start screen waits) the cover grows into it; else the card stays */
+    static void launching(String titleId, String name, Bitmap icon, boolean page) {
         if (!showing() || !started) return;
         Launch l = new Launch();
-        l.titleId = titleId; l.name = name; l.icon = icon; l.companion = companion;
+        l.titleId = titleId; l.name = name; l.icon = icon; l.page = page;
         launch = l;
+        rooms();
         if (pendingCard != null) { UI.removeCallbacks(pendingCard); pendingCard = null; }
-        if (companion) { panel.dim(false); panel.showLaunch(titleId, name, icon, "Starting the game"); }
+        if (page) { panel.dim(false); panel.showLaunch(titleId, name, icon, "Starting the game"); }
         UI.removeCallbacks(launchStuck);
         UI.postDelayed(launchStuck, LAUNCH_STUCK_MS);
     }
@@ -326,7 +371,7 @@ public final class BottomScreen {
             int previous = activeGameDisplay;
             activeGameDisplay = "stopped".equals(state) || "away".equals(state)
                     ? Display.INVALID_DISPLAY : i.getIntExtra("game_display", Display.INVALID_DISPLAY);
-            if (previous != activeGameDisplay) show();
+            if (previous != activeGameDisplay) { show(); screensChanged(); }
             Launch l = launch;
             if (l == null) return;
             l.said = state;
@@ -348,7 +393,7 @@ public final class BottomScreen {
         if (panel == null) {
             try { panel = new BottomPanel(a, d); }
             catch (RuntimeException e) { Log.w(TAG, "bottom screen: no window on display " + d.getDisplayId() + ": " + e); panel = null; return; }
-            panel.dim(!ownerFocused && launch == null);
+            panel.dim(!ownerFocused && resumed && launch == null);   // dimmed for a dialog over Home, not for another page of the app (ThemePage)
             panel.setPad(Pads.connected(a));
             BackgroundFlow.stale();
             BottomPanel made = panel;
@@ -365,31 +410,53 @@ public final class BottomScreen {
         panel.setActive(on(d));
         BackgroundFlow.field(a.getDisplay(), d);
         Launch l = launch;
-        if (l != null && l.companion) panel.showLaunch(l.titleId, l.name, l.icon, "Starting the game");
+        if (l != null && l.page) panel.showLaunch(l.titleId, l.name, l.icon, "Starting the game");
+        else if (!started && pageExplain != null) panel.showExplain(pageExplain);
         else if (started && building != null && card != null && card.kind == Card.K_BUILDING) panel.showBuild(building);
         else if (started && card != null && openSettings != null) panel.showCard(card);
-        else if (started && explain != null && openSettings == null) panel.showExplain(explain);
+        else if (started && explain != null && (openSettings == null || setup)) panel.showExplain(explain);   // Settings' row, or the setup's step on Home
         else panel.showLogo(started && openSettings != null && !setup);
         if (!was) panel.appear();
+        rooms();
+    }
+
+    /**
+     * Peanuts Local (T2): the rooms of the card's game browsed only while the card of a game with Play together shows on Home, Home in front with its
+     * window in focus and no game starting (CardRooms); every change of these calls this
+     */
+    private static void rooms() {
+        Card c = card;
+        boolean on = c != null && c.together != null && owner != null && started && ownerFocused && launch == null && openSettings != null && showing();
+        CardRooms.browse(owner, on ? c.titleId : null, () -> { if (launch == null) show(); });   // the card again, its line in place
     }
 
     /** Hidden, not dismissed: a new window flashes black */
     private static void hide() {
         if (panel != null && panel.isShowing()) { panel.setActive(false); try { panel.hide(); } catch (RuntimeException ignored) { } }
         BackgroundFlow.clear();
+        rooms();
     }
 
     private static void dismiss() {
         if (panel != null) { try { panel.dismiss(); } catch (RuntimeException ignored) { } panel = null; }
         BackgroundFlow.clear();
+        rooms();
     }
 
     private static boolean on(Display d) { return d.getState() != Display.STATE_OFF; }
+
+    /** Settings › App › Look › Theme (ThemePage): the panel made again, so its colours are the new theme's */
+    static void restyle() {
+        if (!showing()) return;
+        dismiss();
+        UI.post(BottomScreen::show);
+    }
 
     /** Settings › Screens › Bottom screen */
     static void settingChanged() {
         if (owner == null) return;
         if (PeanutsPrefs.bottomScreen(owner)) show(); else dismiss();
+        screensChanged();
     }
 
     /** The device's own second screen (the Thor's Screen-2), never a TV, a monitor or a cast (dev.peanuts.Screens, #358: a phone mirroring to a TV showed this page there) */
@@ -427,6 +494,7 @@ public final class BottomScreen {
                 if (AppScreens.isPage(x)) { pages.remove(AppScreens.key(x)); if (!inApp()) leaveSoon(); return; }
                 if (x != owner) return;
                 started = false;
+                rooms();
                 Launch l = launch;
                 if (l == null || !showing()) { launch = null; if (inApp()) show(); else leaveSoon(); return; }
                 UI.removeCallbacks(launchStuck);
@@ -439,7 +507,7 @@ public final class BottomScreen {
                 launch = null; UI.removeCallbacks(launchEnd); UI.removeCallbacks(launchStuck); UI.removeCallbacks(launchDialog);
                 dismiss();
                 if (dm != null && displays != null) { try { dm.unregisterDisplayListener(displays); } catch (RuntimeException ignored) { } }
-                dm = null; displays = null; owner = null; openSettings = null; card = null; building = null; explain = null; started = resumed = false;
+                dm = null; displays = null; owner = null; openSettings = null; card = null; focused = null; building = null; explain = null; started = resumed = false;
                 focusOwner = null; ownerFocused = true;
             }
             @Override public void onActivityCreated(Activity x, Bundle b) {}
@@ -458,10 +526,11 @@ public final class BottomScreen {
         if (dm == null) return;
         dev.peanuts.Screens.log(a, "the launcher starts");   // which display is which, for a report
         displays = new DisplayManager.DisplayListener() {
-            @Override public void onDisplayAdded(int id) { if (owner != null) dev.peanuts.Screens.log(owner, "display " + id + " came"); show(); }
-            @Override public void onDisplayRemoved(int id) { if (panel != null && panel.getDisplay() != null && panel.getDisplay().getDisplayId() == id) dismiss(); show(); }
+            @Override public void onDisplayAdded(int id) { if (owner != null) dev.peanuts.Screens.log(owner, "display " + id + " came"); show(); screensChanged(); }
+            @Override public void onDisplayRemoved(int id) { if (panel != null && panel.getDisplay() != null && panel.getDisplay().getDisplayId() == id) dismiss(); show(); screensChanged(); }
             @Override public void onDisplayChanged(int id) {
                 BackgroundFlow.stale();
+                screensChanged();   // the second screen turned off or on: Row and Carousel take the facts to the cover, or give them back
                 Display d = panel != null ? panel.getDisplay() : null;
                 if (d == null || d.getDisplayId() != id) return;
                 if (!panel.fits()) { dismiss(); show(); return; }

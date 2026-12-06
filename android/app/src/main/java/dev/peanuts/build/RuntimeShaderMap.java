@@ -92,6 +92,26 @@ public final class RuntimeShaderMap {
         return new java.util.ArrayList<>(new java.util.TreeSet<>(expected));
     }
 
+    // PEANUTS begin: a profile whose shaders are all compiled by the game at run time (The Binding of Isaac: Afterbirth+, 43 GLSLC outputs at boot)
+    /**
+     * Whether every shader row of the profile's map (profileMap: dm/games/&lt;title ID&gt;/shader_map.tsv) is a GLSLC run-time capture (/glslc_capture/ source), and it has
+     * one at least. Its game files hold no shader, so the first pass of an on-device build splits none: that pass builds an empty library and Build's capture boot
+     * (RuntimeShaders) feeds the second pass (PackService.emptySplit, the shaders step; vk_android_delta.py package_keys). A map with one file-based row is not
+     */
+    public static boolean allRuntime(File profileMap) throws IOException {
+        boolean any = false;
+        try (BufferedReader r = java.nio.file.Files.newBufferedReader(profileMap.toPath(), StandardCharsets.UTF_8)) {
+            for (String line; (line = r.readLine()) != null; ) {
+                String[] cols = line.split("\t");
+                if (cols.length < 5 || !cols[0].endsWith(".bin")) continue;
+                if (!cols[4].startsWith("/glslc_capture/")) return false;
+                any = true;
+            }
+        }
+        return any;
+    }
+    // PEANUTS end
+
     /** The shipped shader map describes the package build, not every registered older game version. */
     static boolean matchesBuild(InputStream tools, String titleId, java.util.List<String> actual) throws IOException {
         String name = "dm/games/" + titleId + "/game.tsv", primary = null;

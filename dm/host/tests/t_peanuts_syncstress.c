@@ -156,7 +156,7 @@ GUEST static void cv_signal(word_t *key, int count) { if (atomic_load(key)) SVC(
 
 void dm_thread_enter(uint64_t entry, uint64_t arg, uint64_t sp) {
     (void)sp; ((void (*)(uint64_t))entry)(arg);
-    uint64_t r[100] = {0}; svc_thread(0x0A, r); abort();
+    uint64_t r[100] = {0}; thr_svc_enter(r, 0); svc_thread(0x0A, r); abort();   // PEANUTS: release the core lock as the real ExitThread gate does.
 }
 // CreateThread + (a core mask) + StartThread; mask 0 = the ideal core alone, as created
 GUEST static uint32_t spawn(void (*fn)(uint64_t), void *arg, int prio, int core, uint64_t mask) {
@@ -464,7 +464,60 @@ static void part1(void) {
     check(g_dump_ok, "the state dump names a WaitSynchronization waiter's handle with its signalled state, how long it has waited, and the threads' last SVCs");
 }
 
+// PEANUTS begin: drive the main-thread wait while the upstream core lock is active.
+static void *handoff_peer(void *arg) {
+    thr_t *peer = arg;
+    core_lock_take(peer);
+    pthread_mutex_lock(&G);
+    while (g_main_handoff_peer != peer) {
+        pthread_mutex_unlock(&G);
+        sched_yield();
+        pthread_mutex_lock(&G);
+    }
+    if (peer->handle == 0x2001)
+        hand_leave(peer);
+    else
+        peer->mask = 2;   // No notification: the timed wait must recheck the affinity.
+    pthread_mutex_unlock(&G);
+    core_lock_give(peer);
+    return NULL;
+}
+
+static void test_main_handoff_with_core_lock(void) {
+    thr_t *main = cur();
+    for (int notify = 1; notify >= 0; --notify) {
+        uint64_t regs[100] = {0};
+        thr_t peer = {.handle = notify ? 0x2001 : 0x2002, .prio = 30, .mask = 1,
+                      .clk = -1, .started = 1, .nhand = 1,
+                      .hand = {{.by = main, .epoch = main->hand_epoch}}, .all = g_all};
+        pthread_t worker;
+        pthread_mutex_lock(&G);
+        g_all = &peer;
+        pthread_mutex_unlock(&G);
+        assert(pthread_create(&worker, NULL, handoff_peer, &peer) == 0);
+        assert(main->clk == 0);
+        thr_svc_enter(regs, 0);
+        assert(main->clk == -1 && dm_yield_to_core_peers(0) == 1);
+        thr_svc_leave();
+        assert(main->clk == 0 && pthread_join(worker, NULL) == 0);
+        pthread_mutex_lock(&G);
+        g_all = peer.all;
+        pthread_mutex_unlock(&G);
+    }
+    puts("Main-thread handoff signal and timed recheck passed with the core lock enabled");
+}
+// PEANUTS end
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--main-handoff")) {   // PEANUTS
+        signal(SIGALRM, on_alarm); alarm(5);
+        setenv("DM_CORE_LOCK", "1", 1);
+        setenv("DM_CORE_LOCK_SECS", "0", 1);
+        setenv("DM_MAIN_HANDOFF_NOTIFY", "1", 1);
+        svc_thread_main_init();
+        test_main_handoff_with_core_lock();
+        return 0;
+    }
     int secs = 3, stops = 0;
     for (int i = 1; i < argc; i++) { if (!strcmp(argv[i], "--stops")) stops = 1; else secs = atoi(argv[i]); }
     { const char *e = getenv("SYNC_STALL_S"); if (e && atoi(e) > 0) g_stall_ns = (uint64_t)atoi(e) * 1000000000ull; }

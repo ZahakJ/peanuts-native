@@ -115,7 +115,7 @@ public final class CheatsBridge {
         if (gameDir == null || gameDir.isEmpty()) return java.util.Collections.emptyList();
         File game = new File(gameDir);
         try {
-            return dev.peanuts.mods.ModRuntime.cheatsDirs(game.isDirectory() ? game : game.getParentFile(), titleId, packDir == null || packDir.isEmpty() ? null : new File(packDir));
+            return dev.peanuts.mods.ModRuntime.cheatsDirs(dev.peanuts.build.NspDirect.gameHome(game), titleId, packDir == null || packDir.isEmpty() ? null : new File(packDir));   // PEANUTS: the mods' home (beside direct/ for a direct NSP/XCI game)
         } catch (RuntimeException e) {
             return java.util.Collections.emptyList();
         }

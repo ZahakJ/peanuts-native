@@ -164,6 +164,14 @@ static void nup_tests(const char *root) {
         snprintf(ln, sizeof ln, "%s/4.img", aocd); { FILE *f = fopen(ln, "wb"); fwrite("DMROMFS1", 1, 8, f); fclose(f); }
         CHECK(!dm_aoc_usable(4) && h_fs_MountAoc("aocz", 4, NULL, 0) == RES_TARGET_NOT_FOUND, "a cut-off image is not usable, and its mount is not found");
         CHECK(h_fs_MountAoc("aocn", 1, NULL, 0) == RES_OK && read_fs("aocn:/d.txt", got, sizeof got) && !strcmp(got, "dlc"), "the readable add-on still reads");
+        {   char ovd[1200], of[1300]; snprintf(ovd, sizeof ovd, "%s/aocmod", root); mkdir(ovd, 0755);   // PEANUTS: a mod's files for add-on 1 (#633)
+            snprintf(of, sizeof of, "%s/d.txt", ovd); FILE *f = fopen(of, "wb"); fputs("mod", f); fclose(f);
+            setenv("DM_AOC_OVERLAY_2", "/nonexistent", 1); setenv("DM_AOC_OVERLAY_1", ovd, 1);
+            CHECK(h_fs_MountAoc("aoco", 1, NULL, 0) == RES_OK && read_fs("aoco:/d.txt", got, sizeof got) && !strcmp(got, "mod"), "add-on 1 reads its mod's file first (got %s)", got);
+            unsetenv("DM_AOC_OVERLAY_1"); unsetenv("DM_AOC_OVERLAY_2");
+            CHECK(h_fs_MountAoc("aocp", 1, NULL, 0) == RES_OK && read_fs("aocp:/d.txt", got, sizeof got) && !strcmp(got, "dlc"), "without it, the add-on's own file");
+            unlink(of); rmdir(ovd);
+        }
         for (int i = 2; i <= 4; i++) { snprintf(ln, sizeof ln, "%s/%d.%s", aocd, i, i == 4 ? "img" : "nup"); unlink(ln); }
         unsetenv("DM_AOC_DIR");
     }

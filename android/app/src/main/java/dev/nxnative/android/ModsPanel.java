@@ -24,6 +24,7 @@ import dev.peanuts.mods.ModsTab;
  * <li>open: {@link #opening} gives the tabs (Performance, Display, Controls, Mods, General; Mods only when the game has cheats or mods and neither Settings ›
  *     App › Mods tab nor the game's Show in the game hides it) and the tab to open on (the last one shown, by name, kept across runs);</li>   <!-- PEANUTS: #827 -->
  * <li>build: {@link #build} builds the Mods tab when it is the one shown, and keeps which tab shows;</li>
+ * <li>Peanuts Local: the Players tab (dev.peanuts.ingame.PlayersTab) while the run has a co-op node, after Mods and before Controls;</li>
  * <li>General: its cheat switches only when there is no Mods tab ({@link #shows});</li>
  * <li>padKey: Y and X on the Mods tab ({@link #padKey});</li>
  * <li>tabBar: with five tabs each as wide as its label, and the tab text fit after the bar's layout ({@link #afterLayout}).</li>
@@ -32,36 +33,40 @@ import dev.peanuts.mods.ModsTab;
 final class ModsPanel {
     private ModsPanel() {}
 
-    static final String MODS = "Mods", CHEATS = "Cheats";
+    static final String MODS = "Mods", CHEATS = "Cheats", PLAYERS = "Players";
     private static final String[] BASE = {"Performance", "Display", "Controls", "General"};
     private static boolean shows, opened;   // shows: the Cheats tab shows (General's cheat switches go there)
 
     /** SidePanel.open: the tabs (SidePanel.TAB_NAMES, TAB_GENERAL) and the tab to open on; tab: the one the panel has now */
     static int opening(SidePanel p, Activity a, String titleId, int tab) {
         String was = SidePanel.TAB_NAMES[Math.min(tab, SidePanel.TAB_NAMES.length - 1)];
-        // The quick menu's tabs (InGamePanel, dev.peanuts.ingame.Rail): Performance, Display, Cheats, Mods, Controls, General (the menu's own settings).
-        // Cheats and Mods each only when there is something to show (ModsTab.wanted, by half)
+        // The quick menu's tabs (InGamePanel, dev.peanuts.ingame.Rail): Performance, Display, Cheats, Mods, Players, Controls, General (the menu's own
+        // settings). Cheats and Mods each only when there is something to show (ModsTab.wanted, by half); Players only while the run has a co-op node
         String g = a.getIntent().getStringExtra("game"), pk = a.getIntent().getStringExtra("pack");
         shows = ModsTab.wanted(a, titleId, g, pk, ModsTab.CHEATS);
         boolean mods = ModsTab.wanted(a, titleId, g, pk, ModsTab.MODS);
         java.util.List<String> names = new java.util.ArrayList<>(java.util.Arrays.asList("Performance", "Display"));
         if (shows) names.add(CHEATS);
         if (mods) names.add(MODS);
+        if (dev.peanuts.amiibo.AmiiboTab.wanted(a, titleId)) names.add(dev.peanuts.amiibo.AmiiboTab.NAME);   // PEANUTS: the amiibo tab for a game that uses amiibo (#582)
+        if (dev.peanuts.Bridge.localRoomSafe().present) names.add(PLAYERS);   // Peanuts Local: who is in the room (dev.peanuts.ingame.PlayersTab)
         names.add("Controls");
         names.add("General");
         SidePanel.TAB_NAMES = names.toArray(new String[0]);
         SidePanel.TAB_CONTROLS = names.indexOf("Controls");
         SidePanel.TAB_GENERAL = SidePanel.TAB_NAMES.length - 1;
-        String want = opened ? was : ModsTab.lastTab(a);   // the first opening of this run: the tab shown last, in this run or an earlier one
+        String want = dev.peanuts.amiibo.AmiiboTab.openOn(opened ? was : ModsTab.lastTab(a));   // the first opening of this run: the tab shown last, in this run or an earlier one; PEANUTS: the amiibo card's Choose opens on the amiibo tab
         opened = true;
         for (int i = 0; i < SidePanel.TAB_NAMES.length; i++) if (SidePanel.TAB_NAMES[i].equals(want)) return i;
         return Math.min(tab, SidePanel.TAB_NAMES.length - 1);
     }
 
-    /** SidePanel.build: the Mods tab into box when it shows (true), and which tab shows (kept by name) */
+    /** SidePanel.build: the Mods tab or the Players tab into box when it shows (true), and which tab shows (kept by name) */
     static boolean build(SidePanel p, Activity a, LinearLayout box, int tab) {
         String name = SidePanel.TAB_NAMES[Math.min(tab, SidePanel.TAB_NAMES.length - 1)];
         ModsTab.lastTab(a, name);
+        if (dev.peanuts.amiibo.AmiiboTab.NAME.equals(name)) { ModsTab.left(); dev.peanuts.amiibo.AmiiboTab.fill(a, box, host(p, a)); return true; }   // PEANUTS: the amiibo tab (#582)
+        if (PLAYERS.equals(name)) { ModsTab.left(); dev.peanuts.ingame.PlayersTab.fill(a, box, v -> style(a, v)); return true; }
         if (!MODS.equals(name) && !CHEATS.equals(name)) { ModsTab.left(); return false; }
         ModsTab.fill(a, box, new ModsTab.Host() {
             @Override public void close() { p.close(); }
@@ -71,11 +76,21 @@ final class ModsPanel {
         return true;
     }
 
+    /** PEANUTS: what the amiibo tab gets from the panel, as the Mods tab's: close, the panel's look, the header's action (#582) */
+    private static ModsTab.Host host(SidePanel p, Activity a) {
+        return new ModsTab.Host() {
+            @Override public void close() { p.close(); }
+            @Override public void style(View v) { ModsPanel.style(a, v); }
+            @Override public void action(String key, String label, Runnable run) { InGamePanel.action(p, key, label, run); }
+        };
+    }
+
     /** SidePanel.general: whether the cheat switches are in the Mods tab (General has them otherwise, as upstream's) */
     static boolean shows() { return shows; }
 
     /** SidePanel.padKey: Y (details) and X (All off) on the Mods tab, the Switch's Y and X by the game's A / B (confirm: the key that is A); true when taken */
     static boolean padKey(int k, View focus, int confirm) {
+        if (dev.peanuts.amiibo.AmiiboTab.padKey(k, confirm)) return true;   // PEANUTS: X (Take off) on the amiibo tab (#582)
         if (!shows) return false;
         boolean nintendo = confirm == KeyEvent.KEYCODE_BUTTON_B;   // A on the right: the controller's labels are the Switch's, X on top and Y on the left
         int y = nintendo ? KeyEvent.KEYCODE_BUTTON_X : KeyEvent.KEYCODE_BUTTON_Y, x = nintendo ? KeyEvent.KEYCODE_BUTTON_Y : KeyEvent.KEYCODE_BUTTON_X;
@@ -150,6 +165,7 @@ final class ModsPanel {
         if (am != null) am.set(AlarmManager.ELAPSED_REALTIME, android.os.SystemClock.elapsedRealtime() + 800, pi);
         Native.note("restarted by the user (the in-game panel's Mods tab)");
         ExitWatch.stopped();
+        dev.peanuts.launch.PlayTime.stopped(a);   // PEANUTS: the kill skips onDestroy, so the play time and Last run are written here
         android.os.Process.killProcess(android.os.Process.myPid());
     }
 }

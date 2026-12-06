@@ -49,7 +49,25 @@ General host changes first needed here; each applies to every game:
 - **A network request on hold for its first query only** (`hle_net.c`, `nn::nifm`): [Network requests stay on hold before they settle](../../../docs/reference/services.md#network-requests-stay-on-hold-before-they-settle).
 - **A wait at two yields gets the back-off** (`thr_yield`, `hle_thread.c`): [A wait at two yields is not progress](../../../docs/reference/threads.md#a-wait-at-two-yields-is-not-progress).
 
+## Android
+
+<!-- PEANUTS: Android notes (guest Vulkan pass-through) -->
+On Android the game's Vulkan calls go to the phone's own loader and driver (`dm/gfx/vk_android/vka_guest.c`, the `guest_vulkan` row in [`game.tsv`](game.tsv)). Its SPIR-V files from the RomFS are the driver's input as they are, so the pack needs no shader library. Guest Vulkan details: [rendering.md, Guest Vulkan on Android](../../../docs/reference/rendering.md#guest-vulkan-on-android).
+
+### Status
+
+Plays (2026-11-30, AYN Thor (Snapdragon 8 Gen 2), Android 13, Turnip 27.0.0-R2): title, Play, a save slot, the intro, the House of Hades with movement, attacks and dashes, sound. On the release list from 0.1.10 (`peanuts/release-titles.txt`, so in the default APK), with no readiness row. <!-- PEANUTS: on the 0.1.10 release list -->
+
+- **10-minute run** at the default 60 fps cap, walking, attacking and dashing in the House of Hades (the run did not reach Tartarus): no crash; 38,424 frames, frame time p50 16.62 ms, p95 19.38 ms, slowest 257 ms (the save's load; 45.7 ms after it, not counting the 10 s in the background); 60.0 fps median; 5 audio underruns (35 ms each time), at the start and after the return; memory peak 2.10 GB PSS, 2.21 GB RSS.
+- **Suspend and resume:** screen off and on, and Home for 10 s and back, on the title and in play: the game waits for a window, gets a new Android swapchain, and plays on after the launcher's pause. Before the host kept its own swapchain the game crashed in the driver after the return.
+
+### Frame rate
+
+The game steps by elapsed time. A 0.4 s walk from one spot moved the camera 38 to 42 px at 30, 60 and 120 fps and Game owned, and 20 fps matched. Rendered: 20.0 fps at 20 (50.0 ms), 29.9 at 30 (p50 33.3 ms), 59.9 at 60 (p50 16.67 ms, p95 19.4 ms), 118.5 at 120 and Game owned (p50 8.38 ms, p95 10.1 ms). 40, 45 and 90 are inferred, not run. 120 needs the cap at the start: a cap raised while the game runs stays at 60, as the panel is at 60 Hz then. `fps_limit 60` is the default, as on the Switch; `fps_limit_max 120`.
+
 ## Open
 
 - The memory partition is Link's Awakening's, not measured for this game (`game.tsv`).
+- Android: small coloured specks on the edges of the save-slot frames (the Play screen); not investigated. <!-- PEANUTS -->
+- Android: the 10-minute run stayed in the House of Hades; Tartarus is not tested. Qualcomm's own driver is not tested. <!-- PEANUTS -->
 - Online SDKs in NROs: always load them, refuse them (as now) or decide per profile is an open question for the maintainer ([Online SDKs in NROs are never loaded](../../../docs/reference/services.md#online-sdks-in-nros-are-never-loaded)).

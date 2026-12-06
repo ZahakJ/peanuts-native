@@ -17,14 +17,14 @@ import log_digest as L   # noqa: E402
 from test_log_digest import CRASH, TID, frames, start   # noqa: E402
 
 JAVA_DIR = REPO / 'android/app/src/main/java/dev/nxnative/android'
-SRC = [JAVA_DIR / 'LogDigest.java', JAVA_DIR / 'ExitNotice.java', REPO / 'android/app/src/jvmtest/java/dev/nxnative/android/LogDigestJvmTest.java']
-RULES, NOISE = REPO / 'dm/tools/log_rules.tsv', REPO / 'dm/tools/log_noise.tsv'
+SRC = [JAVA_DIR / 'LogDigest.java', JAVA_DIR / 'ExitNotice.java', JAVA_DIR / 'Errors.java', REPO / 'android/app/src/jvmtest/java/dev/nxnative/android/LogDigestJvmTest.java']
+RULES, NOISE, ERRORS = REPO / 'dm/tools/log_rules.tsv', REPO / 'dm/tools/log_noise.tsv', REPO / 'dm/tools/errors.tsv'
 GRADLE = REPO / 'android/app/build.gradle'
 DOCS = 'https://git.eden-emu.dev/moceure/BananaNative/src/branch/android/'
 
 NONE, SIGNALED, LOW_MEMORY, CRASH_NATIVE = -1, 2, 3, 5
 RUN = f'v=1\ntitle={TID}\nname=Test Game\npid=1234\nstart=1700000000000\nstate=running\nlog={TID}-20261109-101010.log\n'
-KEPT = ('== log digest', '-- Settings changed from the defaults', '-- verdict', '-- crash', '-- [RED] / error lines', '-- rules')
+KEPT = ('== log digest', '-- error', '-- Settings changed from the defaults', '-- verdict', '-- crash', '-- [RED] / error lines', '-- rules')
 
 
 def sections(text):
@@ -74,7 +74,7 @@ class LauncherDigest(unittest.TestCase):
         with L.resolve(log).open_log() as f:
             for line in f: dg.feed(line)
         py = L.render(dg.result(log.name, log.stat().st_size, rec))
-        out = self.java('digest', RULES, NOISE, log, self.file(record), reason, status, desc or '-', int(bg), tail)
+        out = self.java('digest', RULES, NOISE, log, self.file(record), reason, status, desc or '-', int(bg), tail, ERRORS)
         text, _, verdict = out.rpartition('== verdict ')
         return sections(py), sections(text), verdict.rstrip('\n').split('\t')
 
@@ -163,12 +163,85 @@ class LauncherDigest(unittest.TestCase):
         py, _ = self.same(self.ADV + filler + end, RUN + 'state=native\n', CRASH_NATIVE, 11, tail=size + 40)
         self.assertEqual(py['-- Settings changed from the defaults'][0], '-- Settings changed from the defaults (3)')
 
+    # ---- the error catalogue (dm/tools/errors.tsv): the same id, texts, technical line and fact in both, for each kind of end
+    def error(self, lines, record=RUN + 'state=native\n', reason=CRASH_NATIVE, status=11, **kw):
+        py, _ = self.same(start() + frames(1) + lines, record, reason, status, **kw)
+        return py.get('-- error', [])
+
+    def test_errors_crashes(self):
+        segv = '[dm] fault: code 1 (SEGV_MAPERR: nothing mapped there), {}, 2 fault hooks did not claim it'
+        cases = {
+            'crash-game-null': CRASH,
+            'crash-host-guest': ['[dm] CRASH sig=11 addr=0x40f5710000 pc=0x714ca59f7c (libnxhost.so+0x394f7c) lr=0x714ca59e70 (libnxhost.so+0x394e70) sp=0x70ee3877c0',
+                                 '[dm] fault: code 2 (SEGV_ACCERR: mapped, no permission), read, 2 fault hooks did not claim it'],
+            'crash-host': ['[dm] CRASH sig=11 addr=0x8 pc=0x714ca59f7c (libnxlaunch.so+0x4f7c) lr=0x714ca59e70 (libnxlaunch.so+0x4e70) sp=0x70ee3877c0'],
+            'crash-game-jump': ['[dm] CRASH sig=11 addr=0 pc=0 lr=main+0x31c10 sp=0x70ee3877c0', segv.format('read')],
+            'crash-driver': ['[dm] CRASH sig=11 addr=0x18 pc=0x7a1 (vulkan.adreno.so+0x1234) lr=0x7a2 (vulkan.adreno.so+0x1000) sp=0x70ee3877c0'],
+            'crash-mod': ['[dm] subsdk9 comes from a mod and is an exlaunch-style hook module: shared module memory for its hooks',
+                          '[dm] CRASH sig=11 addr=0x18 pc=subsdk9+0x40 lr=main+0x10 sp=0x1'],
+            'crash-game-unmapped': ['[dm] CRASH sig=11 addr=0x4030001000 pc=main+0x40 lr=main+0x10 sp=0x1', segv.format('write')],
+            'crash-stack': ['[dm] CRASH sig=11 addr=0x70ee37f7c0 pc=main+0x40 lr=main+0x10 sp=0x70ee3877c0'],
+            'crash-cpu': ['[dm] CRASH sig=4 addr=main+0x44 pc=main+0x44 lr=main+0x10 sp=0x1'],
+            'crash-game': ['[dm] CRASH sig=11 addr=0x5000000000 pc=sdk+0x44 lr=main+0x10 sp=0x1'],
+            'crash-system': ['[dm] CRASH sig=11 addr=0x5000000000 pc=memcpy+0x44 lr=0x77 (libfoo.so+0x10) sp=0x1'],
+        }
+        for want, lines in cases.items():
+            with self.subTest(want=want):
+                e = self.error(lines)
+                self.assertTrue(e and e[1].startswith(f'  {want}: '), e)
+                self.assertTrue(e[3].startswith(f'  tech: {want}: SIG'), e)
+        e = self.error(CRASH)
+        self.assertEqual(e[3], '  tech: crash-game-null: SIGSEGV, address 0x100, pc main+0x8109d8, lr main+0x8109d0')
+        self.assertEqual(e[4], '  fact: crash sig=11 fault=- access=- pc=game:main lr=game:main addr=null ready=pass')
+        e = self.error(cases['crash-host-guest'])
+        self.assertIn('read of 0x40f5710000 (accerr), pc libnxhost.so+0x394f7c, lr libnxhost.so+0x394e70', e[3])
+        # the host's crash thread line (crash.c): the guest code that called the host last, in the technical line and the crash section, the same in Java
+        guest = "thread 0x51 'MainThread', last svc 0x1d from main+0x31c10, last svcs 0x18 0x1c 0x1d; main build 0123abcd"
+        py, _ = self.same(start() + frames(1) + cases['crash-host-guest'] + ['[dm] crash thread: ' + guest], RUN + 'state=native\n', CRASH_NATIVE, 11)
+        self.assertTrue(py['-- error'][3].endswith(", guest call main+0x31c10 (svc 0x1d, thread 'MainThread')"), py['-- error'])
+        self.assertIn('  guest: ' + guest, py['-- crash'])
+        e = self.error(cases['crash-host'] + ['[dm] crash thread: not a guest thread; main build -'])
+        self.assertNotIn('guest call', e[3])
+        # SIGBUS on a mapped file (the shader library, vka_shlib.c) with pc in the host: the storage, not a host bug
+        e = self.error(['[dm] CRASH sig=7 addr=0x7b00001000 pc=0x714ca59f7c (libnxhost.so+0x394f7c) lr=0x714ca59e70 (libnxhost.so+0x394e70) sp=0x70ee3877c0',
+                        '[dm] fault: code 2 (BUS_ADRERR: nonexistent physical address), read, 2 fault hooks did not claim it'])
+        self.assertTrue(e[1].startswith('  crash-storage: '), e)
+        # abort() in a system library called from the GPU driver: the driver's
+        e = self.error(['[dm] CRASH sig=6 addr=0x1 pc=abort+0xa0 lr=0x7a2 (vulkan.adreno.so+0x1000) sp=0x1'])
+        self.assertTrue(e[1].startswith('  crash-driver: '), e)
+
+    def test_errors_facts_before_the_tail(self):
+        # a mod's module line far before the launcher's tail (past its 64 KiB head): the launcher's digest still names the mod, as the tool's (whole log) does
+        filler = [f'[dm] [vk] note {i:05d} ' + 'x' * 90 for i in range(800)]
+        lines = (start() + filler + ['[dm] subsdk9 comes from a mod and is an exlaunch-style hook module: shared module memory for its hooks'] + filler[:60]
+                 + frames(1) + ['[dm] CRASH sig=11 addr=0x18 pc=main+0x40 lr=subsdk9+0x10 sp=0x1'])
+        py, jv, _ = self.both(lines, RUN + 'state=native\n', CRASH_NATIVE, 11, tail=8 << 10)   # the [RED] counts differ: the launcher counts its tail's only
+        self.assertEqual(jv['-- error'], py['-- error'])
+        self.assertTrue(py['-- error'][1].startswith('  crash-mod: A mod\'s code (subsdk9) crashed the game.'), py['-- error'])
+
+    def test_errors_try_anyway(self):
+        py, _ = self.same([x.replace(': PASS;', ': FAIL;') for x in start()] + frames(1) + CRASH, RUN + 'state=native\n', CRASH_NATIVE, 11)
+        self.assertTrue(py['-- error'][1].startswith('  crash-try-anyway: '))
+
+    def test_errors_ends(self):
+        lost = ['[dm] [RED] vk: VK_ERROR_DEVICE_LOST in vkQueueSubmit']
+        self.assertTrue(self.error(lost, RUN, 1, 0)[1].startswith('  gpu-lost: '))
+        self.assertTrue(self.error([], RUN, LOW_MEMORY, 0)[1].startswith('  oom-android: '))
+        self.assertTrue(self.error([], RUN, LOW_MEMORY, 0, bg=True)[1].startswith('  oom-background: '))
+        self.assertTrue(self.error([], RUN, SIGNALED, 9)[1].startswith('  killed-unknown: '))
+        fatal = ['[dm] FATAL the game files /storage/emulated/0/Switch2/Game/romfs (rom:) are missing: neither a folder nor a RomFS image',
+                 '[dm] CRASH sig=6 addr=0x1 pc=abort+0xa0 lr=abort+0x7c sp=0x1']
+        e = self.error(fatal, RUN + 'state=native\n', CRASH_NATIVE, 6)
+        self.assertTrue(e[1].startswith('  files-missing: '), e)
+        self.assertIn('[romfs-missing] L', e[3])
+        self.assertEqual(self.error([], RUN.replace('state=running', 'state=stopped'), NONE, 0), [])   # stopped by the player: no error
+
     def test_crlf(self):
         self.same([x + '\r' for x in start() + CRASH], RUN + 'state=native\n', CRASH_NATIVE, 11)
 
     def test_tables_compile_in_java(self):
         """every regex of both tables compiles under java.util.regex, with the same rows the tool reads"""
-        for kind, path, rows in (('rules', RULES, L.load_rules()), ('noise', NOISE, L.load_noise())):
+        for kind, path, rows in (('rules', RULES, L.load_rules()), ('noise', NOISE, L.load_noise()), ('errors', ERRORS, L.load_errors())):
             out = self.java('table', kind, path).split('\n')
             self.assertEqual([x for x in out if x], [f'ok {r["id"]}' for r in rows], kind)
         bad = self.file('id\tkind\tregex\tcause\tmeaning\tdoc\nx\tcrash\t(?P<n>a)\tc\tm\t\n')
@@ -198,17 +271,41 @@ class LauncherDigest(unittest.TestCase):
         out = self.java('redact', self.file('\n'.join(lines))).split('\n')
         self.assertEqual(out[:len(lines)], [L.redact(x) for x in lines])
 
+    # PEANUTS(upstream-candidate) begin: the log stays over the picture only for a host failure, not for a game's own FATAL text (Dead Cells' first start)
+    def test_game_fatal_text_is_not_a_failure(self):
+        cases = [
+            ('[dm] [game] src/tool/File.hx:91: FATAL : Could not read save file.\n[dm] [nvn] frame 60', '0'),
+            ('[dm] FATAL TSD layout mismatch', '1'),
+            ('FATAL open main.patched.bin', '1'),
+            ('[dm] [game] fine\nCRASH sig=11 pc=0x1234', '1'),
+            ('[dm] [nvn] frame 60', '0'),
+        ]
+        for text, want in cases:
+            with self.subTest(text=text):
+                self.assertEqual(self.java('failed', self.file(text)).strip(), want)
+        # the tail's 2 KB window starts at a byte offset: a game's FATAL line cut before its "[game] " is not counted, a whole host FATAL line after it is
+        cut = [
+            ('ol/File.hx:91: FATAL : Could not read save file.\n[dm] [nvn] frame 60', '0'),
+            ('ol/File.hx:91: FATAL : Could not read save file.\n[dm] FATAL TSD layout mismatch', '1'),
+            ('ol/File.hx:91: FATAL : Could not read save file.', '0'),
+        ]
+        for text, want in cut:
+            with self.subTest(cut=text):
+                self.assertEqual(self.java('failed-cut', self.file(text)).strip(), want)
+    # PEANUTS(upstream-candidate) end
+
 
 class Packaging(unittest.TestCase):
     def test_tables_come_from_dm_tools(self):
         g = GRADLE.read_text()
         self.assertIn("tasks.register('nxDigestAssets', Sync)", g)
-        self.assertIn("from(new File(repo, 'dm/tools')) { include 'log_rules.tsv', 'log_noise.tsv' }", g)
+        self.assertIn("from(new File(repo, 'dm/tools')) { include 'log_rules.tsv', 'log_noise.tsv', 'errors.tsv' }", g)
         self.assertIn("into layout.buildDirectory.dir('generated/nxdigest/assets/digest')", g)
         self.assertIn("dependsOn nxDigest", g)
         src = (JAVA_DIR / 'LogDigest.java').read_text()
         self.assertIn('RULES_ASSET = "digest/log_rules.tsv", NOISE_ASSET = "digest/log_noise.tsv"', src)
-        copies = [p for p in (REPO / 'android').rglob('log_*.tsv') if 'build' not in p.relative_to(REPO / 'android').parts]
+        self.assertIn('ASSET = "digest/errors.tsv"', (JAVA_DIR / 'Errors.java').read_text())
+        copies = [p for p in [*(REPO / 'android').rglob('log_*.tsv'), *(REPO / 'android').rglob('errors.tsv')] if 'build' not in p.relative_to(REPO / 'android').parts]
         self.assertEqual(copies, [], 'a hand copy of a digest table in android/')
 
     def test_docs_base_is_the_updaters_forgejo(self):

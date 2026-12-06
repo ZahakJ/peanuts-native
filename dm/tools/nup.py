@@ -44,7 +44,16 @@ class Error(ValueError): pass
 # image) is opened with O_RDONLY | O_BINARY (0 elsewhere) and read with pread, os.pread where there is one, else a seek and reads under a lock (each stream has a
 # descriptor of its own; the lock keeps two threads reading one stream from moving its position under each other)
 O_RDONLY = os.O_RDONLY | getattr(os, 'O_BINARY', 0)
-if hasattr(os, 'pread'): pread = os.pread
+if hasattr(os, 'pread') and sys.platform == 'darwin':   # PEANUTS(upstream-candidate): macOS refuses one pread of 2 GiB or more (EINVAL): read in pieces of 1 GiB
+    def pread(fd, n, offset, /):
+        if n <= 1 << 30: return os.pread(fd, n, offset)
+        out = []
+        while n > 0:
+            b = os.pread(fd, min(n, 1 << 30), offset)
+            if not b: break
+            out.append(b); n -= len(b); offset += len(b)
+        return b''.join(out)
+elif hasattr(os, 'pread'): pread = os.pread
 else:
     import threading
     _seek_lock = threading.Lock()

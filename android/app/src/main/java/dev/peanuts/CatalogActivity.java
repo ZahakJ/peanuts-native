@@ -40,7 +40,9 @@ public final class CatalogActivity extends Activity {
         content.addView(PUi.header(this, PUi.back(this, v -> finish()), "Dual-screen companions", PUi.button(this, "Refresh", PUi.Kind.TONAL, v -> load())));
         // Install from file: a .dsmod.zip on the device, for when the catalog cannot be reached (it shows with the catalog or without it)
         LinearLayout fileCard = PUi.add(content, PUi.listCard(this), 12);
-        fileCard.addView(new PUi.Setting(this, "📦", "Install from file", v -> pickFile()).value("A .dsmod.zip on this device. No internet needed.").chevron(this).view);
+        PUi.Setting file = new PUi.Setting(this, "", "Install from file", v -> pickFile()).value("A .dsmod.zip on this device. No internet needed.").chevron(this);
+        dev.peanuts.ui.Icons.tile((TextView) file.view.getChildAt(0), "pack-in");
+        fileCard.addView(file.view);
         status = PUi.small(this, "");
         PUi.add(content, status, 12);
         list = new LinearLayout(this);
@@ -166,7 +168,8 @@ public final class CatalogActivity extends Activity {
                     : installed == null ? PUi.joined(item.version, String.format(Locale.US, "%.0f KB", item.size / 1024.0), first)
                     : installed.equals(item.version) ? PUi.joined("installed " + installed, "up to date", first) : PUi.joined("installed " + installed, "update " + item.version, first);
         boolean hasVersions = item != null && root != null;
-        PUi.Setting s = new PUi.Setting(this, "🖥️", name, !hasVersions ? null : v -> dev.peanuts.ui.CompanionVersions.open(this, item.titleId, this::render)).value(line);
+        PUi.Setting s = new PUi.Setting(this, "", name, !hasVersions ? null : v -> dev.peanuts.ui.CompanionVersions.open(this, item.titleId, this::render)).value(line);
+        dev.peanuts.ui.Icons.tile((TextView) s.view.getChildAt(0), "companion");
         if (hasVersions) s.chevron(this);
         if (item != null && root != null) {
             Button b = PUi.button(this, installed == null ? "Install" : installed.equals(item.version) ? "Remove" : "Update", installed != null && installed.equals(item.version) ? PUi.Kind.DANGER : PUi.Kind.TONAL, null);

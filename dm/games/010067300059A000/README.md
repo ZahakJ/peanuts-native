@@ -2,6 +2,17 @@
 
 Update 1.9.589692 (v589824) over the supplied base game, SDK 4.4.0, Ubisoft's Snowdrop engine on NVN, with Havok and Wwise. The loaded modules are `main`, `subsdk0` (GLSLC) and `sdk`. The supplied DLC packages are indices 1–4. Brief Mac gameplay testing passed; iOS is unvalidated.
 
+<!-- PEANUTS begin: Android -->
+## Android
+
+**Current (2026-12-01): plays on Android with no profile change.** Banana Native's profile (`1.9.589692`, `v589824`, main build `3B39E0C06B8841F1`, with all four DLC packages) plays as it is: no `game.tsv` key, `patches.py` cut or shader table changed. Packed on macOS from a `.nup` (`v589824` + DLCs 1–4): the targeted split matched the profile's tables byte for byte (11,625 stages: 254 compute, 734 pixel, 10,637 vertex), and all 11,875 Vulkan SPIR-V modules passed `spirv-val --target-env vulkan1.3` (56.1 MB compressed library; 140.2 MiB pack; no `[RED]` line).
+
+- **Turnip (AYN Odin2 Portal, Adreno 740, Android 13 / SDK 33, 15 GiB RAM, Turnip v30 whitebelyash branch / Mesa 26.3.0-devel `git-9c51ede50f`, driver ID 18 via `DM_VK_DRIVER`), Docked (`1920x1080`), `DM_LANG=es`:** ~23 minutes (41,405 frames, `DM_LSFG=0`) of gameplay. Clean picture with no rendering artifacts. Stable 30 fps (game median 30.2 fps, 29.6–31.9 fps across 90 readings; frame time p50 33.2 ms [33.07–33.36 ms], p95 35.86 ms [33.99–37.56 ms], worst 80.7 ms at frame 399 during startup; 1 of 41,390 frames dropped across 138 windows of 300 frames; GPU busy p50/p90 14.7/14.8 ms). Process footprint 1,957–2,666 MiB (median 2,543 MiB, peak 2,666 MiB), GPU memory 447–986 MiB (median 901 MiB, peak 986 MiB), thermal status 0. In an earlier ~5-minute Turnip run (9,134 frames, median 29.9 fps, 4 of 8,990 dropped, 0 audio underruns), enabling Lossless Scaling frame generation doubled presentation to ~60.4 fps with only minor, barely noticeable artifacts.
+- **Qualcomm system driver (AYN Odin2 Portal, Adreno 740, Android 13, Qualcomm Adreno Vulkan Driver build `69e13475cb`, Vulkan 1.3.128), Docked (`1920x1080`):** ~12 minutes (21,764 frames) through opening cutscenes, exploration and the first two battles. Stable 30 fps (game median 30.2 fps, 29.6–32.3 fps; frame time p50 33.14 ms, p95 34.44 ms, worst 69.51 ms; 0 of 21,590 frames dropped; GPU busy p50/p90 16.8/17.1 ms; footprint 1,560–2,044 MiB, GPU memory 420–876 MiB; thermal status 0; 0 audio underruns). Minor visual artifacts appear on some characters' hair and some flags (clean on Turnip).
+- **Non-fatal `[RED]` lines logged on both drivers:** 8 startup warnings for an unaligned texel buffer offset (not a multiple of the device's 64-byte alignment; 0 per frame during gameplay), 1× `SRC1 blend factor with no dual-source module` (expected from fragment `fd260ce50f4a5625` under [Mac testing](#mac-testing), which writes only colour 0), and 1× CPU indirect-count multi-draw fallback.
+- **Not tested on Android:** Handheld mode, Donkey Kong Adventure and Ultra Challenge DLC gameplay, on-device Build (the pack was built on macOS), and any dual-screen companion.
+<!-- PEANUTS end -->
+
 ## Memory
 
 - `nninitStartup` sets a 100 MB heap. The NPDM declares 16 MB of system resource, and Snowdrop commits its pages through virtual address memory. The profile keeps the 5 GB guest block, with a 4.375 GB alias region and 256 MB stack region.
@@ -45,3 +56,4 @@ The NSP script produces the unsigned `MarioRabbidsKingdomBattle.ipa` (about 5 GB
 
 - Check later battles, the Donkey Kong DLC and sustained memory use.
 - iOS testing is performed by the user.
+- PEANUTS, Android: Handheld mode, DLC gameplay, on-device Build and the minor hair/flag artifacts on Qualcomm's system driver ([Android](#android)).

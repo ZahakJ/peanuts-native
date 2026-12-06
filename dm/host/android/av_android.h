@@ -105,6 +105,107 @@ static inline int avc_sps_size(const uint8_t *nal, size_t n, int *w, int *h) {
     *w = cw; *h = chh; return 1;
 }
 
+// ---------- H.264 SPS: the reorder bound a decoder may use ----------   // PEANUTS(upstream-candidate)
+// An SPS without VUI bitstream_restriction leaves max_num_reorder_frames at the level's whole DPB (H.264 E.2.1, A.3.1): a conforming decoder then keeps that many pictures
+// before its first output (6 for Metroid Prime Remastered's 1600x900 level 4.2 menu movie on c2.qti.avc.decoder: 100 ms). The copy written to out adds bitstream_restriction
+// with max_num_reorder_frames = reorder and max_dec_frame_buffering = max(reorder, max_num_ref_frames); the other fields are their inferred values. Returns the new NAL
+// unit's length, or 0 (out unchanged) when the SPS has HRD parameters or a bitstream_restriction already, or cannot be read
+typedef struct { uint8_t *p; size_t cap, bit; int bad; } nx_wbits;
+static inline void nxw_u(nx_wbits *w, unsigned v, unsigned n) {
+    while (n--) { if (w->bit >= w->cap * 8) { w->bad = 1; return; } uint8_t m = (uint8_t)(0x80 >> (w->bit % 8)); if ((v >> n) & 1) w->p[w->bit / 8] |= m; else w->p[w->bit / 8] &= (uint8_t)~m; w->bit++; }
+}
+static inline void nxw_ue(nx_wbits *w, unsigned v) { unsigned x = v + 1, z = 0; while ((x >> z) > 1) z++; nxw_u(w, 0, z); nxw_u(w, x, z + 1); }
+static inline size_t avc_sps_with_reorder(const uint8_t *nal, size_t n, unsigned reorder, uint8_t *out, size_t cap) {
+    if (n < 4 || (nal[0] & 31) != 7 || n > 1024) return 0;
+    uint8_t rbsp[1024]; size_t m = 0;
+    for (size_t i = 1; i < n; i++) { if (i >= 3 && nal[i] == 3 && !nal[i - 1] && !nal[i - 2]) continue; rbsp[m++] = nal[i]; }
+    nx_bits b = {rbsp, m, 0, 0};
+    unsigned profile = nxb_u(&b, 8); nxb_u(&b, 16); nxb_ue(&b);
+    switch (profile) {
+    case 44: case 83: case 86: case 100: case 110: case 118: case 122: case 128: case 134: case 135: case 138: case 139: case 144: case 244: {
+        unsigned chroma = nxb_ue(&b); if (chroma > 3) return 0;
+        if (chroma == 3) nxb_u(&b, 1);
+        nxb_ue(&b); nxb_ue(&b); nxb_u(&b, 1);
+        if (nxb_u(&b, 1)) for (unsigned i = 0; i < (chroma == 3 ? 12u : 8u) && !b.bad; i++) {
+            if (!nxb_u(&b, 1)) continue;
+            int last = 8, next = 8;
+            for (unsigned j = 0; j < (i < 6 ? 16u : 64u) && !b.bad; j++) { if (next) next = (last + nxb_se(&b)) & 255; if (next) last = next; }
+        }
+        break;
+    }
+    }
+    nxb_ue(&b);
+    unsigned poc = nxb_ue(&b);
+    if (poc == 0) nxb_ue(&b);
+    else if (poc == 1) { nxb_u(&b, 1); nxb_se(&b); nxb_se(&b); unsigned k = nxb_ue(&b); if (k > 255) return 0; for (unsigned i = 0; i < k; i++) nxb_se(&b); }
+    unsigned refs = nxb_ue(&b); nxb_u(&b, 1);
+    nxb_ue(&b); nxb_ue(&b); if (!nxb_u(&b, 1)) nxb_u(&b, 1);
+    nxb_u(&b, 1);
+    if (nxb_u(&b, 1)) { nxb_ue(&b); nxb_ue(&b); nxb_ue(&b); nxb_ue(&b); }
+    size_t at = b.bit; int vui = (int)nxb_u(&b, 1);   // at: vui_parameters_present_flag
+    if (vui) {
+        if (nxb_u(&b, 1) && nxb_u(&b, 8) == 255) nxb_u(&b, 32);              // aspect_ratio_info
+        if (nxb_u(&b, 1)) nxb_u(&b, 1);                                     // overscan
+        if (nxb_u(&b, 1)) { nxb_u(&b, 4); if (nxb_u(&b, 1)) nxb_u(&b, 24); } // video signal type, colour description
+        if (nxb_u(&b, 1)) { nxb_ue(&b); nxb_ue(&b); }                       // chroma location
+        if (nxb_u(&b, 1)) { nxb_u(&b, 32); nxb_u(&b, 32); nxb_u(&b, 1); }   // timing
+        if (nxb_u(&b, 1) || nxb_u(&b, 1)) return 0;                         // NAL / VCL HRD: not rewritten
+        nxb_u(&b, 1);                                                       // pic_struct_present_flag
+        at = b.bit;                                                         // bitstream_restriction_flag
+        if (nxb_u(&b, 1)) return 0;
+    }
+    if (b.bad || refs > 16 || reorder > 16) return 0;
+    uint8_t w8[1100] = {0}; nx_wbits w = {w8, sizeof w8, 0, 0};
+    for (size_t i = 0; i < at; i++) nxw_u(&w, (rbsp[i / 8] >> (7 - i % 8)) & 1, 1);
+    if (!vui) { nxw_u(&w, 1, 1); nxw_u(&w, 0, 8); }   // vui_parameters_present_flag, then aspect ... pic_struct all absent
+    nxw_u(&w, 1, 1);                                  // bitstream_restriction_flag
+    nxw_u(&w, 1, 1); nxw_ue(&w, 2); nxw_ue(&w, 1); nxw_ue(&w, 16); nxw_ue(&w, 16);   // motion_vectors_over_pic_boundaries, the denominators, mv lengths: their inferred values
+    nxw_ue(&w, reorder); nxw_ue(&w, reorder > refs ? reorder : refs);
+    nxw_u(&w, 1, 1); while (w.bit % 8) nxw_u(&w, 0, 1);   // rbsp_trailing_bits
+    if (w.bad) return 0;
+    size_t o = 0, nb = w.bit / 8; int zeros = 0;
+    if (cap < 1) return 0;
+    out[o++] = nal[0];
+    for (size_t i = 0; i < nb; i++) {
+        if (zeros >= 2 && w8[i] <= 3) { if (o >= cap) return 0; out[o++] = 3; zeros = 0; }
+        if (o >= cap) return 0;
+        out[o++] = w8[i]; zeros = w8[i] ? 0 : zeros + 1;
+    }
+    return o;
+}
+
+// ---------- H.264 SPS: decode order equal to output order ----------   // PEANUTS(upstream-candidate)
+// 1 when no picture of the stream can be reordered: pic_order_cnt_type 2 (H.264 8.2.1.3: output order is decode order, in any profile) or Baseline profile, as
+// hle_movie_avc.c's avc_reorder_depth gives depth 0 on the Mac; 0 otherwise or for an SPS it cannot read. MediaCodec keeps a stream's last pictures until end of
+// stream unless it is told the stream has no reordering (low latency), and a player that waits for every picture without sending end of stream (Donkey Kong
+// Country Returns HD's Unity player, its 119 s GI.mp4: Main profile, POC type 2) then waits for good on the movie's last frame
+static inline int avc_sps_in_order(const uint8_t *nal, size_t n) {
+    if (n < 4 || (nal[0] & 31) != 7 || n > 1024) return 0;
+    if (nal[1] == 66) return 1;
+    uint8_t rbsp[1024]; size_t m = 0;
+    for (size_t i = 1; i < n; i++) { if (i >= 3 && nal[i] == 3 && !nal[i - 1] && !nal[i - 2]) continue; rbsp[m++] = nal[i]; }
+    nx_bits b = {rbsp, m, 0, 0};
+    unsigned profile = nxb_u(&b, 8); nxb_u(&b, 16); nxb_ue(&b);
+    switch (profile) {
+    case 44: case 83: case 86: case 100: case 110: case 118: case 122: case 128: case 134: case 135: case 138: case 139: case 144: case 244: {
+        unsigned chroma = nxb_ue(&b); if (chroma > 3) return 0;
+        if (chroma == 3) nxb_u(&b, 1);
+        nxb_ue(&b); nxb_ue(&b); nxb_u(&b, 1);
+        if (nxb_u(&b, 1)) for (unsigned i = 0; i < (chroma == 3 ? 12u : 8u) && !b.bad; i++) {
+            if (!nxb_u(&b, 1)) continue;
+            int last = 8, next = 8;
+            for (unsigned j = 0; j < (i < 6 ? 16u : 64u) && !b.bad; j++) { if (next) next = (last + nxb_se(&b)) & 255; if (next) last = next; }
+        }
+        break;
+    }
+    case 77: case 88: break;
+    default: return 0;
+    }
+    if (nxb_ue(&b) > 12) return 0;   // log2_max_frame_num_minus4
+    unsigned poc = nxb_ue(&b);
+    return !b.bad && poc == 2;
+}
+
 // ---------- MediaCodec output layouts ----------
 // A ByteBuffer output picture: planar I420 (COLOR_FormatYUV420Planar 19 and PackedPlanar 20), semi-planar NV12 (21, PackedSemiPlanar 39, Flexible 0x7f420888 when 21 was asked for,
 // Qualcomm's 32m 0x7fa30c04) or NV21 (Qualcomm 0x7fa30c00). stride / slice are the format's "stride" / "slice-height"; the crop rectangle is inclusive of its left / top edge

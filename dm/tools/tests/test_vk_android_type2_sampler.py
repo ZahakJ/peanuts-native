@@ -11,12 +11,18 @@ HEADER = REPO / 'dm/gfx/nvn/dmsh_abi_vk.h'
 BIND = REPO / 'dm/gfx/vk_android/vka_bind.c'
 
 
-def type2_sampler():
-    """The function itself, from the script's source (vk_android_build.py refuses to be imported)"""
-    src = BUILD.read_text()
+def functions():   # PEANUTS(upstream-candidate): type2_texture beside type2_sampler
+    """type2_sampler and type2_texture, from the script's source (vk_android_build.py refuses to be imported)"""
+    import sys
+    sys.path.insert(0, str(REPO / 'dm/gfx/tools'))
+    import dmsh_abi
+    src = BUILD.read_text(encoding='utf-8')
     a = src.index('def type2_sampler'); b = src.index('\n# PEANUTS(upstream-candidate) end', a)
-    ns = {'re': re}; exec(src[a:b], ns)
-    return ns['type2_sampler']
+    ns = {'re': re, 'abi': dmsh_abi}; exec(src[a:b], ns)
+    return ns
+
+
+def type2_sampler(): return functions()['type2_sampler']
 
 
 class Type2Sampler(unittest.TestCase):
@@ -34,6 +40,21 @@ class Type2Sampler(unittest.TestCase):
         self.assertIsNone(f('fp_t_cb720899_2000005A'))     # texture not in c2
         self.assertIsNone(f('fp_t_cb131074_2000005A'))     # sampler bank 1: not a game uniform buffer
         self.assertIsNone(f('fp_i_cb720898_2000005A'))     # an image has no sampler
+
+    def test_texture_half(self):   # PEANUTS(upstream-candidate)
+        # Only the first word names the texture: the second is the sampler ID's word in c[10], whose byte offset 40 / 48 / 56 / 32 decode_tex took for
+        # combined texture slots 1 / 2 / 3 / 0 of c2 (The Witcher 3 4.04d: 2,127 bindings in 1,148 shaders, among them its deferred light pass 7e064573d2f24090)
+        t = functions()['type2_texture']
+        self.assertEqual(t('fp_t_cb720898_2000005A'), 128)   # c2 word 0x5A = byte 0x168: separate texture 0
+        self.assertEqual(t('fp_t_cb720898_2002807C'), 145)   # sampler word at byte 40 (would be combined slot 1)
+        self.assertEqual(t('fp_t_cb720898_20030072'), 140)   # byte 48 (combined slot 2)
+        self.assertEqual(t('fp_t_cb720898_20038076'), 142)   # byte 56 (combined slot 3)
+        self.assertEqual(t('cp_t_cb524290_2002005C'), 129)   # byte 32 (combined slot 0), compute, sampler in c[7]
+        self.assertEqual(t('fp_t_cb720898_2000000A'), 1)     # a combined texture word stays combined
+        self.assertIsNone(t('fp_t_cb65538_3041005C'))
+        self.assertIsNone(t('fp_t_cb720898_20000059'))       # a word between rows: no slot
+        src = BUILD.read_text()
+        self.assertIn("if not img and type2_sampler(nm): e['reg'] = type2_texture(nm)", src)
 
     def test_flag(self):
         flags = {int(v): k for k, v in re.findall(r'#define DMSH_VK_(BF_\w+)\s+(\d+)', HEADER.read_text())}

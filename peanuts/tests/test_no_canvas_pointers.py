@@ -20,13 +20,12 @@ def ours():
     for d in ('scripts', 'tests', 'docs'):
         yield from sorted(p for p in (REPO / 'peanuts' / d).rglob('*') if p.suffix in ('.py', '.md', '.sh'))
     yield REPO / 'PEANUTS.md'
-    yield REPO / 'peanuts/UPSTREAM-EDITS.md'
 
 
 class Pointers(unittest.TestCase):
     def test_files_are_found(self):
         names = {p.name for p in ours()}
-        for n in ('SettingsPage.java', 'SettingsSections.java', 'AboutPage.java', 'PEANUTS.md', 'UPSTREAM-EDITS.md'):
+        for n in ('SettingsPage.java', 'SettingsSections.java', 'AboutPage.java', 'PEANUTS.md'):
             self.assertIn(n, names)
 
     def test_no_pointer_to_the_design_canvas(self):

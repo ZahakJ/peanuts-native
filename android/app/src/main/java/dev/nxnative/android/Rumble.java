@@ -31,8 +31,9 @@ final class Rumble {
     private final VibrationAttributes attrs = android.os.Build.VERSION.SDK_INT >= 33 ? new VibrationAttributes.Builder().setUsage(VibrationAttributes.USAGE_MEDIA).build() : null;   // PEANUTS: Android 12 (API 33 class; null below)
     private static final int TICK_MS = 40, STEP = 6;   // the envelope's rate, and the least amplitude change (of 255) worth a new vibration
     private static final float DECAY = 0.6f;            // a tick's fall once the game goes quiet: about 0.2 s from full to off
-    /** Per vibrator (players can share the phone's): the value now, the peak since the last tick, the level sent (0..1, under this) */
-    private static final class Env { float now, peak, out; int amp; }
+    /** Per vibrator (only player 1 falls back to the phone's): the value now, the peak since the last tick, the level sent (0..1, under this) */   // PEANUTS(upstream-candidate)
+    private static final class Env { float now, peak, out; int amp; long sentAt; }   // PEANUTS(upstream-candidate)
+    private static final long RENEW_NS = 1_000_000_000L;   // PEANUTS(upstream-candidate): renew 2 s one-shot every 1 s while a steady rumble holds
     private final Map<Vibrator, Env> env = new IdentityHashMap<>();
     private ScheduledExecutorService ticker;
     private volatile boolean muted;   // the in-game panel's Rumble off (mute): the game's changes are dropped until it is on again
@@ -51,14 +52,14 @@ final class Rumble {
         return true;
     }
 
-    /** A controller has a player (after its first key, or when connected): its own vibrator, else the phone's */
+    /** A controller has a player (after its first key, or when connected): its own vibrator, else the phone's (player 1 only, never dual-vibrating phone + controller) */   // PEANUTS(upstream-candidate)
     void route(int device) {
         int p = Native.devicePlayer(device);
         InputDevice d = InputDevice.getDevice(device);
         if (p < 0 || d == null) return;
         VibratorManager vm = d.getVibratorManager();
         int[] ids = vm.getVibratorIds();
-        Vibrator v = ids.length > 0 ? vm.getDefaultVibrator() : phone;
+        Vibrator v = ids.length > 0 ? vm.getDefaultVibrator() : (p == 0 ? phone : null);   // PEANUTS(upstream-candidate)
         if (set(p, v)) Native.note("rumble: player " + (p + 1) + " (" + d.getName() + ") on " + (v == null ? "no vibrator" : ids.length > 0 ? "the controller's vibrator" : "the phone's vibrator"));
     }
 
@@ -73,7 +74,12 @@ final class Rumble {
     /** A player's vibrator; true when it changed */
     private boolean set(int player, Vibrator v) {
         Vibrator was;
-        synchronized (this) { was = byPlayer.get(player); if (was == v && byPlayer.containsKey(player)) return false; byPlayer.put(player, v); }
+        synchronized (this) {   // PEANUTS(upstream-candidate): drop stale envelope when a vibrator is unmapped
+            was = byPlayer.get(player);
+            if (was == v && byPlayer.containsKey(player)) return false;
+            byPlayer.put(player, v);
+            if (was != null && !byPlayer.containsValue(was)) env.remove(was);
+        }
         if (was != null) was.cancel();
         Native.rumbleRoute(player, v != null);
         return true;
@@ -99,6 +105,7 @@ final class Rumble {
     /** Every TICK_MS: each vibrator to its envelope (the peak since the last tick, else the level easing off) */
     private void tick() {
         Map<Vibrator, Integer> send = new IdentityHashMap<>();
+        long nowNs = System.nanoTime();   // PEANUTS(upstream-candidate)
         synchronized (this) {
             for (Map.Entry<Vibrator, Env> m : env.entrySet()) {
                 Env e = m.getValue();
@@ -106,16 +113,17 @@ final class Rumble {
                 e.out = Math.max(target, e.out * DECAY);
                 if (e.out < 0.02f) e.out = 0;
                 int amp = e.out <= 0 ? 0 : Math.max(1, Math.min(255, Math.round(255 * (float)Math.sqrt(e.out))));
-                if (amp == e.amp || (amp != 0 && e.amp != 0 && Math.abs(amp - e.amp) < STEP)) continue;
-                e.amp = amp; send.put(m.getKey(), amp);
+                boolean renew = amp != 0 && e.amp != 0 && nowNs - e.sentAt >= RENEW_NS;   // PEANUTS(upstream-candidate)
+                if (!renew && (amp == e.amp || (amp != 0 && e.amp != 0 && Math.abs(amp - e.amp) < STEP))) continue;   // PEANUTS(upstream-candidate)
+                e.amp = amp; e.sentAt = nowNs; send.put(m.getKey(), amp);   // PEANUTS(upstream-candidate)
             }
         }
         for (Map.Entry<Vibrator, Integer> m : send.entrySet()) {
             if (m.getValue() == 0) m.getKey().cancel();
-            // One long step that repeats: held until the next change replaces it or cancel() stops it
+            // Finite 2 s one-shot (non-repeating) so a missed cancel can never leave a motor stuck forever
             // PEANUTS begin: Android 12: vibrate(effect, VibrationAttributes) is API 33; below it the vibrator's default usage
-            else if (android.os.Build.VERSION.SDK_INT >= 33) m.getKey().vibrate(VibrationEffect.createWaveform(new long[] {10_000}, new int[] {m.getValue()}, 0), attrs);
-            else m.getKey().vibrate(VibrationEffect.createWaveform(new long[] {10_000}, new int[] {m.getValue()}, 0));
+            else if (android.os.Build.VERSION.SDK_INT >= 33) m.getKey().vibrate(VibrationEffect.createOneShot(2_000, m.getValue()), attrs);
+            else m.getKey().vibrate(VibrationEffect.createOneShot(2_000, m.getValue()));
             // PEANUTS end
         }
     }

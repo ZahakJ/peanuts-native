@@ -17,7 +17,7 @@ No `patches.py`.
 
 ## Open
 
-- Luminescent Platinum for Shining Pearl and the other code mods have not been tried on this build: a mod's hooks are keyed to `main`'s build.
+- Luminescent Platinum 2.2F SP: a build with it crashed on a loading screen (AYN Thor, 0.1.9: a null read at `sdk+0x39db4`) with this profile's 2 GB pool. Its build with mods now takes Brilliant Diamond's numbers for the same mod (`dm/peanuts/profile/mod_memory.tsv`: 3 GB pool, larger alias region and reservation); with them a build with the mod ran on an AYN Thor (Turnip, 0.1.9 test build) for about 900 frames with no crash before it was sent to the background (the contributor's log on the pull request); a longer run past the loading screen of the crash is not checked. The other code mods have not been tried on this build: a mod's hooks are keyed to `main`'s build.
 
 ## Android community FPS timing corrections
 
@@ -39,3 +39,5 @@ Source: [Fl4sh9174 Switch emulator mods](https://github.com/Fl4sh9174/Switch-Emu
 **Untested.** Game settings › Display offers **Fill the screen** on 1.3.0 through 1 `aspect_plan` row that nobody has seen on a device (`aspect_plan_untested 1`, and the Fill choice says so). They are every place this build's main has the packed 1920x1080 sizes in code and the 16/9 float words, from a scan of the code on 2026-11-21 with each expected word read on the pack; no community patch stands behind them. With Fill the 3D view may follow the screen, the HUD and menus may not, or the game may draw wrongly or not start. Fit and Stretch are unchanged. Open: every screen, at any shape.
 
 <!-- PEANUTS end -->
+
+- <!-- PEANUTS --> The [targeted shader split](../../../android/SHADERS.md#targeted-split) uses [12 observed RomFS files](shader_files.tsv) out of 18,022 on 1.3.0. A full split took 12.9 s and the targeted one 2.6 s on a PC; the targeted tables match the full scan's and the profile's byte for byte.

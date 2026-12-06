@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# PEANUTS (issue #120, peanuts/UPSTREAM-EDITS.md Round 26): the rewrite step keeps a module whose rewrite would come out the same although its key moved.
+# PEANUTS (issue #120): the rewrite step keeps a module whose rewrite would come out the same although its key moved.
 #
 # A module's key (scripts/pack_android.py rewrite_key) covers the rewriter's files, the module, the profile's whole patches.py and every build / fps_decouple row of its
 # game.tsv. An app whose profile gains a game version adds a build row (and often cuts for the new main), so the key of every module moves and the phone rewrote sdk

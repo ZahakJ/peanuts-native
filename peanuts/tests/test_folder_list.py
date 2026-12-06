@@ -42,8 +42,12 @@ class Keep(unittest.TestCase):
         self.assertIn('getString("game_dir", null)', games)
         addons = between(prefs, 'public static List<String> addonDirs(Context c) {', '\n    }\n')
         self.assertIn('p.getString("update_dir", null), p.getString("dlc_dir", null)', addons)
-        self.assertIn('list(c, "game_dir", null, "game_dirs_extra", dirs)', prefs)
-        self.assertIn('list(c, "update_dir", "dlc_dir", "addon_dirs_extra", dirs)', prefs)
+        self.assertIn('list(c, new String[] {"game_dir"}, "game_dirs_extra", dirs)', prefs)
+        self.assertIn('list(c, new String[] {"update_dir", "dlc_dir"}, "addon_dirs_extra", dirs)', prefs)
+        lst = between(prefs, 'private static void list(Context c, String[] singles, String extraKey, List<String> dirs) {', '\n    }\n')
+        self.assertIn('if (i < dirs.size()) e.putString(singles[i], dirs.get(i)); else e.remove(singles[i]);', lst,
+                      'the second update and DLC folder stays in dlc_dir, so 0.1.8 still finds its DLC folder (igawa6, #696)')
+        self.assertIn('for (int i = singles.length; i < dirs.size(); i++) extra.put(dirs.get(i));', lst, 'the extra list starts after them')
         roots = between(prefs, 'public static List<File> roots(Context c) {', '\n    }\n')
         for f in ('gameDirs(c)', 'addonDirs(c)', 'buildDirs(c)'):
             self.assertIn(f, roots, f'the scan reads {f}')
@@ -55,7 +59,7 @@ class Keep(unittest.TestCase):
             self.assertNotRegex(text, r'PeanutsPrefs\.(updateDir|dlcDir)\(', f'{f.name} reads the one update or DLC folder')
             self.assertNotIn('extraFolders(', text, f'{f.name}: the first-run sheet of the two folders is gone')
         # where an import writes: the game folder that holds the game's file (PeanutsPrefs.homeFor), in every place that starts a build or estimates it
-        for rel, n in (('ui/Library.java', 2), ('ui/BuildPort.java', 1), ('ui/GameSheet.java', 1), ('ui/LibraryScanner.java', 1)):
+        for rel, n in (('ui/Library.java', 2), ('ui/GameSheet.java', 1), ('ui/LibraryScanner.java', 1)):
             self.assertEqual(src(rel).count('PeanutsPrefs.homeFor('), n, rel)
         scan = between(src('ui/LibraryScanner.java'), 'List<Title> scan() {', '\n    }\n')
         self.assertIn('walk(root, sources, seen)', scan, 'a folder inside another: each file once')
@@ -65,7 +69,7 @@ class Keep(unittest.TestCase):
     def test_pickers_keep_their_request_codes(self):
         kinds = (FOLDERS / 'FolderKinds.java').read_text(encoding='utf-8')
         codes = dict(re.findall(r'new FolderKind\("(\w+)",[^;]*?"Pick [^"]+", (\d+),', kinds, re.S))
-        self.assertEqual(codes, {'games': '61', 'addons': '62', 'builds': '68'})
+        self.assertEqual(codes, {'games': '61', 'addons': '62', 'builds': '68', 'media': '75', 'frontend': '74'})
         lib = src('ui/LibrarySettings.java')
         self.assertIn('FolderKinds.ofRequest(request)', lib)
         self.assertNotRegex(lib, r'\bREQ_(GAME|UPDATE_DIR|DLC_DIR|BUILD_DIR)\b')

@@ -792,6 +792,80 @@ void TestEntryPoints(const std::filesystem::path& tmp) {
     munmap(g_main, MainSize);
     PeanutsPatches::ForgetWritten();
 }
+
+// ---- the two pattern scanners (pnrt_stubs.cpp) through "pattern" points ---------------------------------------------------------------------------------------
+// A main of 2 MiB holds one needle exactly at the 1 MiB chunk seam and one later. Every point shares the needle's bytes: each must get its own answer (offset,
+// index, mask are part of what is cached), and index 1 must be the later copy, not the seam copy counted a second time.
+u8* g_scan{};
+constexpr u64 ScanSize = 0x200000;
+int ScanRead(void*, uint64_t addr, void* buf, size_t len) {
+    const u64 base = reinterpret_cast<u64>(g_scan);
+    if (addr < base || addr + len > base + ScanSize) return 0;
+    std::memcpy(buf, reinterpret_cast<void*>(addr), len);
+    return 1;
+}
+void TestPatternPoints(const std::filesystem::path& tmp) {
+    g_scan = static_cast<u8*>(mmap(nullptr, ScanSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    CHECK(g_scan != MAP_FAILED);
+    const u8 needle[] = {0xDE, 0xAD, 0x00, 0xEF, 0x11, 0x22, 0x33, 0x44};
+    std::memcpy(g_scan + 0x100000, needle, sizeof needle);
+    std::memcpy(g_scan + 0x180000, needle, sizeof needle);
+    g_scan[0x100002] = 0x5A; // the copies differ in the byte a wildcard covers, so the exact pattern finds neither
+    g_scan[0x180002] = 0x5A;
+    const auto package = tmp / "patterns";
+    std::filesystem::create_directories(package / "dualscreen");
+    std::ofstream(package / "package.json") << R"({"format":1,"type":"dual-screen-mod","title_id":"01006BB00C6F0000","name":"patterns","version":"0.0.1","min_runtime":19})";
+    std::ofstream(package / "dualscreen" / "manifest.json") << R"({
+      "min_runtime": 19, "format": 1, "title_id": "01006BB00C6F0000", "name": "patterns",
+      "canvas_w": 640, "canvas_h": 360, "background": "#FF102030",
+      "pages": [{"id": "one", "title": "one", "widgets": [{"type": "label", "rect": [40, 40, 560, 40], "text": "ONE", "text_scale": 6, "color": "#FFFFFFFF"}]}]})";
+    std::ofstream(package / "dualscreen" / "909E904AF78AC1B8.json") << R"({"points": {
+        "p0": {"find": {"pattern": "DE AD ?? EF 11 22 33 44"}, "type": "u32"},
+        "p1": {"find": {"pattern": "DE AD ?? EF 11 22 33 44", "offset": "0x10"}, "type": "u32"},
+        "p2": {"find": {"pattern": "DE AD ?? EF 11 22 33 44", "index": 1}, "type": "u32"},
+        "p3": {"find": {"pattern": "DE AD 00 EF 11 22 33 44"}, "type": "u32"}}})";
+    const std::string build = std::string{"909E904AF78AC1B8"} + std::string(48, '0');
+    const std::string package_dir = package.string();
+    PnRtConfig c{};
+    c.package_dir = package_dir.c_str();
+    c.title_id = 0x01006BB00C6F0000ULL;
+    c.build_id_hex = build.c_str();
+    c.main_base = reinterpret_cast<u64>(g_scan);
+    c.main_size = ScanSize;
+    c.panel_w = 640;
+    c.panel_h = 360;
+    c.memory = {nullptr, &ScanRead, nullptr, nullptr, nullptr};
+    c.log = &RtLog;
+    c.log_level = 2;
+    g_rt_log.clear();
+    PnRt* rt = pn_rt_create(&c);
+    CHECK(rt != nullptr);
+    if (rt != nullptr) {
+        Ticks(rt, 3, 2);
+        // The page was published (no UI sink and no pn_rt_frame call here): the status line counts it
+        char status[256];
+        for (int i = 0; i < 50; ++i) {
+            pn_rt_status(rt, status, sizeof status);
+            if (std::strstr(status, " frames=0 ") == nullptr) break;
+            Ticks(rt, 1, 10);
+        }
+        CHECK(std::strstr(status, " frames=0 ") == nullptr && std::strstr(status, " frames=") != nullptr);
+        char tiny[8];
+        CHECK(pn_rt_status(rt, tiny, sizeof tiny) == 7 && std::strlen(tiny) == 7); // truncated, and the length says so
+        pn_rt_destroy(rt);
+    }
+    char tiny[8];
+    CHECK(pn_rt_status(nullptr, tiny, sizeof tiny) == 7 && std::strcmp(tiny, "no runt") == 0); // "no runtime", truncated
+    const auto found = [](const char* what) { return g_rt_log.find(what) != std::string::npos; };
+    CHECK(found("pattern (8 bytes, index 0) found at main+100000"));  // p0
+    CHECK(found("pattern (8 bytes, index 0) found at main+100010"));  // p1: same bytes, its own offset
+    CHECK(found("pattern (8 bytes, index 1) found at main+180000"));  // p2: the later copy, not the seam copy again
+    CHECK(found("pattern (8 bytes) not found in the main module"));   // p3: same bytes as p0, no wildcard
+    if (!found("main+180000")) {
+        std::fprintf(stderr, "%s", g_rt_log.c_str());
+    }
+    munmap(g_scan, ScanSize);
+}
 } // namespace
 
 // The fake host's C functions (strong definitions of the shims' weak references)
@@ -837,6 +911,7 @@ int main(int argc, char** argv) {
     TestHostValues();
     TestPatches();
     TestEntryPoints(tmp);
+    TestPatternPoints(tmp);
     std::filesystem::remove_all(tmp, ec);
     std::printf("svc_test: %d checks, %d failed: %s\n", g_checks, g_failed, g_failed ? "FAILED" : "OK");
     return g_failed ? 1 : 0;

@@ -138,6 +138,35 @@ static void test_entry_hash(void) {
 static uint8_t g_mem[4096];   // "guest memory" at address 0x10000 for the read callback
 static int rd(void *ctx, uint64_t a, void *out, size_t n) { (void)ctx; if (a < 0x10000 || a + n > 0x10000 + sizeof g_mem) return 0; memcpy(out, g_mem + (a - 0x10000), n); return 1; }
 
+static void test_walk_split_ubo_handle(void) {   // PEANUTS(upstream-candidate): Cover both orders of the packed handle words.
+    static vka_bstate s;
+    s.ubo[1][13] = (vka_range){0x10000, 1024};
+    s.tex_base = 100;
+    s.samp_base = 200;
+    const uint32_t sampler = 0x10400000;
+    const uint32_t textures[] = {0x2398, 0x1ee, 0x335, 0x133, 0x3e5, 0x3e1, 0};
+    const uint16_t offsets[] = {24, 8, 0, 16, 40, 48, 56};
+    memcpy(g_mem + 992, &sampler, sizeof sampler);
+    for (unsigned i = 0; i < sizeof textures / sizeof *textures; i++) {
+        memcpy(g_mem + offsets[i], &textures[i], sizeof textures[i]);
+        dmsh_vk_bind b = {.kind = DMSH_VK_KIND_TEX_UBO, .desc = 1, .binding = 257 + i, .count = 1,
+                         .reg = 13, .off = 992, .skind = DMSH_VK_KIND_SAMP_UBO, .sreg = 13, .soff = offsets[i]};
+        dmsh_vk_entry e = {.stage = DMSH_VK_STAGE_FS, .bind_count = 1};
+        for (unsigned order = 0; order < 2; order++) {
+            vka_res r = {0};
+            CHECK(vka_walk(&s, 1, &e, &b, 0, 64, rd, NULL, &r, 1, NULL, NULL, 0) == 1, "split UBO handle walks");
+            if (textures[i])
+                CHECK(r.what == VKA_R_TEX && r.tid == (int)textures[i] + 100 && r.sid == 260 + 200,
+                      "binding %u order %u: decoded %d/%d", b.binding, order, r.tid, r.sid);
+            else
+                CHECK(r.what == VKA_R_NULL, "a sampler word alone does not bind a texture");
+            uint16_t off = b.off;
+            b.off = b.soff;
+            b.soff = off;
+        }
+    }
+}
+
 static void test_walk(void) {
     static vka_bstate s; memset(&s, 0, sizeof s);
     s.ubo[1][0] = (vka_range){0x10000, 256}; s.ubo[1][2] = (vka_range){0x10100, 64};
@@ -146,6 +175,14 @@ static void test_walk(void) {
     s.tex_base = 100; s.samp_base = 200; s.base_instance = 61; s.samples = 4;
     uint32_t h = 5 | 6u << 20; memcpy(g_mem + 0x10, &h, 4);   // a handle in uniform slot 0 at byte 0x10
     uint64_t sa = 0x30000; memcpy(g_mem + 0x20, &sa, 8);
+    // PEANUTS(upstream-candidate): a handle split over two uniform buffers (slot 0 and slot 2: slot 2 starts at byte 0x100 of g_mem) is the OR of both words. Reversed: the translator's
+    // texture word (slot 0, 0x50) holds only the sampler bits and its sampler word (slot 2, 8) only the texture bits; standard: the other way round.   // PEANUTS(upstream-candidate)
+    { uint32_t sw = 6u << 20, tw = 5; memcpy(g_mem + 0x50, &sw, 4); memcpy(g_mem + 0x108, &tw, 4); memcpy(g_mem + 0x58, &tw, 4); memcpy(g_mem + 0x110, &sw, 4); }   // PEANUTS(upstream-candidate)
+    // PEANUTS(upstream-candidate): both words carry sampler bits (texture word: texture 5, sampler 1; sampler word: sampler 2): the texture word has a texture field, so it reads as before (the sampler word's 2).
+    // Guards: SAMP_RAW (the sampler word is an ID, not a handle: no OR, the texture from its own word) and NOSLOT (no texture).
+    { uint32_t tw = 5 | 1u << 20, sw = 2u << 20, raw = 9; memcpy(g_mem + 0x60, &tw, 4); memcpy(g_mem + 0x118, &sw, 4); memcpy(g_mem + 0x68, &tw, 4); memcpy(g_mem + 0x120, &raw, 4); memcpy(g_mem + 0x70, &tw, 4); memcpy(g_mem + 0x128, &sw, 4); }   // PEANUTS(upstream-candidate)
+    // PEANUTS(upstream-candidate): two full handles (texture word: texture 5, sampler 1; sampler word: texture 7, sampler 2), the masked form's words: read as before, texture 5 and sampler 2 (the OR would give 7 and 3)
+    { uint32_t tw = 5 | 1u << 20, sw = 7 | 2u << 20; memcpy(g_mem + 0x78, &tw, 4); memcpy(g_mem + 0x130, &sw, 4); }   // PEANUTS(upstream-candidate)
     dmsh_vk_bind b[] = {
         {.kind = DMSH_VK_KIND_CBUF, .desc = 6, .binding = 256, .count = 1, .reg = 2, .soff = 0xFFFF},
         {.kind = DMSH_VK_KIND_CBUF, .desc = 6, .binding = 257, .count = 1, .reg = 9, .soff = 0xFFFF},   // not bound
@@ -159,12 +196,18 @@ static void test_walk(void) {
         {.kind = DMSH_VK_KIND_TEX_C2A, .desc = 1, .binding = 265, .count = 3, .off = DMSH_C2_TEX, .skind = DMSH_VK_KIND_SAMP_C2A, .soff = DMSH_C2_SAMP + 8 * 5, .dim = 1},
         {.kind = DMSH_VK_KIND_TEX_POOL, .desc = 2, .binding = 0, .set = 1},
         {.kind = DMSH_VK_KIND_SUPPORT, .desc = 6, .binding = 266, .count = 1, .reg = -1},
+        {.kind = DMSH_VK_KIND_TEX_UBO, .desc = 1, .binding = 267, .count = 1, .reg = 0, .off = 0x50, .skind = DMSH_VK_KIND_SAMP_UBO, .sreg = 2, .soff = 8, .dim = 1},      // reversed words   // PEANUTS(upstream-candidate)
+        {.kind = DMSH_VK_KIND_TEX_UBO, .desc = 1, .binding = 268, .count = 1, .reg = 0, .off = 0x58, .skind = DMSH_VK_KIND_SAMP_UBO, .sreg = 2, .soff = 0x10, .dim = 1},   // standard words   // PEANUTS(upstream-candidate)
+        {.kind = DMSH_VK_KIND_TEX_UBO, .desc = 1, .binding = 269, .count = 1, .reg = 0, .off = 0x60, .skind = DMSH_VK_KIND_SAMP_UBO, .sreg = 2, .soff = 0x18, .dim = 1},   // sampler bits in both words   // PEANUTS(upstream-candidate)
+        {.kind = DMSH_VK_KIND_TEX_UBO, .desc = 1, .binding = 270, .count = 1, .reg = 0, .off = 0x68, .skind = DMSH_VK_KIND_SAMP_UBO, .sreg = 2, .soff = 0x20, .dim = 1, .flags = DMSH_VK_BF_SAMP_RAW},   // PEANUTS(upstream-candidate)
+        {.kind = DMSH_VK_KIND_TEX_UBO, .desc = 1, .binding = 271, .count = 1, .reg = 0, .off = 0x70, .skind = DMSH_VK_KIND_SAMP_UBO, .sreg = 2, .soff = 0x28, .dim = 1, .flags = DMSH_VK_BF_NOSLOT},   // PEANUTS(upstream-candidate)
+        {.kind = DMSH_VK_KIND_TEX_UBO, .desc = 1, .binding = 272, .count = 1, .reg = 0, .off = 0x78, .skind = DMSH_VK_KIND_SAMP_UBO, .sreg = 2, .soff = 0x30, .dim = 1},   // two full handles   // PEANUTS(upstream-candidate)
     };
     dmsh_vk_entry e = {.stage = DMSH_VK_STAGE_FS, .bind_count = sizeof b / sizeof *b};
     vka_res r[32]; char why[200] = ""; int pool = 0;
     int n = vka_walk(&s, 1, &e, b, 0, 64, rd, NULL, r, 32, &pool, why, sizeof why);
-    CHECK(n == 13, "walk: %d results (%s)", n, why);
-    if (n == 13) {
+    CHECK(n == 19, "walk: %d results (%s)", n, why);   // PEANUTS(upstream-candidate)
+    if (n == 19) {   // PEANUTS(upstream-candidate)
         CHECK(r[0].what == VKA_R_BUF && r[0].addr == 0x10100 && r[0].size == 64 && r[0].binding == 256, "cbuf 2");
         CHECK(r[1].what == VKA_R_NULL, "unbound cbuf reads null");
         CHECK(r[2].what == VKA_R_TEX && r[2].tid == 107 && r[2].sid == 203, "combined slot 1: %d/%d", r[2].tid, r[2].sid);   // PEANUTS(upstream-candidate)
@@ -177,6 +220,12 @@ static void test_walk(void) {
         CHECK(r[9].what == VKA_R_NULL && r[10].what == VKA_R_TEX && r[10].tid == 107 && r[10].sid == 200 + (3 | 11) && r[10].elem == 1 && r[11].what == VKA_R_NULL,
               "c2 array: %d %d/%d %d", r[9].what, r[10].tid, r[10].sid, r[11].what);
         CHECK(r[12].what == VKA_R_SUPPORT, "support");
+        CHECK(r[13].what == VKA_R_TEX && r[13].tid == 105 && r[13].sid == 206, "handle split over two buffers, reversed words, is ORed (texture 0 and sampler 0 without the OR): %d/%d", r[13].tid, r[13].sid);   // PEANUTS(upstream-candidate)
+        CHECK(r[14].what == VKA_R_TEX && r[14].tid == 105 && r[14].sid == 206, "handle split over two buffers, standard words: %d/%d", r[14].tid, r[14].sid);   // PEANUTS(upstream-candidate)
+        CHECK(r[15].what == VKA_R_TEX && r[15].tid == 105 && r[15].sid == 202, "sampler bits in both words: read as before: %d/%d", r[15].tid, r[15].sid);   // PEANUTS(upstream-candidate)
+        CHECK(r[16].what == VKA_R_TEX && r[16].tid == 105 && r[16].sid == 209, "SAMP_RAW: texture from its own word, sampler the ID plus the base: %d/%d", r[16].tid, r[16].sid);   // PEANUTS(upstream-candidate)
+        CHECK(r[17].what == VKA_R_NULL, "NOSLOT binds no texture: %d", r[17].what);   // PEANUTS(upstream-candidate)
+        CHECK(r[18].what == VKA_R_TEX && r[18].tid == 105 && r[18].sid == 202, "two full handles read as before (texture word's texture, sampler word's sampler): %d/%d", r[18].tid, r[18].sid);   // PEANUTS(upstream-candidate)
         CHECK(pool, "a pool record marks the draw as using set 1");
     }
     // Daybreak II rotates three full 20-bit texture pools. A pool switch must
@@ -189,7 +238,7 @@ static void test_walk(void) {
     for (int bank = 0; bank < 3; bank++) {
         s.tex_base = bank << 20;
         int count = vka_walk(&s, 1, &e, b, 0, 64, rd, NULL, r, 32, &pool, why, sizeof why);
-        CHECK(count == 13 && r[2].tid == s.tex_base + 7 && *treg_lookup(r[2].tid) == 900u + bank &&
+        CHECK(count == 19 && r[2].tid == s.tex_base + 7 && *treg_lookup(r[2].tid) == 900u + bank &&   // PEANUTS(upstream-candidate)
               r[2].sid == 203 && r[3].tid == s.tex_base + 9 && r[3].sid == 211 &&
               r[7].tid == s.tex_base + 13, "pool %d: direct texture/image or sampler crossed pools", bank);
         int i = (2 - bank) * TREG_PAGE + 7;
@@ -253,6 +302,14 @@ static void test_walk(void) {
         ni = vka_tabpool_ids(&s, 1, &et, tb, rd, NULL, ids, 8, &dim);
         CHECK(ni == 2 && ids[1] == 123, "an empty entry is left out: %d", ni);
         memcpy(g_mem + 0x48, &hs[1], 4);
+        // PEANUTS(upstream-candidate): combined table handles keep their sampler IDs
+        dmsh_vk_bind cb = {.kind = DMSH_VK_KIND_TEX_UBO, .desc = 1, .binding = 256, .count = 3, .reg = 0, .off = 0x40,
+                          .skind = DMSH_VK_KIND_SAMP_UBO, .sreg = 0, .soff = 0x40, .dim = 2};
+        vka_tabpool_record(&cb); et.bind_count = 1; tp = 0;
+        na = vka_walk(&s, 1, &et, &cb, 0, 64, rd, NULL, r, 32, &tp, why, sizeof why);
+        CHECK(na == 1 && !r[0].sid && !r[0].tid && cb.kind == DMSH_VK_KIND_SAMP_ID && (tp & VKA_POOL_READS), "a combined table keeps an unused default binding and marks pool reads");
+        ni = vka_tabpool_ids(&s, 1, &et, &cb, rd, NULL, ids, 8, &dim);
+        CHECK(ni == 3 && ids[0] == 121 && ids[1] == 122 && ids[2] == 123, "combined table textures are still made before the draw");
     }
     // An image whose handle the game keeps in its uniform buffer (DMSH_VK_KIND_IMG_UBO; Unreal Engine 5.6 on the Switch 2, Orbitals' compute shaders: c[3] word 2): a storage
     // image of the handle's texture ID with the pool base, as tex_ubo's and upstream's IMGU; a zero handle binds nothing
@@ -470,6 +527,7 @@ int main(void) {
     test_compat();
     test_gml();
     test_walk();
+    test_walk_split_ubo_handle();   // PEANUTS(upstream-candidate): Cover both orders of the packed handle words.
     test_real();
     if (g_fail) { printf("t_android_shlib: %d failures\n", g_fail); return 1; }
     printf("t_android_shlib: ok\n");

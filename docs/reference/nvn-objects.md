@@ -197,6 +197,15 @@ The game may also write into an NVN object directly, without an NVN call, throug
 - **Check:** `make -C dm/host/tests GAME=<id> run` (`t_android_texown`: a copy finalized before and after its original, a re-Initialize of a copy, a moved original, many owners).
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) (upstream on the Mac: about 15,000 first uploads a frame in Kokiri Forest); on the phone pending a check.
 
+<!-- PEANUTS(upstream-candidate) -->
+### Drawing with a copy of a program object
+
+- **Symptom:** Android: a black picture with the game's frame loop running; `[RED] vk: shader … (program stage 0) is not in the shader library` for the same keys every run, none of them in the profile's `shader_map.tsv`, and `[RED] vk: 51 % of draws skipped … (causes: shaders refused …)`. With `DM_NVN_SHDUMP` set no shader is missing and nothing is dumped. `DM_NVN_PROGTRACE` with the missing keys logs none of them at `nvnProgramSetShaders`.
+- **Cause:** `NVNprogram` is plain data: the engine copies a program object by value after `nvnProgramSetShaders` and draws with the copy. The host kept a program's stage keys by the object's address (`hle_nvn.c` `pk_get`), so the copy had none, and `prog_key` made them at its first draw from the copy's `sd[i].control`, a section NVN guarantees only during `SetShaders`, which the game had reused by then: the key named a shader no split has. `DM_NVN_SHDUMP` hid it by handing every stage a host copy of its section at `SetShaders` (about 450 MB more on Ori and the Will of the Wisps).
+- **Fix:** every game (`hle_nvn.c` `pk_get` / `pk_drop`). The keys are kept by the program's serial, which the copy carries, as the replay keeps the program's resolved shaders (`vka_shader.c` `pr_find`). As with [texture objects](#finalizing-a-copy-of-a-texture-object-vulkan-replay), the record holds the object `SetShaders` ran on, and a `Finalize` or a new `SetShaders` of another object leaves the keys to it. The rules are in `nvn_progkeys.h`.
+- **Check:** `make -C dm/host/tests GAME=<id> run` (`t_nvn_progkeys`: a copy finds the original's keys; finalizing or setting shaders on a copy leaves them; the owner's new `SetShaders` and `Finalize` drop them; the table key is never the pointer map's empty slot or tombstone).
+- **Found on:** Ori and the Will of the Wisps (`01008DD013200000`, 1.2.1, Unity 2018.4.24f1, SDK 9.4.0; no profile in this repository yet): 32 vertex shaders, half the draws, on Turnip.
+
 ### Dead texture serials kept in a ghost table
 
 - **Symptom:** the serial table grows by about 10 entries a frame (276,000 after 25,000 frames).
@@ -789,3 +798,11 @@ Games read this count as a position in their own command memory and size their h
 - **Cause:** `agl`'s sampler pool manager (`main+0x980e20` in Super Mario Odyssey 1.4.1, SDK 7.3.2) deduplicates `NVNsampler` objects by hashing bytes `[0x08..0x60)` (`0x58` bytes, skipping real NVN's 8-byte header) before calling `nvnSamplerCompare`. Two mismatches broke deduplication: (1) `nvnSamplerInitialize` (`hle_nvn.c`) did not zero trailing bytes of `NVNsampler` (`0x60` bytes on SDK ≤ 10 / NVN 53; `0x30` bytes on NVN 55+), leaving stack garbage in the hashed range; and (2) `samp_t` (`nvn_obj.h`) placed `samp_par` at offset `+4`, leaving `minf`, `magf`, `ws` and `wt` before `+8` so samplers differing only in filter/wrap collided in the hash and missed. The resulting ~23–60 re-registrations per frame wrapped the 4,096-entry sampler ring buffer, overwriting an older `lod 0..0` slot with `lod 2..2`–`4..4` in the same frame a bloom downsample pass reused it.
 - **Fix:** align `samp_t.p` to offset `+8` (`uint32_t magic, pad; samp_par p;`, still 48 bytes / `0x30` so it fits `NVNsampler` on all SDKs) and zero the full object in `nvnSamplerInitialize` (`0x60` bytes when `dm_sdk_major() > 0 && dm_sdk_major() <= 10 && !dm_sdk_ounce()`, else `sizeof(NVNsampler)`). Checked in `dm/gfx/tests/t_nvn.c`.
 - **Found on:** [Super Mario Odyssey](../../dm/games/0100000000010000/README.md#rendering) 1.4.1 (AYN Odin 3, Turnip v27.0.0-R3 and Stock Qualcomm `V@0800.72`: 0 spikes in 25 s and 0 sampler registrations in 2 s on both drivers).
+
+### Unfenced nvnSyncWait returning timeout on early spin
+
+<!-- PEANUTS: an entry of this fork. -->
+- **Symptom:** game render thread spins indefinitely on an `NVNsync` wait before its first `nvnWindowAcquireTexture` instead of proceeding with frame submission.
+- **Cause:** `nvnSyncWait()` (`dm/gfx/nvn/hle_nvn.c`) returned `NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED` when called on a sync object that had never been fenced (`!o->fenced`), inconsistent with `nvnQueueWaitSync()` and real NVN semantics where an unfenced/initialized sync is already signaled.
+- **Fix:** return `NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED` when `!o->fenced` in `nvnSyncWait()`. Checked in `dm/gfx/tests/t_nvn.c`.
+- **Found on:** DOOM (2016) (1.4.1, profile pending).

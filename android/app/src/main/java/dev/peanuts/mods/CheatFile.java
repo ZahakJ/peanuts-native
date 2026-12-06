@@ -27,6 +27,9 @@ import java.util.regex.Pattern;
  * Each cheat gets a kind from its opcodes ({@link #classify}): Code (it writes main's code), Data, Value (one plain number written to data, which the in-game tab
  * offers to change), or Not supported (an opcode, width, condition or operand the host's VM does not run: hle_cheats.c ins_dec). The key-press conditionals
  * (opcode 8, C4) give its "Hold" buttons.
+ * <p>
+ * After a game update a source with no file for the new version gives its cheats from its check data instead ({@link #fromMncf}: MncfBuild), each at the
+ * place it was found again, or off with the reason it does not run there.
  */
 public final class CheatFile {
     private CheatFile() {}
@@ -54,11 +57,15 @@ public final class CheatFile {
         public final boolean pointers;     // reads a pointer chain (opcode 5)
         public final int valueWord, valueWidth;   // Value: the index of the number's first word in words, and its width in bytes; else -1, 0
         public final long[] words;
+        public final String reason;        // why it does not run on this build, from its check data (MncfBuild's reason, MncfWords: own-only too); null else
 
-        Cheat(String name, String key, String group, boolean master, List<String> lines, long[] words, Shape s) {
+        Cheat(String name, String key, String group, boolean master, List<String> lines, long[] words, Shape s) { this(name, key, group, master, lines, words, s, null); }
+
+        Cheat(String name, String key, String group, boolean master, List<String> lines, long[] words, Shape s, String reason) {
             this.name = name; this.key = key; this.group = group; this.master = master; this.lines = Collections.unmodifiableList(lines); this.words = words;
             kind = s.kind; hold = Collections.unmodifiableList(s.hold); why = s.why; codePlaces = s.codePlaces; pointers = s.pointers;
             valueWord = s.valueWord; valueWidth = s.valueWidth;
+            this.reason = reason;
         }
 
         public boolean switchable() { return !master && kind != Kind.UNSUPPORTED; }
@@ -223,6 +230,48 @@ public final class CheatFile {
         return p;
     }
 
+    /**
+     * Check data made ready for a build the source has no file for (MncfBuild.Ready) as the page and the tab read a file: its cheats in the file's order with
+     * their groups and their Atmosphère code at the new places (kind and hold buttons from it, as for any file), the ones that do not run as Not supported with
+     * their reason, masters apart. ownOnly: the keys of the cheats the player keeps to their own version (CheatSources.ownOnly), off with MncfWords.OWN_ONLY.
+     * own: the file the check data was made from, parsed (null: none). Each cheat takes the key that file gives the same entry (its n-th entry of that name),
+     * so it keeps the player's on or off; without it, names are made unique as parse makes them ("Name #2"). Its Restore Code entries stay hidden, as parse
+     * keeps them (the host puts the original code back by itself)
+     */
+    public static Parsed fromMncf(MncfBuild.Ready r, long textEnd, Set<String> ownOnly, Parsed own) {
+        Parsed p = new Parsed();
+        Map<String, Integer> seen = new HashMap<>();
+        Map<String, List<String>> ownKeys = new HashMap<>();   // the file's keys of its cheats and masters by name, in its order
+        if (own != null) {
+            for (Cheat c : own.masters) ownKeys.computeIfAbsent(c.name, k -> new ArrayList<>()).add(c.key);
+            for (Cheat c : own.cheats) ownKeys.computeIfAbsent(c.name, k -> new ArrayList<>()).add(c.key);
+        }
+        for (MncfBuild.Cheat c : r.cheats) {
+            String name = c.name.length() > NAME_MAX ? c.name.substring(0, NAME_MAX) : c.name;
+            if (restore(name)) { if (!p.restores.contains(name)) p.restores.add(name); continue; }
+            int dup = seen.merge(name, 1, Integer::sum) - 1;
+            List<String> keys = ownKeys.get(name);
+            String key = keys != null && dup < keys.size() ? keys.get(dup) : dup == 0 ? name : name + " #" + (dup + 1);
+            String reason = c.reason != null ? c.reason : !c.master && ownOnly.contains(key) ? MncfWords.OWN_ONLY : null;
+            List<String> lines = reason != null ? new ArrayList<String>() : new ArrayList<>(c.lines);
+            List<Long> ws = new ArrayList<>();
+            for (String l : lines) if (codeLine(l)) words(l, ws);
+            long[] w = new long[ws.size()];
+            for (int i = 0; i < w.length; i++) w[i] = ws.get(i);
+            Shape s;
+            if (reason == null) s = classify(w, textEnd);
+            else { s = new Shape(); s.kind = Kind.UNSUPPORTED; s.why = reason; }
+            Cheat x = new Cheat(name, key, c.group, c.master, lines, w, s, reason);
+            if (c.master) {   // not a switch; one that does not run here is left out
+                if (reason == null) p.masters.add(x);
+                continue;
+            }
+            p.cheats.add(x);
+            if (!c.group.isEmpty() && !p.groups.contains(c.group)) p.groups.add(c.group);
+        }
+        return p;
+    }
+
     /** No code, or only end / else words (opcode 2): what cheatslips puts under a group heading */
     static boolean noop(long[] w) {
         for (long x : w) if ((x >>> 28) != 2) return false;
@@ -371,6 +420,7 @@ public final class CheatFile {
 
     /** The same, a Value cheat writing value (the number set in the in-game Mods tab, CheatValues) */
     public static String describe(Cheat c, long value) {
+        if (c.reason != null) return MncfWords.reason(c.reason) + " It stays off.";
         String hold = c.hold.isEmpty() ? null : String.join(" or ", c.hold);
         switch (c.kind) {
             case UNSUPPORTED:

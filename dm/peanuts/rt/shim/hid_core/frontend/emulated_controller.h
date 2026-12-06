@@ -1,8 +1,8 @@
 // PNRT shim for Eden's hid_core/frontend/emulated_controller.h: PadIsPushed() (mod_state.cpp)
 // and the controller focus mode (mod_nav.cpp ReadNavPad / LatchNavPad) ask the emulated
-// controllers for their buttons and sticks. The host does not expose the real pad yet, so
-// HIDCore::GetEmulatedController() returns nullptr and every caller takes its "no controller"
-// branch (not pushed / no buttons).
+// controllers for their buttons and sticks. HIDCore::GetEmulatedController() hands out player 1
+// and handheld, whose state is the pad the host reports each tick (PnRtPad::read /
+// pn_rt_pad_state, read through PnShim::Pad*); any other npad gets nullptr.
 #pragma once
 
 #include "common/common_types.h"

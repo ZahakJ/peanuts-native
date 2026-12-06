@@ -64,6 +64,9 @@ Only for a game with mods: the game's mods, as on its Mods & Cheats page.
 
 Settings > App > **Mods tab** (and a game's own Mods & Cheats page) can hide the Cheats and Mods tabs.
 
+### Players <!-- PEANUTS -->
+Only while the game runs in a [Peanuts Local](Multiplayer#peanuts-local-play-together-on-the-same-wi-fi) room: everyone in the room, the host first and marked **Host**, your own row marked **This device**. The host also sees the room code and **Remove** on every other row (it asks first; the player sees **Removed by the host.** and can join again).
+
 ### Controls
 - **Controllers > Player 1** (while a gamepad is connected).
 - **On-screen controls**: Auto / On / Off, opacity, size, vibration on press, the log, the show / hide button, **Reset the controls**, **Edit the controls layout…**.
@@ -94,5 +97,5 @@ The app asks once which layout you want (twice if you pick **Later** the first t
 
 ## Sources
 
-`InGamePanel.java`, `dev/peanuts/ingame/` (`GameMenu`, `Rail`, `GameRows`, `BottomScreen`, `BottomMenu`), `SidePanel.java`, `PadPanel.java`, `TouchControls.java`, `PanelLook.java`, `Overlay.java`, `Lsfg.java`, `GameUpscaler.java`, `peanuts/UPSTREAM-EDITS.md` (In-game menus).
+`InGamePanel.java`, `dev/peanuts/ingame/` (`GameMenu`, `Rail`, `GameRows`, `BottomScreen`, `BottomMenu`), `SidePanel.java`, `PadPanel.java`, `TouchControls.java`, `PanelLook.java`, `Overlay.java`, `Lsfg.java`, `GameUpscaler.java`.
 <!-- PEANUTS end -->

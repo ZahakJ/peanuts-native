@@ -2,7 +2,7 @@
 //   static native int    keys(String prodKeysPath);
 //   static native String probe(String file);                                  // a JSON array of {title_id, app_id, kind, version, name, publisher}; null on failure
 //   static native int    icon(String file, String titleId, String outPng);     // titleId may be null (the first title with an icon)
-//   static native int    writeNup(String out, String[] inputs, String baseTitleId, Progress cb);
+//   static native int    writeNup(String out, String[] inputs, String baseTitleId, long update, String[] without, Progress cb);   // update, without: NxTake
 //   static native int    firmwareFonts(String firmwareDir, String outDir);
 //   static native String lastError();
 //   static native void   setThreads(int n);                                     // optional: writeNup's reader threads (0 = automatic: online CPUs, at most 6); the .nup is the same
@@ -72,15 +72,17 @@ static void jprogress(void *user, const char *step, long long done, long long to
     if ((*c->env)->ExceptionCheck(c->env)) (*c->env)->ExceptionClear(c->env);   // a throwing callback does not stop the writer
 }
 
-JNIEXPORT jint JNICALL Java_dev_peanuts_importer_Native_writeNup(JNIEnv *env, jclass cls, jstring out, jobjectArray inputs, jstring base, jobject cb) {
-    const char *o = cstr(env, out), *b = cstr(env, base); int n = inputs ? (*env)->GetArrayLength(env, inputs) : 0, rc = -1;
-    const char **in = calloc(n ? (size_t)n : 1, sizeof *in); jstring *js = calloc(n ? (size_t)n : 1, sizeof *js);
+JNIEXPORT jint JNICALL Java_dev_peanuts_importer_Native_writeNup(JNIEnv *env, jclass cls, jstring out, jobjectArray inputs, jstring base, jlong update, jobjectArray without, jobject cb) {
+    const char *o = cstr(env, out), *b = cstr(env, base); int n = inputs ? (*env)->GetArrayLength(env, inputs) : 0, w = without ? (*env)->GetArrayLength(env, without) : 0, rc = -1;
+    // the inputs' strings, then the left-out add-ons'
+    const char **in = calloc((size_t)(n + w) + 1, sizeof *in); jstring *js = calloc((size_t)(n + w) + 1, sizeof *js);
     if (o && b && in && js) {
-        for (int i = 0; i < n; i++) { js[i] = (*env)->GetObjectArrayElement(env, inputs, i); in[i] = cstr(env, js[i]); }
+        for (int i = 0; i < n + w; i++) { js[i] = (*env)->GetObjectArrayElement(env, i < n ? inputs : without, i < n ? i : i - n); in[i] = cstr(env, js[i]); }
+        NxTake take = { update, in + n, w };
         Cb c = { env, cb, NULL };
         if (cb) { jclass k = (*env)->GetObjectClass(env, cb); c.on = (*env)->GetMethodID(env, k, "on", "(Ljava/lang/String;JJ)V"); if (!c.on) { (*env)->ExceptionClear(env); c.cb = NULL; } }
-        rc = nximport_write_nup(o, in, n, b, c.cb ? jprogress : NULL, &c);
-        for (int i = 0; i < n; i++) { cfree(env, js[i], in[i]); if (js[i]) (*env)->DeleteLocalRef(env, js[i]); }
+        rc = nximport_write_nup_take(o, in, n, b, &take, c.cb ? jprogress : NULL, &c);
+        for (int i = 0; i < n + w; i++) { cfree(env, js[i], in[i]); if (js[i]) (*env)->DeleteLocalRef(env, js[i]); }
     }
     free(in); free(js); cfree(env, out, o); cfree(env, base, b); return rc;
 }
@@ -97,3 +99,36 @@ JNIEXPORT jstring JNICALL Java_dev_peanuts_importer_Native_lastError(JNIEnv *env
 JNIEXPORT void JNICALL Java_dev_peanuts_importer_Native_setThreads(JNIEnv *env, jclass cls, jint n) { nximport_set_threads((int)n); }
 // Stop (issue #149): any thread; writeNup then returns -1 within about a second ("the import was stopped"). on = false before an import starts
 JNIEXPORT void JNICALL Java_dev_peanuts_importer_Native_cancel(JNIEnv *env, jclass cls, jboolean on) { nximport_cancel(on ? 1 : 0); }
+
+JNIEXPORT jint JNICALL Java_dev_peanuts_importer_Native_extractExefs(JNIEnv *env, jclass cls, jstring outDir, jobjectArray inputs, jstring base, jobject cb) {
+    const char *o = cstr(env, outDir), *b = cstr(env, base); int n = inputs ? (*env)->GetArrayLength(env, inputs) : 0, rc = -1;
+    const char **in = calloc(n ? (size_t)n : 1, sizeof *in); jstring *js = calloc(n ? (size_t)n : 1, sizeof *js);
+    if (o && b && in && js) {
+        for (int i = 0; i < n; i++) { js[i] = (*env)->GetObjectArrayElement(env, inputs, i); in[i] = cstr(env, js[i]); }
+        Cb c = { env, cb, NULL };
+        if (cb) { jclass k = (*env)->GetObjectClass(env, cb); c.on = (*env)->GetMethodID(env, k, "on", "(Ljava/lang/String;JJ)V"); if (!c.on) { (*env)->ExceptionClear(env); c.cb = NULL; } }
+        rc = nximport_extract_exefs(o, in, n, b, c.cb ? jprogress : NULL, &c);
+        for (int i = 0; i < n; i++) { cfree(env, js[i], in[i]); if (js[i]) (*env)->DeleteLocalRef(env, js[i]); }
+    }
+    free(in); free(js); cfree(env, outDir, o); cfree(env, base, b); return rc;
+}
+
+JNIEXPORT jbyteArray JNICALL Java_dev_peanuts_importer_Native_readRomfsFile(JNIEnv *env, jclass cls, jstring spec, jstring relPath, jint maxBytes) {
+    const char *s = cstr(env, spec), *p = cstr(env, relPath);
+    jbyteArray out = NULL;
+    if (s && p && maxBytes > 0) {
+        size_t cap = (size_t)maxBytes;
+        if (cap > (16u << 20)) cap = 16u << 20;
+        uint8_t *buf = malloc(cap);
+        if (buf) {
+            int64_t got = nximport_romfs_read_file(s, p, buf, cap);
+            if (got >= 0) {
+                out = (*env)->NewByteArray(env, (jsize)got);
+                if (out && got > 0) (*env)->SetByteArrayRegion(env, out, 0, (jsize)got, (const jbyte *)buf);
+            }
+            free(buf);
+        }
+    }
+    cfree(env, spec, s); cfree(env, relPath, p);
+    return out;
+}

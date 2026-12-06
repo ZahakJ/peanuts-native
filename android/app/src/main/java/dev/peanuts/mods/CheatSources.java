@@ -12,12 +12,20 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import io.github.davdxpx.mistel.mncf.CodeModule;
+import io.github.davdxpx.mistel.mncf.ConvertException;
+
 /**
  * The player's cheat sources of a game (SPEC-mod-menu.md, Package B 3) and the one merged file the host reads (DM_CHEATS: &lt;folder&gt;/&lt;build&gt;.txt). No
  * Android classes: CheatLoaderJvmTest runs it. The folder is the launcher's cheats folder of the game (&lt;files&gt;/cheats/&lt;title ID&gt;/, CheatsUi.folder).
  * <ul>
  * <li>Each import is a source: &lt;folder&gt;/sources/&lt;id&gt;/ with its files by build (&lt;BID&gt;.txt, the game's build and any other the pick held) and
  *     source.tsv (its name, where it came from, when it was added, on or off). A source is switched off or removed as a whole.</li>
+ * <li>Beside the files, Peanuts' own check data ({@link #CHECK}, never shown or exported): for each file of a build the game ran as, the file as Mistel's
+ *     converter writes it with the game's own main of that build (MncfConvert), so each patch names the code it was made for and finds its place by the code
+ *     around it ({@link #record}). On a later build the source has no file for, its newest check data is made ready for that build ({@link #prepare}:
+ *     MncfBuild), and a cheat runs at its new place only where its place was found once and the code there is the code it was made for. The player keeps a
+ *     cheat to its own version one by one ({@link #ownOnly}). Without check data, or with check/ deleted, a source works as on 0.1.8.</li>
  * <li>The cheats that come with the app (the profile's file in the pack) are one more source, {@link #APP}, whose on / off is &lt;folder&gt;/sources/.app.tsv.</li>
  * <li>{@link #merge}: the enabled sources' cheats of the build, in order (the app's first, then by when they were added, then the mods' files), each source's
  *     masters first and its groups as EdiZon's section markers. Credits, titles, group headings, "Restore Code" entries and Not supported cheats are left out.</li>
@@ -30,6 +38,12 @@ public final class CheatSources {
     private CheatSources() {}
 
     public static final String APP = ".app", STATE = "source.tsv", APP_STATE = ".app.tsv";
+
+    /** A source's check data: &lt;source&gt;/check/&lt;BID&gt;.mncf (a file the converter cannot read: &lt;BID&gt;.none), and the cheats kept to their version */
+    public static final String CHECK = "check", OWN_ONLY = "own-only.txt";
+
+    /** One at a time: the page's thread and a start read and write the same check data */
+    private static final Object CHECKING = new Object();
     public static final String FROM_ZIP = "zip", FROM_FILE = "file", FROM_FOLDER = "folder", FROM_EARLIER = "earlier", FROM_APP = "app", FROM_MOD = "mod";
 
     /** One source */
@@ -52,6 +66,25 @@ public final class CheatSources {
         public String text(String build) throws IOException {
             File f = build == null ? null : files().get(build.toUpperCase(Locale.ROOT));
             return f == null ? null : new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+        }
+
+        /** Its check data by build (BID → the file, CheatSources.record), sorted by build */
+        public Map<String, File> checks() {
+            Map<String, File> out = new java.util.TreeMap<>();
+            File[] l = dir == null ? null : new File(dir, CHECK).listFiles((d, n) -> n.matches("(?i)[0-9a-f]{16}\\.mncf"));
+            if (l != null) for (File f : l) out.put(f.getName().substring(0, 16).toUpperCase(Locale.ROOT), f);
+            return out;
+        }
+
+        /** The keys of its cheats the player keeps to the version its file is for (CheatSources.ownOnly) */
+        public Set<String> ownOnly() {
+            Set<String> out = new java.util.LinkedHashSet<>();
+            File f = dir == null ? null : new File(new File(dir, CHECK), OWN_ONLY);
+            if (f == null || !f.isFile()) return out;
+            try {
+                for (String line : new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).split("\n")) if (!line.isEmpty()) out.add(line);
+            } catch (IOException ignored) { }
+            return out;
         }
 
         @Override public String toString() { return id + "(" + name + (enabled ? "" : ", off") + ")"; }
@@ -94,7 +127,7 @@ public final class CheatSources {
     /** The player's sources (not the app's), by when they were added */
     public static List<Source> list(File folder) {
         List<Source> out = new ArrayList<>();
-        File[] l = root(folder).listFiles(f -> f.isDirectory() && !f.getName().startsWith("."));
+        File[] l = root(folder).listFiles(f -> f.isDirectory() && !f.getName().startsWith(".") && !leftOver(f));
         if (l == null) return out;
         for (File d : l) {
             Map<String, String> s = readState(new File(d, STATE));
@@ -104,6 +137,12 @@ public final class CheatSources {
         }
         out.sort((x, y) -> x.added != y.added ? Long.compare(x.added, y.added) : x.id.compareToIgnoreCase(y.id));
         return out;
+    }
+
+    /** Whether a folder holds nothing but check data: what is left of a source removed while its check data was written, no source */
+    private static boolean leftOver(File d) {
+        String[] l = d.list();
+        return l != null && l.length == 1 && l[0].equals(CHECK);
     }
 
     /** The source of this id, null when there is none */
@@ -251,6 +290,115 @@ public final class CheatSources {
         return stay;
     }
 
+    // ---- The check data ----
+
+    /** Whether a source has a file of this build without its check data yet (record makes it; a file the converter cannot read is not tried again) */
+    public static boolean toRecord(Source s, String build) {
+        if (build == null || !s.files().containsKey(build.toUpperCase(Locale.ROOT))) return false;
+        File c = new File(s.dir, CHECK);
+        String b = build.toUpperCase(Locale.ROOT);
+        return !new File(c, b + ".mncf").isFile() && !new File(c, b + ".none").isFile();
+    }
+
+    /** The check data a source's cheats come from on a build it has no file for: its newest of another build, null when it has none */
+    static File moveFrom(Source s, String build) {
+        if (build == null || s.files().containsKey(build.toUpperCase(Locale.ROOT))) return null;
+        File best = null;
+        for (Map.Entry<String, File> e : s.checks().entrySet()) {
+            if (e.getKey().equalsIgnoreCase(build)) continue;
+            if (best == null || e.getValue().lastModified() > best.lastModified()) best = e.getValue();
+        }
+        return best;
+    }
+
+    /** The game's own main of the pack, read once when it is first asked for; null when the pack has none of this build */
+    static final class Main {
+        private final File pack;
+        private final String build;
+        private CodeModule main;
+        private List<CodeModule.Run> changed;
+        private boolean read;
+        Main(File pack, String build) { this.pack = pack; this.build = build; }
+
+        CodeModule get() throws IOException {
+            if (!read) {
+                read = true;
+                String key = MncfMain.key(pack);
+                CodeModule m = key == null ? null : MncfMain.of(pack);
+                List<CodeModule.Run> c = m == null ? null : MncfMain.changed(pack);
+                if (m != null && build != null && MncfConvert.sameBuild(m, build) && key.equals(MncfMain.key(pack))) { main = m; changed = c; }   // rewritten meanwhile: old and new files mixed
+            }
+            return main;
+        }
+    }
+
+    /**
+     * The check data of each source's file of this build, where it is not recorded yet (MncfConvert.check with the game's own main of the build, the pack's).
+     * Never on the main thread: it reads the game's main and searches it, seconds for a large game. A file the converter cannot read gets a .none mark, so it
+     * is not tried again; the source works as on 0.1.8 either way. Returns how many were recorded
+     */
+    public static int record(File folder, String titleId, String build, File pack) {
+        synchronized (CHECKING) { return record(folder, titleId, build, new Main(pack, build)); }
+    }
+
+    private static int record(File folder, String titleId, String build, Main main) {
+        int n = 0;
+        String b = build == null ? null : build.toUpperCase(Locale.ROOT);
+        for (Source s : list(folder)) {
+            if (!toRecord(s, b)) continue;
+            try {
+                CodeModule m = main.get();
+                if (m == null) return n;   // no main of this build: nothing to record from
+                File c = new File(s.dir, CHECK);
+                try {
+                    String data = MncfConvert.check(titleId, b, s.text(b), m);
+                    if (!s.files().containsKey(b)) continue;   // removed meanwhile: nothing written into its folder again
+                    write(new File(c, b + ".mncf"), data);
+                    n++;
+                } catch (ConvertException e) {
+                    write(new File(c, b + ".none"), e.code() + "\n");
+                }
+            } catch (IOException | RuntimeException e) {
+                // the pack or the file cannot be read now: tried again at the next look
+            }
+        }
+        return n;
+    }
+
+    /**
+     * The game's sources made ready for the build that runs, off the main thread (CheatsPage): the check data of each file of this build recorded ({@link
+     * #record}), and each source without a file of this build has its newest check data made ready for it (MncfBuild.of: the places searched in the game's own
+     * main, the code there compared). Without the game's own main of this build nothing is done. Returns whether anything changed
+     */
+    public static boolean prepare(File folder, String titleId, String build, File pack) {
+        synchronized (CHECKING) {
+            Main main = new Main(pack, build);
+            boolean any = record(folder, titleId, build, main) > 0;
+            MncfBuild.Game g = new MncfBuild.Game(titleId, build, pack);
+            for (Source s : list(folder)) {
+                File from = moveFrom(s, build);
+                try {
+                    if (from == null || !from.isFile() || MncfBuild.kept(from, g) != null || main.get() == null) continue;
+                    any |= MncfBuild.of(from, g, main.get(), main.changed) != null;
+                } catch (IOException | RuntimeException e) {
+                    // tried again at the next look
+                }
+            }
+            return any;
+        }
+    }
+
+    /** A cheat of a source kept to the version its file is for (on: off on a later version), or used on a later version again (off), by its key in its file */
+    public static void ownOnly(File folder, String id, String key, boolean on) throws IOException {
+        Source s = find(folder, id);
+        if (s == null) throw new IOException("no source " + id);
+        Set<String> keys = s.ownOnly();
+        if (on ? !keys.add(key) : !keys.remove(key)) return;
+        StringBuilder sb = new StringBuilder();
+        for (String k : keys) sb.append(k.replaceAll("[\r\n]", " ")).append('\n');
+        write(new File(new File(s.dir, CHECK), OWN_ONLY), sb.toString());
+    }
+
     // ---- Export ----
 
     /**
@@ -277,6 +425,26 @@ public final class CheatSources {
             z.putNextEntry(new java.util.zip.ZipEntry("toggles.json"));
             z.write(j.toString().getBytes(StandardCharsets.UTF_8));
             z.closeEntry();
+        }
+        return n;
+    }
+
+    /**
+     * A source's files of every version it has as one .zip in Atmosphère's layout: atmosphere/contents/&lt;TID&gt;/cheats/&lt;BID&gt;.txt, each byte for byte as it is
+     * kept but for a "build" first line, which Atmosphère does not read (it would refuse the file). An import takes the zip back (CheatImport). Returns how many
+     * files went in
+     */
+    public static int exportSource(java.io.OutputStream os, String titleId, Source s) throws IOException {
+        int n = 0;
+        try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(os)) {
+            for (Map.Entry<String, File> e : s.files().entrySet()) {
+                byte[] data = Files.readAllBytes(e.getValue().toPath());
+                String t = new String(data, StandardCharsets.UTF_8), body = body(t);
+                z.putNextEntry(new java.util.zip.ZipEntry("atmosphere/contents/" + titleId + "/cheats/" + e.getKey() + ".txt"));
+                z.write(body.equals(t.replace("\r\n", "\n").trim()) ? data : (body + "\n").getBytes(StandardCharsets.UTF_8));
+                z.closeEntry();
+                n++;
+            }
         }
         return n;
     }
@@ -311,17 +479,33 @@ public final class CheatSources {
         public final String id, name;
         public final boolean enabled;
         public final CheatFile.Parsed parsed;
-        public Block(String id, String name, boolean enabled, CheatFile.Parsed parsed) { this.id = id; this.name = name; this.enabled = enabled; this.parsed = parsed; }
+        public final String movedFrom;   // the build its file is for, when this build has none and its cheats come from its check data; else null
+        public final boolean pending;    // its check data is not made ready for this build yet (prepare makes it): no cheats until it is
+        public Block(String id, String name, boolean enabled, CheatFile.Parsed parsed) { this(id, name, enabled, parsed, null, false); }
+        Block(String id, String name, boolean enabled, CheatFile.Parsed parsed, String movedFrom, boolean pending) {
+            this.id = id; this.name = name; this.enabled = enabled; this.parsed = parsed; this.movedFrom = movedFrom; this.pending = pending;
+        }
     }
 
-    /** The merge's blocks of a game: the app's file (appText, null or empty: none) and each player's source that has a file of this build */
+    /**
+     * The merge's blocks of a game: the app's file (appText, null or empty: none) and each player's source that has a file of this build. A source without
+     * one but with check data of another build gives the cheats of its check data made ready for this build (MncfBuild.kept: what prepare made; never made
+     * here, so a start does not wait), or a pending block until prepare has made it
+     */
     public static List<Block> blocks(File folder, String appText, boolean appOn, String build, long textEnd) {
         List<Block> out = new ArrayList<>();
         if (appText != null && !appText.isEmpty()) out.add(new Block(APP, "Comes with the app", appOn, CheatFile.parse(appText, textEnd)));
         for (Source s : list(folder)) {
             try {
                 String t = s.text(build);
-                if (t != null) out.add(new Block(s.id, s.name, s.enabled, CheatFile.parse(t, textEnd)));
+                if (t != null) { out.add(new Block(s.id, s.name, s.enabled, CheatFile.parse(t, textEnd))); continue; }
+                File from = moveFrom(s, build);
+                if (from == null) continue;
+                String bid = from.getName().substring(0, 16).toUpperCase(Locale.ROOT);
+                MncfBuild.Ready r = MncfBuild.kept(from, new MncfBuild.Game(null, build, null));   // no lock: kept checks what it reads, and prepare may hold it for seconds
+                if (r == null) { out.add(new Block(s.id, s.name, s.enabled, new CheatFile.Parsed(), bid, true)); continue; }
+                String own = s.text(bid);   // the file the check data was made from: its keys, and its Restore Code entries
+                out.add(new Block(s.id, s.name, s.enabled, CheatFile.fromMncf(r, textEnd, s.ownOnly(), own == null ? null : CheatFile.parse(own, -1)), bid, false));
             } catch (IOException ignored) { }   // a file that cannot be read: its source has no cheats this time
         }
         return out;
@@ -340,7 +524,8 @@ public final class CheatSources {
         public final String text;
         public final List<Row> rows;
         public final int cheats, masters;   // what the text holds
-        Merged(String text, List<Row> rows, int cheats, int masters) { this.text = text; this.rows = rows; this.cheats = cheats; this.masters = masters; }
+        public final List<Block> blocks;    // every block merged, those without a row too (check data not made ready yet, cheats that do not run here)
+        Merged(String text, List<Row> rows, int cheats, int masters, List<Block> blocks) { this.text = text; this.rows = rows; this.cheats = cheats; this.masters = masters; this.blocks = blocks; }
 
         /** The key of a block's cheat (by its key in its own file), null when it has none in the merge (Not supported) */
         public String key(String blockId, String ownKey) {
@@ -374,19 +559,31 @@ public final class CheatSources {
     /** The same, a Value cheat with the player's number when values has its key in lower case (CheatValues.read: the in-game Mods tab's number field) */
     public static Merged merge(List<Block> blocks, Map<String, CheatValues.Kept> values) {
         Set<String> taken = new HashSet<>();   // lower case: the host compares keys without case (dm_cheat_set)
+        Map<CheatFile.Cheat, String> keyOf = new java.util.IdentityHashMap<>();
+        // the files of this build take their keys first, as on 0.1.8, so check data made ready later never moves their toggles; then the cheats of check data,
+        // each keeping its name taken whether it runs here or not (one kept to its own version and back keeps its key, and so do the others)
+        for (int pass = 0; pass < 2; pass++) {
+            for (Block b : blocks) {
+                if ((b.movedFrom != null) != (pass == 1)) continue;
+                List<CheatFile.Cheat> all = new ArrayList<>(b.parsed.masters);
+                all.addAll(b.parsed.cheats);
+                for (CheatFile.Cheat c : all) {
+                    boolean row = c.master || c.switchable();
+                    if (!row && c.reason == null) continue;   // Not supported: never in the merged file
+                    String base = safe(c.key), n = base;
+                    if (n.isEmpty()) n = base = "Cheat";
+                    if (taken.contains(n.toLowerCase(Locale.ROOT))) n = fit(base, " (" + safe(b.name) + ")");
+                    for (int k = 2; taken.contains(n.toLowerCase(Locale.ROOT)); k++) n = fit(base, " (" + safe(b.name) + " " + k + ")");
+                    taken.add(n.toLowerCase(Locale.ROOT));
+                    if (row) keyOf.put(c, n);
+                }
+            }
+        }
         List<Row> rows = new ArrayList<>();
         for (Block b : blocks) {
             List<CheatFile.Cheat> all = new ArrayList<>(b.parsed.masters);
             all.addAll(b.parsed.cheats);
-            for (CheatFile.Cheat c : all) {
-                if (!c.master && !c.switchable()) continue;   // Not supported: never in the merged file
-                String base = safe(c.key), n = base;
-                if (n.isEmpty()) n = base = "Cheat";
-                if (taken.contains(n.toLowerCase(Locale.ROOT))) n = fit(base, " (" + safe(b.name) + ")");
-                for (int k = 2; taken.contains(n.toLowerCase(Locale.ROOT)); k++) n = fit(base, " (" + safe(b.name) + " " + k + ")");
-                taken.add(n.toLowerCase(Locale.ROOT));
-                rows.add(new Row(b, c, n));
-            }
+            for (CheatFile.Cheat c : all) { String n = keyOf.get(c); if (n != null) rows.add(new Row(b, c, n)); }
         }
         int on = 0;
         for (Block b : blocks) if (b.enabled && b.parsed.any()) on++;
@@ -412,7 +609,7 @@ public final class CheatSources {
             }
             if (open != null) sb.append("[--SectionEnd:").append(open).append("--]\n");
         }
-        return new Merged(sb.toString(), rows, cheats, masters);
+        return new Merged(sb.toString(), rows, cheats, masters, blocks);
     }
 
     /** A group's section in the merged file: the group, with the source's name in front when more than one source is on; null for neither */

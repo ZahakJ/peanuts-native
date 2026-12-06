@@ -57,6 +57,7 @@ public final class StartView extends FrameLayout implements Choreographer.FrameC
         art.addView(ring, new FrameLayout.LayoutParams(PUi.dp(c, size) + 2 * gap, PUi.dp(c, size) + 2 * gap, Gravity.CENTER));
         tile = PUi.tile(c, "?", size);
         art.addView(tile, new FrameLayout.LayoutParams(PUi.dp(c, size), PUi.dp(c, size), Gravity.CENTER));
+        ThemeRing.apply(ring, tile);   // the chosen theme's ring, the cover round in it (Classic keeps its square)
         col.addView(art, PUi.wrap());
         info = new LinearLayout(c);
         info.setOrientation(LinearLayout.VERTICAL);

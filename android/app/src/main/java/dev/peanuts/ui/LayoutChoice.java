@@ -39,10 +39,14 @@ public final class LayoutChoice {
             "Everything in one place over the game.",
             "The game in full view on top, the menu below."};
 
+    /** Whether this start asked (another question waits for the next one) */
+    static boolean asking() { return asked; }
+
     /** Home's list, each time it fills: the question while no layout is picked, once a run, at most TIMES in all, never in the run of the setup */
     public static void offer(Activity a) {
         if (!PeanutsPrefs.setupDone(a)) { setupRun = true; return; }
         if (asked || setupRun || a.isFinishing() || PeanutsPrefs.menuLayoutPicked(a) || PeanutsPrefs.menuLayoutAsked(a) >= TIMES) return;
+        if (SmallerApp.asking()) return;   // Home's scan asked about the build kits first: one question a start, not two dialogs over each other
         asked = true;
         boolean second = dev.peanuts.Companion.hasSecondDisplay(a);
         int count = second ? 3 : 2;

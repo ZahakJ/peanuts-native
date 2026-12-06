@@ -14,6 +14,8 @@ set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
 since="${1:-$(git merge-base HEAD upstream/android 2>/dev/null || git merge-base HEAD upstream/main 2>/dev/null)}"
 [ -n "$since" ] || { echo "check-publish: no <since-ref>, and neither upstream/android nor upstream/main to take the merge base from"; exit 1; }
+# a <since-ref> git does not know would make every step below find nothing and the check pass
+git rev-parse -q --verify "$since^{commit}" >/dev/null || { echo "check-publish: $since is not a commit"; exit 1; }
 fail=0
 AI='claude|anthropic|codex|openai|chatgpt|gpt-[0-9]|copilot|gemini|cursor|devin|aider|windsurf|noreply@anthropic'
 
@@ -25,9 +27,9 @@ bad=$(git log "$since"..HEAD --format='@@%h%n%B' | awk '/^@@/{h=substr($0,3); ne
 
 # Rule 2: private data in the files Peanuts changed (their current contents)
 PRIV='192\.168\.[0-9]+\.[0-9]+|(^|[^0-9.])10\.[0-9]+\.[0-9]+\.[0-9]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]+\.[0-9]+|/home/[a-z_][a-z0-9_-]*/|/Users/[A-Za-z]|[Cc]:\\Users\\|/mnt/(nvme|ironwolf|data|sd)|\.claude/(jobs|projects)|cc-socks|:5555\b|\.ts\.net|@gmail\.com|@yahoo\.|@outlook\.|@hotmail\.'
-git diff --name-only --diff-filter=d "$since" HEAD -- . ':!dm/peanuts/third_party' ':!peanuts/scripts/check-publish.sh' ':!peanuts/scripts/install-hooks.sh' ':!dm/tools/tests/test_log_digest.py' > "${TMPDIR:-/tmp}/check-publish.$$"
-hits=$(tr '\n' '\0' < "${TMPDIR:-/tmp}/check-publish.$$" | xargs -0 grep -nIE "$PRIV" 2>/dev/null | grep -vE '127\.0\.0\.1|0\.0\.0\.0')
-rm -f "${TMPDIR:-/tmp}/check-publish.$$"
+# -z: names as they are (without it git quotes a name with a non-ASCII character, which grep then cannot open), and no shared temporary file
+hits=$(git diff -z --name-only --diff-filter=d "$since" HEAD -- . ':!dm/peanuts/third_party' ':!peanuts/scripts/check-publish.sh' ':!peanuts/scripts/install-hooks.sh' ':!dm/tools/tests/test_log_digest.py' \
+    | xargs -0 grep -HnIE "$PRIV" 2>/dev/null | grep -vE '127\.0\.0\.1|0\.0\.0\.0')
 [ -n "$hits" ] && { echo "private data in changed files (replace with a placeholder such as <work dir> or <device ip>):"; echo "$hits" | cut -c1-200; fail=1; }
 
 [ $fail = 0 ] && echo "check-publish: clean ($since..HEAD: no AI attribution, no private data in changed files)"

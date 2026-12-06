@@ -134,6 +134,17 @@ final class UpdateCheck {
         return h != null && GITHUB_IMAGE_HOSTS.contains(h.toLowerCase(Locale.ROOT));
     }
 
+    // PEANUTS begin: github.com sends a release body's attached picture (github.com/user-attachments/assets/<id>) to this storage of its own; without it no attached picture shows
+    static final String GITHUB_ATTACHMENTS = "github-production-user-asset-6210df.s3.amazonaws.com";
+
+    /** Whether a picture's redirect from one address to the next may be followed: to an allowed host, or from a GitHub attachment to GitHub's attachment storage (never asked for directly) */
+    static boolean allowedImageRedirect(String from, String to, Source s) {
+        if (allowedImage(to, s)) return true;
+        if (from == null || to == null || !allowedImage(from, s) || !from.startsWith("https://" + GITHUB_HOST + "/user-attachments/assets/")) return false;
+        return to.startsWith("https://" + GITHUB_ATTACHMENTS + "/");
+    }
+    // PEANUTS end
+
     /** The update the popup offers: the release, its version and its APK */
     static final class Update {
         final Release release; final int[] version; final Asset apk; final String sha256;   // sha256: lower-case hex, null when the asset has no digest
@@ -143,31 +154,35 @@ final class UpdateCheck {
 
     // PEANUTS: a tag may end in "-<number>" (v0.1.3-1). Peanuts Native 0.1.1 and 0.1.2 close on Android 13 and older when their update page opens (ReleaseNotes
     // called an API 34 method), and they take only a bare vX.Y.Z: a release tagged with the suffix is one they do not see, so it cannot close them. Every Peanuts
-    // release from 0.1.3 on is tagged so. The suffix is not part of the version; "-rc1" and other words are still not releases
-    private static final Pattern TAG = Pattern.compile("[vV]?(\\d{1,6})\\.(\\d{1,6})\\.(\\d{1,6})(?:-\\d{1,4})?");
-    private static final Pattern APP = Pattern.compile("[vV]?(\\d{1,6})\\.(\\d{1,6})\\.(\\d{1,6})(?:[^0-9].*)?");
+    // release from 0.1.3 on is tagged so. The suffix is not part of the version; "-rc1" and other words are still not releases.
+    // A fourth number is a hotfix of X.Y.Z (v0.1.11.1: above 0.1.11, below 0.1.12; a missing one is 0). Every app up to 0.1.10 matches a tag whole against three
+    // numbers, so it never sees such a release (nothing offered, no page opened): only apps from 0.1.11 on find hotfixes
+    private static final Pattern TAG = Pattern.compile("[vV]?(\\d{1,6})\\.(\\d{1,6})\\.(\\d{1,6})(?:\\.(\\d{1,6}))?(?:-\\d{1,4})?");
+    private static final Pattern APP = Pattern.compile("[vV]?(\\d{1,6})\\.(\\d{1,6})\\.(\\d{1,6})(?:\\.(\\d{1,6}))?(?:[^0-9].*)?");
     private static final Pattern HEX = Pattern.compile("[0-9a-fA-F]{64}");
 
-    /** A release tag's version: exactly vX.Y.Z or X.Y.Z, else null (rc tags, names, dates are not releases the updater offers) */
+    /** A release tag's version: exactly vX.Y.Z or vX.Y.Z.W (the v optional), each optionally ending in "-&lt;number&gt;", else null (rc tags, names, dates are not releases the updater offers) */
     static int[] tagVersion(String tag) { return match(TAG, tag); }
 
-    /** The app's own version (versionName): X.Y.Z, optionally followed by a suffix ("0.1.3", "0.1.1-test"), else null ("0.1-bringup": no update check) */
+    /** The app's own version (versionName): X.Y.Z or X.Y.Z.W, optionally followed by a suffix ("0.1.3", "0.1.11.1", "0.1.1-test"), else null ("0.1-bringup": no update check) */
     static int[] appVersion(String name) { return match(APP, name); }
 
+    /** Four numbers, the hotfix 0 when there is none */
     private static int[] match(Pattern p, String s) {
         if (s == null) return null;
         Matcher m = p.matcher(s.trim());
         if (!m.matches()) return null;
-        return new int[] {Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3))};
+        return new int[] {Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3)), m.group(4) == null ? 0 : Integer.parseInt(m.group(4))};
     }
 
-    /** Numeric comparison, part by part (0.1.10 is above 0.1.9) */
+    /** Numeric comparison, part by part (0.1.10 is above 0.1.9, 0.1.11.1 above 0.1.11 and below 0.1.12) */
     static int compare(int[] a, int[] b) {
-        for (int k = 0; k < 3; k++) if (a[k] != b[k]) return Integer.compare(a[k], b[k]);
+        for (int k = 0; k < 4; k++) if (a[k] != b[k]) return Integer.compare(a[k], b[k]);
         return 0;
     }
 
-    static String text(int[] v) { return v[0] + "." + v[1] + "." + v[2]; }
+    /** "0.1.11", "0.1.11.1": a hotfix 0 is not written */
+    static String text(int[] v) { return v[0] + "." + v[1] + "." + v[2] + (v[3] != 0 ? "." + v[3] : ""); }
 
     /** Marks an asset whose digest names SHA-256 but is not 64 hex digits: it cannot be verified, so it is never installed */
     static final String BAD_DIGEST = "";
@@ -200,14 +215,17 @@ final class UpdateCheck {
 
     /**
      * The newest release above the app's version (current), or null: drafts are skipped, pre-releases count (every release of this app is one), tags that are not
-     * vX.Y.Z are skipped, and so is a release without an APK. The highest version wins whatever the list's order; on a tie the first in the list (Updater lists
+     * vX.Y.Z or vX.Y.Z.W are skipped, and so is a release without an APK. The highest version wins whatever the list's order; on a tie the first in the list (Updater lists
      * the sources in SOURCES order).
      */
-    static Update pick(List<Release> releases, int[] current) {
+    static Update pick(List<Release> releases, int[] current) { return pick(releases, current, true); }
+
+    // PEANUTS: beta false leaves pre-releases out too (Settings › App › Beta updates off, the default): a Peanuts release is a pre-release for its first day
+    static Update pick(List<Release> releases, int[] current, boolean beta) {
         if (releases == null || current == null) return null;
         Update best = null;
         for (Release r : releases) {
-            if (r == null || r.draft) continue;
+            if (r == null || r.draft || r.prerelease && !beta) continue;
             int[] v = tagVersion(r.tag);
             if (v == null || compare(v, current) <= 0) continue;
             if (best != null && compare(v, best.version) <= 0) continue;
@@ -219,11 +237,24 @@ final class UpdateCheck {
     }
 
     /** The newest release across the sources' lists (null for a source that failed): pick on them all, in order, so a tie goes to the earlier source */
-    static Update pickAll(List<List<Release>> perSource, int[] current) {
+    static Update pickAll(List<List<Release>> perSource, int[] current) { return pickAll(perSource, current, true); }
+
+    static Update pickAll(List<List<Release>> perSource, int[] current, boolean beta) {   // PEANUTS: beta (pick)
         if (perSource == null) return null;
         List<Release> all = new ArrayList<>();
         for (List<Release> l : perSource) if (l != null) all.addAll(l);
-        return pick(all, current);
+        return pick(all, current, beta);
+    }
+
+    // PEANUTS: whether the sources list this app's own version as a pre-release, so the app knows it runs a beta. The first listing of the version decides
+    static boolean ownBeta(List<List<Release>> perSource, int[] current) {
+        if (perSource == null || current == null) return false;
+        for (List<Release> l : perSource) if (l != null) for (Release r : l) {
+            if (r == null || r.draft) continue;
+            int[] v = tagVersion(r.tag);
+            if (v != null && compare(v, current) == 0) return r.prerelease;
+        }
+        return false;
     }
 
     /** "12.3 MB" */

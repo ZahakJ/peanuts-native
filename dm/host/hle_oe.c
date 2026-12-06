@@ -345,7 +345,11 @@ HLE_FORCE_BIG("_ZN2nn2oe22PopNotificationMessageEv", "system notification queue 
         while (!g_mqn) {
             dm_thread_native_wait(1);
             pthread_cond_wait(&g_mq_cond, &g_mq_lock);
+            // PEANUTS(upstream-candidate) begin: leave the native wait without holding g_mq_lock so a thread paused while waiting parks for resume without blocking notifications
+            pthread_mutex_unlock(&g_mq_lock);
             dm_thread_native_wait(0);
+            pthread_mutex_lock(&g_mq_lock);
+            // PEANUTS(upstream-candidate) end
         }
         pthread_mutex_unlock(&g_mq_lock);
         if (h_oe_TryPopMsg(&m)) return m;   // another thread may have taken it in between: wait again

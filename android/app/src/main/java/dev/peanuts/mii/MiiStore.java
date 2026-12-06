@@ -185,7 +185,8 @@ public final class MiiStore {
         File f = new File(dir(filesDir), "miis.tsv");
         if (!f.isFile()) return out;
         try {
-            for (String line : Files.readAllLines(f.toPath(), StandardCharsets.UTF_8)) {
+            // decoded leniently: one byte that is not UTF-8 garbles a name, where readAllLines threw and the next save wrote the list without every Mii
+            for (String line : new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).split("\r\n|\r|\n")) {
                 String[] c = line.split("\t", -1);
                 if (c.length < 3 || c[0].length() != 32) continue;
                 try {

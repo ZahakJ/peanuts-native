@@ -45,8 +45,17 @@ SCALAR = {
     'EVENT_WAIT': ('event_wait', 'int'), 'OCCLUSION_SPLIT_PASS': ('occlusion_split_pass', 'int'), 'LOW_RAM_PLACE_PART_MB': ('low_ram_place_part_mb', 'int'),
     'LOW_RAM_IMG_CACHE_MAX_MB': ('low_ram_img_cache_max_mb', 'int'), 'LOW_RAM_APP_POOL_MB': ('low_ram_app_pool_mb', 'int'),
     'PLACE_JOIN_MB': ('place_join_mb', 'int'), 'PSO_PREP_MEM_MB': ('pso_prep_mem_mb', 'int'), 'PSO_PREP_MAX': ('pso_prep_max', 'int'), 'VK_OPT': ('vk_opt', 'int'),   # PEANUTS(plus): the last two
+    'PUSH_DESC_QCOM_OLD_OFF': ('push_desc_qcom_old_off', 'int'),
     'RENDER_DEFAULT_OUT': ('render_default_out', 'str'), 'NRENDER_CFG': ('nrender_cfg', 'int'), 'NRT_POOL': ('nrt_pool', 'int'),
     'VK_TUNE': ('vk_tune', 'str'),   # PEANUTS(plus)
+    'TEX_POOL_RANGE': ('tex_pool_range', 'int'),   # PEANUTS: hle_nvn.c texpool_range
+    'AVC_LOW_LATENCY': ('avc_low_latency', 'int'),   # PEANUTS: movie_avc_android.c (game.tsv avc_low_latency)
+    'MOVIE_NV12_COLORSPACE': ('movie_nv12_colorspace', 'int'),   # PEANUTS: hle_movie.c (game.tsv movie_nv12_colorspace)
+    'SB_GW': ('sb_gw', 'int'),   # PEANUTS: vka_draw.c stage_writes (game.tsv sb_gw)
+    'IMAGE_RAW32': ('image_raw32', 'int'),   # PEANUTS: vka_tex.c id_view (game.tsv image_raw32)
+    'TBUF_COPY_OFF': ('tbuf_copy_off', 'int'),   # PEANUTS: vka_draw.c tbuf_view (game.tsv tbuf_copy)
+    'SPARSE_PLAIN_ALL': ('sparse_plain_all', 'int'),   # PEANUTS: vka_tex.c storage_mode / vka_tex_mirror_mip (game.tsv sparse_plain_all)
+    'AVC_REORDER': ('avc_reorder', 'int'),   # PEANUTS: movie_avc_android.c open_codec (game.tsv avc_reorder)
 }
 # PRESENCE: macros header() emits only when the game.tsv key is set (optional; absent means "the host decides some other way", e.g. by SDK version).
 PRESENCE = {'SHARED_FONT_TTF': 'shared_font_ttf', 'NVN_API_MAJOR': 'nvn_api_major', 'NVN_API_MINOR': 'nvn_api_minor'}
@@ -78,10 +87,19 @@ LAYOUT = [
     ('nfps_steps', 'u32'), ('fps_steps', 'row[8]:char[48]+u64+u32+u32+u32+u64[3]'), ('ndrs_ctl', 'u32'), ('drs_ctl', 'row[8]:char[48]+u64x4'),
     ('nres_levels', 'u32'), ('res_levels', 'row[8]:char[48]+u64+u32+u32+row[12]:u64+u32'),
     ('event_wait', 'u32'), ('occlusion_split_pass', 'u32'), ('low_ram_place_part_mb', 'u32'), ('low_ram_img_cache_max_mb', 'u32'), ('low_ram_app_pool_mb', 'u32'), ('place_join_mb', 'u32'), ('pso_prep_mem_mb', 'u32'), ('pso_prep_max', 'u32'), ('vk_opt', 'u32'), ('vk_opt_pad', 'u32'),
+    ('push_desc_qcom_old_off', 'u32'),
     ('render_default_out', 'char[16]'), ('render_quality', 'u32[4]'),
     ('nrender_cfg', 'u32'), ('render_cfg', 'row[4]:char[48]+u64+u32x4+u32[8][4]+u32x5'),
     ('nrt_pool', 'u32'), ('rt_pool', 'row[4]:char[48]+char[16]+u64+u32x3+u32[4]x3+u32'),
     ('vk_tune', 'char[512]'),   # PEANUTS(plus)
+    ('tex_pool_range', 'u64'),   # PEANUTS
+    ('avc_low_latency', 'u32'),   # PEANUTS
+    ('movie_nv12_colorspace', 'u32'),   # PEANUTS
+    ('sb_gw', 'u32'),   # PEANUTS
+    ('image_raw32', 'u32'),   # PEANUTS
+    ('tbuf_copy_off', 'u32'),   # PEANUTS
+    ('sparse_plain_all', 'u32'),   # PEANUTS
+    ('avc_reorder', 'u32'),   # PEANUTS
 ]
 
 
@@ -443,6 +461,7 @@ def build_profile_bytes(g, modules_override=None):
 
     for n in ('EVENT_WAIT', 'OCCLUSION_SPLIT_PASS', 'LOW_RAM_PLACE_PART_MB', 'LOW_RAM_IMG_CACHE_MAX_MB', 'LOW_RAM_APP_POOL_MB', 'PLACE_JOIN_MB', 'PSO_PREP_MEM_MB', 'PSO_PREP_MAX', 'VK_OPT'): p.u32(as_int(val(n)))
     p.u32(0)   # PEANUTS(plus): vk_opt_pad (the alignment after vk_opt unchanged)
+    p.u32(as_int(val('PUSH_DESC_QCOM_OLD_OFF')))
     p.raw(unq(val('RENDER_DEFAULT_OUT')), 16)
     rq = [as_int(x) for x in split_top(unbrace(val('RENDER_QUALITY')))]
     assert len(rq) == 4, rq
@@ -458,6 +477,14 @@ def build_profile_bytes(g, modules_override=None):
     zrt = row_rt_pool('', '', 0, 0, 0, 0, [], [], [], 0)
     b, a = pack_rows([row_rt_pool(*r) for r in rt], CAPS['rt_pool'], zrt); p.sub(b, a)
     p.raw(unq(val('VK_TUNE')), 512)   # PEANUTS(plus)
+    p.u64(as_int(val('TEX_POOL_RANGE')))   # PEANUTS
+    p.u32(as_int(val('AVC_LOW_LATENCY')))   # PEANUTS
+    p.u32(as_int(val('MOVIE_NV12_COLORSPACE')))   # PEANUTS
+    p.u32(as_int(val('SB_GW')))   # PEANUTS
+    p.u32(as_int(val('IMAGE_RAW32')))   # PEANUTS
+    p.u32(as_int(val('TBUF_COPY_OFF')))   # PEANUTS
+    p.u32(as_int(val('SPARSE_PLAIN_ALL')))   # PEANUTS
+    p.u32(as_int(val('AVC_REORDER')))   # PEANUTS
 
     out, _ = p.finish()
     return out

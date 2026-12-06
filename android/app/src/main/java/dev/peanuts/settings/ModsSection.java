@@ -14,9 +14,11 @@ import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import dev.peanuts.build.BuildListener;
 import dev.peanuts.build.ModBuild;
@@ -27,10 +29,11 @@ import dev.peanuts.mods.ModImportUi;
 import dev.peanuts.mods.ModRuntime;
 import dev.peanuts.mods.ModStore;
 import dev.peanuts.ui.LibrarySettings;
+import dev.peanuts.ui.PUi;
 
 /**
  * The Mods section of a game's settings page (GameSettings.build, the Game tab, above Companion; HOOKS.md): one row per installed mod with what it carries
- * (files, cheats, code), a switch (on or off from the game's next start) and a bin (delete, after a question), then "Install mod…" (a folder or a zip:
+ * (files, cheats, code), a switch (on or off from the game's next start) and a bin (delete, after a question), "Change order" below two or more, then "Install mod…" (a folder or a zip:
  * dev.peanuts.mods.ModImportUi). A game that is not built has one row that says so: a mod is checked against the pack's build IDs when it is installed, and a
  * code mod is built from the pack. Local files only, never a catalog and never a download (DESIGN-MODS.md: a mod is someone else's edit of the game).
  * <p>
@@ -94,7 +97,9 @@ public final class ModsSection {
             @Override public void onViewAttachedToWindow(View v) {}
             @Override public void onViewDetachedFromWindow(View v) { if (current == s) current = null; }
         });
+        s.checkKits();
         s.autoBuild();   // renders; and a build with mods that is due (the game was built again, the app started again while one waited) starts
+        s.offerConvert();
         return box;
     }
 
@@ -272,7 +277,7 @@ public final class ModsSection {
     /**
      * Starts the build with mods of the code mods that are on when it is due (ModdedBuild.autoBuild: buildable, not ready, not failed, not being built), as a tap
      * on the button would, or notes it as waiting when something else must end first; then renders the section on screen. Called where the answer can change:
-     * the page opens ({@link #view}), a mod was installed, a code mod's switch was flipped, a code mod was deleted, and for the waiting one when a build with
+     * the page opens ({@link #view}), a mod was installed, a code mod's switch was flipped, the code mods' order changed, a code mod was deleted, and for the waiting one when a build with
      * mods, an install or a delete ends and every five seconds while it waits ({@link #poll}: a normal build's end is not told to this class). One build waits at
      * a time: a second game's takes the place, and the first is started when its page is opened again. Main thread; reads the mods' manifests, as render does
      */
@@ -304,7 +309,7 @@ public final class ModsSection {
         else w.autoBuild();
     }
 
-    /** A game's failed builds with mods are forgotten when its code mods change (installed, switched, deleted): the next build is of other mods, or a new try */
+    /** A game's failed builds with mods are forgotten when its code mods change (installed, switched, reordered, deleted): the next build is of other mods, or a new try */
     private static void forget(String titleId) {
         String prefix = titleId.toUpperCase(java.util.Locale.ROOT) + "-mod-";
         FAILED.keySet().removeIf(id -> id.startsWith(prefix));
@@ -323,14 +328,33 @@ public final class ModsSection {
         List<ModStore.Mod> mods = ModRuntime.mods(home, titleId);
         boolean deleting = titleId.equals(deleteTitle), importing = titleId.equals(importTitle) || deleting;   // either: the list's switches and bins wait
         // what an install or a delete left when the app ended in the middle of it: once per run, and never while one goes on (its folders are what a sweep looks for)
-        if (deleteTitle == null && importTitle == null && SWEPT.add(home.getPath())) new Thread(() -> ModStore.sweepDeleted(ModRuntime.modsRoot(home), titleId), "peanuts-mod-sweep").start();
+        if (deleteTitle == null && importTitle == null && SWEPT.add(home.getPath())) {
+            android.content.Context app = a.getApplicationContext();
+            File root = ModRuntime.modsRoot(home);
+            new Thread(() -> { ModStore.sweepDeleted(root, titleId); if (mergeCopies(app, root, titleId)) MAIN.post(() -> { renderCurrent(); if (listChanged != null) listChanged.run(); }); }, "peanuts-mod-sweep").start();
+        }
         if (importTitle == null && SWEPT.add("the app's cache")) ModImportUi.sweepStaging(a);
         if (mods.isEmpty() && !importing) body.addView(icon(ui.setting("🧩", "No mods installed", "Files, cheats and code mods from this device", null), "mods"), SectionUi.lp(0, 0));
         boolean built = false;   // the code mods that are on have their build (the chip of a code mod says so)
         if (ModStore.needsBuild(mods)) { try { Variant v = variant(mods); built = v.stopTitle == null && v.problem == null; } catch (RuntimeException e) { built = false; } }
-        for (ModStore.Mod m : mods) body.addView(modRow(m, !importing, !m.hasCode() ? "Next start" : built && m.enabled ? "Built" : "Needs a build"), SectionUi.lp(0, 0));
-        if (titleId.equals(importTitle)) body.addView(ui.setting("📥", "Installing a mod", importText, null), SectionUi.lp(0, 0));
+        for (ModStore.Mod m : mods) {
+            boolean raw = dev.peanuts.ui.ModKitUi.convertible(a, titleId, m) != null;   // added as it is, made for another version of the game
+            body.addView(modRow(m, !importing, raw ? null : !m.hasCode() ? "Next start" : built && m.enabled ? "Built" : "Needs a build"), SectionUi.lp(0, 0));
+            View kit = dev.peanuts.ui.ModKitUi.row(a, (value, tap) -> icon(ui.setting("", "Mod kit", value, tap), "kit"), titleId, m, !importing, new dev.peanuts.ui.ModKitUi.Actions() {   // its mod kit, and What's new
+                @Override public void change(dev.peanuts.build.ModKits.Kit k) { changeKit(m, k); }
+                @Override public void convert(dev.peanuts.build.ModKits.Mod of) { askConvert(m, of, null); }
+                @Override public void again(dev.peanuts.build.ModKits.Mod of) { askAgain(of); }
+            });
+            if (kit != null) body.addView(kit, SectionUi.lp(0, 0));
+        }
+        if (titleId.equals(importTitle)) body.addView(changeName == null ? ui.setting("📥", "Installing a mod", importText, null)
+                : icon(ui.setting("", changeName, importText, null), "kit"), SectionUi.lp(0, 0));
         if (deleting) body.addView(ui.setting("🗑", "Deleting " + deleteName, deleteText + " Install, the switches and Build with mods wait for it.", null), SectionUi.lp(0, 0));
+        if (mods.size() > 1) {
+            LinearLayout order = SectionUi.buttons(a);
+            SectionUi.add(order, ui.button("Change order", SectionUi.QUIET, v -> orderSheet()), importTitle == null && deleteTitle == null);
+            body.addView(order, SectionUi.lp(0, 0));
+        }
         if (ModStore.needsBuild(mods)) buildRows(mods);
         if (!ownInstall) return;
         LinearLayout buttons = SectionUi.buttons(a);
@@ -340,7 +364,7 @@ public final class ModsSection {
 
     /** One mod: its name, what it carries, when it applies (a chip: Next start, Needs a build, Built), its switch, and the bin after the switch. The switch and the bin are off while a mod is being installed (its folder is being written) */
     private View modRow(ModStore.Mod m, boolean enabled, String when) {
-        View row = ui.toggle(m.hasCode() ? "⚙️" : "🧩", m.name, what(m), m.enabled, (b, on) -> setEnabled(m, on));
+        View row = ui.toggle(m.hasCode() ? "⚙️" : "🧩", m.name, when == null ? "Not made for this version of the game" : what(m), m.enabled, (b, on) -> setEnabled(m, on, b));
         if (!enabled) setEnabledDeep(row, false);
         if (row instanceof LinearLayout && ((LinearLayout) row).getChildAt(0) instanceof TextView) dev.peanuts.ui.Icons.tile((TextView) ((LinearLayout) row).getChildAt(0), m.hasCode() ? "build" : "mods");
         if (row instanceof LinearLayout && when != null) {   // the chip before the switch
@@ -383,19 +407,24 @@ public final class ModsSection {
 
     /** What a mod carries, as ModStore knows it: "Files" and "Cheats" with PUi.joined's bar between, "Code: needs a build with mods" */
     private static CharSequence what(ModStore.Mod m) {
+        if (m.misplaced()) return "Added where the game cannot read it. Delete it and add the mod's download again";   // added as SD card files by an earlier app (ModStore.Mod.misplaced)
         List<String> parts = new ArrayList<>();
         if (m.hasRomfs()) parts.add("Files");
+        for (int i : m.addOns()) parts.add("DLC " + i + " files");   // #633: they change that add-on's files, not the game's
+        if (m.hasSdcard()) parts.add("SD card files");   // read by the mod's code from the SD card (Cobalt's engage/mods)
         if (m.hasCheats()) parts.add("Cheats");
         if (m.hasCode()) parts.add("Code: needs a build with mods");
         return parts.isEmpty() ? "Empty" : dev.peanuts.ui.PUi.joined(parts.toArray(new CharSequence[0]));
     }
 
-    private void setEnabled(ModStore.Mod m, boolean on) {
+    private void setEnabled(ModStore.Mod m, boolean on, android.widget.CompoundButton b) {
+        b.setEnabled(false);   // until this write lands: a quick second flip wrote beside it, and whichever landed last won, maybe not the last flip
         new Thread(() -> {
             String err = null;
             try { ModStore.setEnabled(ModRuntime.modsRoot(home), titleId, m.dir.getName(), on); } catch (IOException e) { err = e.getMessage(); }
             final String ferr = err;
             MAIN.post(() -> {
+                b.setEnabled(true);
                 if (ferr != null) dev.peanuts.ui.Feel.refused(a);
                 if (ferr != null) Toast.makeText(a, "Could not turn " + m.name + (on ? " on: " : " off: ") + ferr, Toast.LENGTH_LONG).show();
                 else if (!m.hasCode()) Toast.makeText(a, m.name + (on ? " is on" : " is off") + " from the game's next start.", Toast.LENGTH_SHORT).show();   // a code mod: the Build with mods row says what comes next
@@ -403,6 +432,67 @@ public final class ModsSection {
                 else renderCurrent();   // from disk: the switch shows what was saved
             });
         }, "peanuts-mod-toggle").start();
+    }
+
+    /** Change order: the mods with an up and a down button each. Saved when the sheet's Save is tapped, so several moves start one build with mods at most */
+    private void orderSheet() {
+        List<ModStore.Mod> mods = ModRuntime.mods(home, titleId);
+        List<String> was = folders(mods);
+        LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        PUi.add(box, PUi.body(a, "When two mods that are on have the same file, the one higher in the list wins."), 0);
+        LinearLayout card = PUi.add(box, PUi.listCard(a), 10);
+        orderRows(card, mods, -1, 0);
+        PUi.sheet(a, "Order of the mods", box).setNegativeButton("Cancel", null)
+                .setPositiveButton("Save", dev.peanuts.ui.Feel.confirm((d, w) -> { if (!folders(mods).equals(was)) setOrder(folders(mods)); })).show();
+    }
+
+    private static List<String> folders(List<ModStore.Mod> mods) {
+        List<String> out = new ArrayList<>();
+        for (ModStore.Mod m : mods) out.add(m.dir.getName());
+        return out;
+    }
+
+    /** The sheet's rows; moved: where the mod just moved by dir (-1 up, 1 down) is now, whose button a controller stays on (-1: none) */
+    private void orderRows(LinearLayout card, List<ModStore.Mod> mods, int moved, int dir) {
+        card.removeAllViews();
+        View focus = null;
+        for (int i = 0; i < mods.size(); i++) {
+            ModStore.Mod m = mods.get(i);
+            PUi.Setting s = new PUi.Setting(a, m.hasCode() ? "⚙️" : "🧩", m.name, null).value(m.enabled ? what(m) : "Off");
+            dev.peanuts.ui.Icons.tile((TextView) s.view.getChildAt(0), m.hasCode() ? "build" : "mods");
+            s.view.setClickable(false);
+            s.view.setFocusable(false);
+            for (int by = -1; by <= 1; by += 2) {
+                int from = i, to = i + by, step = by;
+                View b = PUi.iconButton(a, dev.nxnative.android.R.drawable.ic_chevron, (by < 0 ? "Move up " : "Move down ") + m.name, PUi.Kind.QUIET,
+                        dev.peanuts.ui.Feel.button(v -> { Collections.swap(mods, from, to); orderRows(card, mods, to, step); }));
+                b.setRotation(90 * by);   // the chevron points right
+                boolean can = to >= 0 && to < mods.size();
+                b.setEnabled(can);
+                b.setAlpha(can ? 1f : 0.4f);
+                s.view.addView(b);
+                if (i == moved && can && (focus == null || by == dir)) focus = b;   // at an end of the list: the other direction's
+            }
+            card.addView(s.view);
+        }
+        if (focus != null && !card.isInTouchMode()) focus.requestFocus();
+    }
+
+    private void setOrder(List<String> folders) {
+        new Thread(() -> {
+            String err = null, was = ModStore.variantId(titleId, ModStore.enabledCodeMods(ModRuntime.mods(home, titleId)));
+            try { ModStore.setOrder(ModRuntime.modsRoot(home), titleId, folders); } catch (IOException e) { err = e.getMessage(); }
+            boolean code = !Objects.equals(was, ModStore.variantId(titleId, ModStore.enabledCodeMods(ModRuntime.mods(home, titleId))));
+            final String ferr = err;
+            MAIN.post(() -> {
+                if (ferr != null) dev.peanuts.ui.Feel.refused(a);
+                if (ferr != null) Toast.makeText(a, "Could not save the order: " + ferr, Toast.LENGTH_LONG).show();
+                else if (!code) Toast.makeText(a, "The new order applies from the game's next start.", Toast.LENGTH_SHORT).show();   // code mods: the Build with mods row says what comes next
+                if (code) { forget(titleId); autoBuild(); }   // the code mods in another order are another variant: its build starts by itself when it has none (renders)
+                else renderCurrent();   // from disk: the list shows what was saved
+            });
+        }, "peanuts-mod-order").start();
     }
 
     private void confirmDelete(ModStore.Mod m) {
@@ -478,16 +568,22 @@ public final class ModsSection {
         ModImportUi.pick(a, titleId, () -> ModImportUi.pickFolder(a, LibrarySettings.REQ_MOD_FOLDER), () -> ModImportUi.pickZip(a, LibrarySettings.REQ_MOD_ZIP));
     }
 
+    /** The game's own RomFS files for a mod port's texts (dev.peanuts.mods.ModPort): the built game's; null before it is built */
+    private dev.peanuts.mods.ModPort.GameFiles gameFiles() {
+        File g = game, p = pack;
+        return g == null || p == null ? null : path -> dev.nxnative.android.GameFilesBridge.romfsFile(g, p, path);
+    }
+
     /** The folder picker's result. a: the activity that got it (the one the pick was started in may have been made again meanwhile) */
     public static void pickedFolder(Activity a, Uri tree) {
         ModsSection s = startImport();
-        if (s != null) ModImportUi.importFolder(a, tree, ModRuntime.modsRoot(s.home), s.titleId, null, ModdedBuild.buildIds(s.pack), ModsSection::importProgress, (ok, message) -> importDone(a, s, ok, message));
+        if (s != null) ModImportUi.importFolder(a, tree, ModRuntime.modsRoot(s.home), s.titleId, null, ModdedBuild.buildIds(s.pack), s.gameFiles(), ModsSection::importProgress, (ok, message) -> importDone(a, s, ok, message));
     }
 
     /** The zip picker's result; displayName: the picked file's name, the mod's name when its layout has none */
     public static void pickedZip(Activity a, Uri doc, String displayName) {
         ModsSection s = startImport();
-        if (s != null) ModImportUi.importZip(a, doc, ModRuntime.modsRoot(s.home), s.titleId, displayName, ModdedBuild.buildIds(s.pack), ModsSection::importProgress, (ok, message) -> importDone(a, s, ok, message));
+        if (s != null) ModImportUi.importZip(a, doc, ModRuntime.modsRoot(s.home), s.titleId, displayName, ModdedBuild.buildIds(s.pack), s.gameFiles(), ModsSection::importProgress, (ok, message) -> importDone(a, s, ok, message));
     }
 
     /** The section the pick was for, with its import marked as started; null when there is none (the app was started again while the picker showed) or another import runs */
@@ -510,10 +606,155 @@ public final class ModsSection {
     private static void importDone(Activity a, ModsSection s, boolean ok, String message) {
         importTitle = null; importText = null;
         if (ok) dev.peanuts.ui.Feel.accepted(a); else dev.peanuts.ui.Feel.refused(a);   // installed, or refused (a mod for another game)
-        if (!a.isFinishing() && !a.isDestroyed()) new AlertDialog.Builder(a).setTitle("Install mod").setMessage(message).setPositiveButton("OK", null).show();
+        // after OK, the shaders the mod's files bring are translated (dev.peanuts.build.ModShadersUi; a start catches up on any it did not finish)
+        if (!a.isFinishing() && !a.isDestroyed()) new AlertDialog.Builder(a).setTitle("Install mod").setMessage(message)
+                .setPositiveButton("OK", ok ? (d, w) -> dev.peanuts.build.ModShadersUi.before(a, s.titleId, s.pack, s.home, false, null) : null).show();
         if (ok) { forget(s.titleId); s.autoBuild(); } else renderCurrent();
         poll();   // a build that waited for this install
         if (ok && listChanged != null) listChanged.run();
+    }
+
+    // ---- Mod kits: a converted mod's other versions (dev.peanuts.build.ModKits, dev.peanuts.ui.ModKitUi) ----
+
+    private static String changeName;       // what goes on with a mod's kit (importTitle's game; importText says how far); null: an install
+    private static boolean kitsChecked;     // newer mod kits were looked for in this run of the app
+
+    /** Newer mod kits, once in a run of the app: when a mod here has one and the player allowed downloads */
+    private void checkKits() {
+        if (kitsChecked || home == null || !dev.peanuts.build.Kits.allowed(a) || !dev.peanuts.build.KitsAhead.mayDownload(a)) return;
+        boolean any = false;
+        for (ModStore.Mod m : ModRuntime.mods(home, titleId)) any |= dev.peanuts.mods.PortInstall.receipt(m.dir) != null || dev.peanuts.ui.ModKitUi.convertible(a, titleId, m) != null;
+        if (!any) return;
+        kitsChecked = true;
+        android.content.Context app = a.getApplicationContext();
+        new Thread(() -> {
+            if (dev.peanuts.build.ModKits.refresh(app, s -> android.util.Log.i("peanuts", s))) MAIN.post(ModsSection::renderCurrent);
+        }, "peanuts-mod-kits").start();
+    }
+
+    /** What's new's Update and Go back: the mod changes to kit k */
+    private void changeKit(ModStore.Mod m, dev.peanuts.build.ModKits.Kit k) {
+        android.content.Context app = a.getApplicationContext();
+        dev.peanuts.mods.ModPort.GameFiles files = gameFiles();
+        work(m, "Changing " + m.name, "To version " + k.version + ". Until that is done, the mod stays as it is.", false, say -> {
+            dev.peanuts.build.ModKits.apply(app, m.dir, k, files, () -> dev.peanuts.build.ReuseCheck.gameRunning(app), s -> android.util.Log.w("peanuts", s));
+            return m.name + " has mod kit " + k.version + " now, from the game's next start.";
+        });
+    }
+
+    private static final java.util.Set<String> OFFERED = new java.util.HashSet<>();   // mods whose conversion was offered in this run of the app, by folder
+
+    /** A mod that is on and was added as it is (by an app without mod kits, most often): its conversion is offered once when this page opens; its row offers it after */
+    private void offerConvert() {
+        if (home == null || importTitle != null || deleteTitle != null) return;
+        for (ModStore.Mod m : ModRuntime.mods(home, titleId)) {
+            dev.peanuts.build.ModKits.Mod of = m.enabled ? dev.peanuts.ui.ModKitUi.convertible(a, titleId, m) : null;
+            if (of != null && OFFERED.add(m.dir.getPath())) { askConvert(m, of, null); return; }
+        }
+    }
+
+    /** Play with such a mod on (MainActivity.modsNotReady): the question whether to convert it, in place of the one for a build that cannot be made; false: no such mod */
+    public static boolean convertAsk(Activity a, String titleId, String gameName, String gameDir, String packDir, Runnable withoutMods) {
+        ModsSection s = new ModsSection(a, new SectionUi(a), titleId, gameName, gameDir, packDir);
+        if (s.home == null) return false;
+        for (ModStore.Mod m : ModStore.enabledCodeMods(ModRuntime.mods(s.home, titleId))) {
+            dev.peanuts.build.ModKits.Mod of = dev.peanuts.ui.ModKitUi.convertible(a, titleId, m);
+            if (of != null) { s.askConvert(m, of, withoutMods); return true; }
+        }
+        return false;
+    }
+
+    private void askConvert(ModStore.Mod m, dev.peanuts.build.ModKits.Mod of, Runnable withoutMods) {
+        AlertDialog.Builder d = new AlertDialog.Builder(a).setTitle("Convert " + of.name)
+                .setMessage(of.name + " was made for another version of " + gameName + ", so it cannot run as it is. Its mod kit converts it on this device in about a minute, and you do not add it again. "
+                        + "Its files stay on this device. Its own code goes, it cannot run here.")
+                .setPositiveButton("Convert", dev.peanuts.ui.Feel.confirm((x, w) -> convert(m, of))).setNegativeButton("Not now", null);
+        if (withoutMods != null) d.setNeutralButton("Play without mods", (x, w) -> withoutMods.run());
+        d.show();
+    }
+
+    /** The mod is converted where it lies, with its mod kit (dev.peanuts.ui.ModKitGet gets it and asks what there is to ask); behind a wait, which Play's question has no page for */
+    private void convert(ModStore.Mod m, dev.peanuts.build.ModKits.Mod of) {
+        android.content.Context app = a.getApplicationContext();
+        dev.peanuts.mods.ModPort.GameFiles files = gameFiles();
+        work(m, "Converting " + of.name, "Until that is done, the mod stays as it is.", true, say -> {
+            dev.peanuts.mods.ModPort p = dev.peanuts.ui.ModKitGet.port(a, of, say);
+            say.accept("Converting with mod kit " + p.version + ". Until that is done, the mod stays as it is.");
+            dev.peanuts.mods.PortInstall.convert(m.dir, titleId.toUpperCase(java.util.Locale.ROOT), p, files, () -> dev.peanuts.build.ReuseCheck.gameRunning(app));
+            sweepVariants(app, titleId, home);   // builds with mods that were tried for it
+            return of.name + " is converted with mod kit " + p.version + (m.enabled ? ", and on from the game's next start." : ". Turn it on to play with it.");
+        });
+    }
+
+    /** Copies of one mod that has a mod kit (an Add again that put the new one beside the old one, or an install from before mod kits beside a new one): the one with
+     *  the newest record stays, with the first copy's switch and place (PortInstall.merge). Off the UI thread, once a run with the sweep. Whether something changed */
+    private static boolean mergeCopies(android.content.Context c, File root, String titleId) {
+        boolean any = false;
+        for (dev.peanuts.build.ModKits.Mod k : dev.peanuts.build.ModKits.mods(c, titleId)) {
+            try {
+                dev.peanuts.mods.PortInstall.Merged m = dev.peanuts.mods.PortInstall.merge(root, titleId, k.port, k.name, k::is, null, new dev.peanuts.mods.PortInstall.Merged());
+                if (!m.gone.isEmpty()) { any = true; android.util.Log.i("peanuts", "mods: " + k.name + ": " + m.gone + " merged into " + m.keep); }
+            } catch (IOException | RuntimeException e) { any = true; android.util.Log.w("peanuts", "mods: " + k.name + ": copies not merged: " + e); }
+        }
+        return any;
+    }
+
+    /** A mod a port added before mod kits: its download is needed once more, and the new one takes its place (ModImportUi) */
+    private void askAgain(dev.peanuts.build.ModKits.Mod of) {
+        new AlertDialog.Builder(a).setTitle("Add " + of.name + " again")
+                .setMessage("This " + of.name + " was converted by an earlier Peanuts Native, or copied without its record, so its mod kit cannot update it. Add the download from the mod's own site once more, "
+                        + "its zip or the folder it unpacks to, not a converted copy. The new one takes its place, with the same switch and place in the order.")
+                .setPositiveButton("Add again", dev.peanuts.ui.Feel.confirm((x, w) -> {
+                    if (ownInstall) install(); else dev.peanuts.mods.CheatImportUi.add(a, titleId);
+                })).setNegativeButton("Not now", null).show();
+    }
+
+    /** What changes a mod's version; say: how far it is. Its sentence when it ended well */
+    private interface Change { String run(java.util.function.Consumer<String> say) throws IOException; }
+
+    /** With a row of its own (wait: and a wait over the page). The list's switches and bins wait as for an install; a running game stops it */
+    private void work(ModStore.Mod m, String title, String text, boolean wait, Change change) {
+        if (importTitle != null || deleteTitle != null) { message("Wait a moment", "A mod is being installed, changed or deleted now. Try again when that has ended."); return; }
+        android.content.Context app = a.getApplicationContext();
+        if (dev.peanuts.build.ReuseCheck.gameRunning(app)) { dev.peanuts.ui.Feel.refused(a); message("Close the game first", "A game is running. The mod can change when it is closed."); return; }
+        if (m.hasCode() && titleId.equals(buildTitle)) { message("Wait for the build", gameName + " is being built with its mods now. The mod can change when that has ended."); return; }
+        importTitle = titleId; changeName = title; importText = text;
+        TextView line = PUi.body(a, text);
+        AlertDialog[] shown = {null};
+        if (wait) {
+            LinearLayout box = new LinearLayout(a);
+            box.setOrientation(LinearLayout.VERTICAL);
+            PUi.add(box, line, 0);
+            android.widget.ProgressBar bar = PUi.progress(a);
+            bar.setIndeterminate(true);
+            PUi.add(box, bar, 14, PUi.fill());
+            shown[0] = PUi.sheet(a, title, box).setCancelable(false).show();
+        }
+        renderCurrent();
+        new Thread(() -> {
+            String err = null, ok = null;
+            try { ok = change.run(s -> MAIN.post(() -> { importText = s; line.setText(s); renderCurrent(); })); }
+            catch (dev.peanuts.ui.ModKitGet.NoKit e) { err = e.getMessage(); }
+            catch (IOException | RuntimeException | OutOfMemoryError e) {
+                android.util.Log.w("peanuts", "mods: " + title, e);
+                err = e instanceof IOException && e.getMessage() != null ? e.getMessage() : "The files of this version could not be made.";
+                if (!err.endsWith(".")) err += ".";
+                // decided already: the rest is done the next time the mods are read
+                err += dev.peanuts.mods.PortInstall.pending(m.dir) ? " The change goes on the next time this page opens." : " The mod stays as it was.";
+            }
+            String ferr = err, fok = ok;
+            MAIN.post(() -> {
+                importTitle = null; importText = null; changeName = null;
+                try { if (shown[0] != null) shown[0].dismiss(); } catch (RuntimeException e) { /* its page is gone */ }
+                Activity on = current != null ? current.a : wait ? a : null;
+                if (on != null) { if (ferr == null) dev.peanuts.ui.Feel.done(on); else dev.peanuts.ui.Feel.refused(on); }
+                if (on != null && !on.isFinishing() && !on.isDestroyed()) new AlertDialog.Builder(on).setTitle(ferr == null ? m.name : "Not changed").setMessage(ferr == null ? fok : ferr)
+                        .setPositiveButton("OK", ferr == null ? (d, w) -> dev.peanuts.build.ModShadersUi.before(on, titleId, pack, home, false, null) : null).show();   // files it did not have installed before
+                if (ferr == null && m.hasCode()) { forget(titleId); autoBuild(); } else renderCurrent();   // other code mods: their build may start now (renders)
+                if (ferr == null && listChanged != null) listChanged.run();
+                poll();   // a build that waited for this
+            });
+        }, "peanuts-mod-kit").start();
     }
 
     // ---- Code mods: the build with mods (dev.peanuts.build.ModBuild / ModdedBuild / ModBuildPipeline) and its Play ----
@@ -521,7 +762,7 @@ public final class ModsSection {
     /** The build with mods of the code mods that are on, as the rows show it and as {@link #autoBuild} decides on it */
     private static final class Variant {
         String stopTitle, stopText;   // why nothing can be built (a row of its own); null: it can
-        String warning;               // a module whose hooks will not run (a row of its own, and the build goes on); null: none
+        String warning;               // a hook module, and which of its hooks may not take effect (a row of its own, and the build goes on); null: none
         ModBuild.Plan plan;
         String id, problem;           // its variant id, and why its pack cannot be played (variantProblem); null: ready
         File pack;
@@ -532,15 +773,19 @@ public final class ModsSection {
         List<String> profileModules = ModdedBuild.normalModules(pack);
         if (profileModules == null) { v.stopTitle = "Cannot build with mods"; v.stopText = "The game's build cannot be read: " + new File(pack, "pack.tsv") + " is missing or has no modules row. Leave this page and open it again; if it still says so, build the game again (its mods are then built by themselves)."; return v; }
         List<ModStore.Mod> codeMods = ModStore.enabledCodeMods(mods);
+        for (ModStore.Mod m : codeMods) if (dev.peanuts.ui.ModKitUi.convertible(a, titleId, m) != null) {
+            v.stopTitle = "";   // nothing to build, and its Mod kit row says why
+            return v;
+        }
         v.plan = ModBuild.compose(profileModules, codeMods, dev.nxnative.android.BuildConfig.NX_GENERIC_HOST);
         if (v.plan.refusal != null) { v.stopTitle = "Cannot build with these mods"; v.stopText = v.plan.refusal; return v; }
         v.warning = ModdedBuild.exlaunchWarning(profileModules, v.plan);
         v.id = ModStore.variantId(titleId, codeMods);
-        // No module and no patch file in them (an exefs/ with a .pchtxt or a main.npdm alone): the build's extra arguments would be empty, and a job without
+        // No module and no patch file in them (an exefs/ with a main.npdm alone): the build's extra arguments would be empty, and a job without
         // them is a build of the game itself, into the variant's folder and remembered as the game's own job (PackService)
-        if (v.id == null || v.plan.source.isEmpty() && v.plan.patchSets.isEmpty()) {
+        if (v.id == null || v.plan.source.isEmpty() && v.plan.patchSets.isEmpty() && v.plan.nros.isEmpty()) {   // PEANUTS: nros, a mod's plugins
             v.stopTitle = "Nothing to build";
-            v.stopText = "The code mods that are on have no module (main, subsdk…) and no IPS patch in them. A .pchtxt patch is not one the app can build. Turn them off, or install them again.";
+            v.stopText = "The code mods that are on have no module (main, subsdk…) and no patch (.ips, .ips32 or .pchtxt) in them. Turn them off, or install them again.";
             return v;
         }
         v.pack = dev.nxnative.android.AppStorage.pack(a, v.id);
@@ -552,8 +797,8 @@ public final class ModsSection {
      *  The build starts by itself ({@link #autoBuild}); the button is for a failed one, one that waits for a build this class does not see, and a rebuild */
     private void buildRows(List<ModStore.Mod> mods) {
         Variant v = variant(mods);
-        if (v.warning != null) explain("⚠️", "A module's hooks will not run", v.warning);
-        if (v.stopTitle != null) { explain("⚠️", v.stopTitle, v.stopText); return; }
+        if (v.warning != null) explain("⚠️", "A hook module: it changes the game's code while the game runs", v.warning);
+        if (v.stopTitle != null) { if (!v.stopTitle.isEmpty()) explain("⚠️", v.stopTitle, v.stopText); return; }
         String variantId = v.id;
         boolean ready = v.problem == null, built = !ModdedBuild.NOT_BUILT.equals(v.problem), building = buildTitle != null, mine = titleId.equals(buildTitle) && variantId.equals(buildVariant);
         boolean waits = waiting != null && titleId.equals(waiting.titleId) && variantId.equals(waitingVariant);

@@ -2,6 +2,8 @@
 #include "nx_crypto.h"
 #include <string.h>
 #include <stdlib.h>
+#include <pthread.h>
+#include <stdatomic.h>
 
 #if defined(__x86_64__) || defined(_M_X64)
 #define NX_HAVE_AESNI 1
@@ -35,7 +37,8 @@ static const uint8_t SBOX[256] = {
     0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
     0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16 };
 static uint8_t INV_SBOX[256];
-static int tables_ready, backend, sha_backend;   // backend: 0 portable, 1 aesni, 2 armv8; sha_backend: 0 portable, 1 sha-ni, 2 armv8 sha2
+static atomic_int tables_ready; static pthread_once_t tables_once = PTHREAD_ONCE_INIT;   // set up once for the process: two threads that start at the same moment no longer build the tables (or pick the backend) together
+static int backend, sha_backend;   // backend: 0 portable, 1 aesni, 2 armv8; sha_backend: 0 portable, 1 sha-ni, 2 armv8 sha2
 #ifdef NX_TEST_HOOKS
 static int backend_found;   // what the detection chose (nx_aes_test_portable goes back to it)
 #endif
@@ -44,8 +47,7 @@ static void sha_selftest(void);
 static uint8_t xtime(uint8_t x) { return (uint8_t)((x << 1) ^ ((x & 0x80) ? 0x1b : 0)); }
 static uint8_t gmul(uint8_t a, uint8_t b) { uint8_t r = 0; while (b) { if (b & 1) r ^= a; a = xtime(a); b >>= 1; } return r; }
 
-static void tables_init(void) {
-    if (tables_ready) return;
+static void tables_build(void) {
     for (int i = 0; i < 256; i++) INV_SBOX[SBOX[i]] = (uint8_t)i;
 #if NX_HAVE_AESNI
     { unsigned a, b, c, d; if (__get_cpuid(1, &a, &b, &c, &d) && (c & (1u << 25)) && (d & (1u << 26))) backend = 1;
@@ -62,15 +64,18 @@ static void tables_init(void) {
 #ifdef NX_TEST_HOOKS
     backend_found = backend;
 #endif
-    tables_ready = 1;
+    atomic_store_explicit(&tables_ready, 1, memory_order_release);   // before the self-test, whose nx_sha256 comes back through tables_init
     sha_selftest();   // a hardware hash that fails the known answer falls back to the portable one (the .nup must not depend on the CPU)
+}
+static void tables_init(void) {
+    if (atomic_load_explicit(&tables_ready, memory_order_acquire)) return;
+    pthread_once(&tables_once, tables_build);
 }
 
 #ifdef NX_TEST_HOOKS
 void nx_aes_test_portable(int on) { tables_init(); backend = on ? 0 : backend_found; }
 #endif
 const char *nx_aes_backend(void) { tables_init(); return backend == 1 ? "aesni" : backend == 2 ? "armv8" : "portable"; }
-const char *nx_sha_backend(void) { tables_init(); return sha_backend == 1 ? "sha-ni" : sha_backend == 2 ? "armv8" : "portable"; }
 
 // ---- portable cipher
 static void add_round_key(uint8_t s[16], const uint8_t k[16]) { for (int i = 0; i < 16; i++) s[i] ^= k[i]; }

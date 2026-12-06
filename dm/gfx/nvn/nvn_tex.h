@@ -6,6 +6,7 @@ typedef struct {
     int target, format, flags, samples;   // NVNtextureTarget / NVNformat / NVNtextureFlags / sample count (0 or 1 = single-sampled)
     uint32_t width, height, depth, levels, stride;
     int pkg_block_h;                      // Packaged byte 0 (low nibble log2 block height, high nibble log2 block depth) + 1; 0 = use the automatic algorithm
+                                          // PEANUTS(upstream-candidate): bits 16-23 = packaged byte 1, log2 of the 64 KB tile width in GOBs of a texture packaged in tiles (0: not; nvn_tex.c pkg_tile_w)
 } nvn_texdesc;
 
 typedef struct {

@@ -63,7 +63,7 @@ def holes(data):
 
 def main(argv):
     if len(argv) != 2: sys.exit(__doc__)
-    data = open(argv[1], 'rb').read()
+    with open(argv[1], 'rb') as f: data = f.read()
     try: gaps, sig, n = holes(data)
     except (Bad, struct.error, IndexError) as e: print(f'[RED] {argv[1]}: {e}'); return 1
     total = sum(g[1] for g in gaps)

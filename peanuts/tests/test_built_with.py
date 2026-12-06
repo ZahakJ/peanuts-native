@@ -56,14 +56,15 @@ def quick(vk, dmsh, cur_vk, cur_dmsh, hops):
 
 
 class Source(unittest.TestCase):
-    def test_the_sheet_uses_it_off_the_main_thread(self):
+    def test_the_build_area_uses_it_off_the_main_thread(self):
         s = read(SHEET)
-        self.assertIn('BuiltWith.of(pack, titleId, dev.nxnative.android.BuildConfig.NX_DMSH_VK_CHAIN, dev.nxnative.android.BuildConfig.NX_DMSH_CHAIN)', s)
-        body = s[s.index('private void renderBuiltWith()'):]
+        body = s[s.index('private void rebuild()'):]
         body = body[:body.index('\n    }\n')]
+        self.assertIn('BuiltWith.of(pack, id, dev.nxnative.android.BuildConfig.NX_DMSH_VK_CHAIN, dev.nxnative.android.BuildConfig.NX_DMSH_CHAIN)', body,
+                      "a built game's Rebuild card says which release made its shaders")
         self.assertLess(body.index('new Thread('), body.index('BuiltWith.of('))
-        self.assertIn('PUi.warnChip(a, label, label, warning)', body)
-        self.assertIn('if (ready) renderBuiltWith();', s)
+        self.assertIn('String label = BuiltWith.label(r), warning = BuiltWith.warning(r), note = BuiltWith.note(r);', body)
+        self.assertIn('rebuild();', s[:s.index('private void rebuild()')], 'the Build area of a built game has it')
 
     def test_one_header_reader(self):
         s = read(BW)

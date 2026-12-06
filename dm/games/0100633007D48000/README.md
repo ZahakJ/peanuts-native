@@ -38,6 +38,31 @@ Update 1.5.12620 (v589824) over the base game, SDK 20.5.21. Unity 6000.0.61f1 IL
 - In King's Pass, hold right. Walls of vines block the way until struck with Y (five strikes were always enough). Then there are a pit (B to jump out) and crawlids.
 - A save written there loads with A, A from the title and returns to King's Pass.
 
+<!-- PEANUTS begin: Android -->
+## Tested on Android
+
+The test app with this profile only (`-PnxGames=0100633007D48000`), the pack made on a Mac from the `.nup` of the base and the update; the build IDs are the `build` row's (`main` `d1ceb177…`, `subsdk0` `a870a783…`, `sdk` `c668ae02…`). The rewrite cuts nothing in `main` or `subsdk0`; `sdk` gets the SDK-wide function-matched cuts. All 1,812 shaders translate and pass `spirv-val` (Vulkan 1.3); the library is 4.5 MB. Of what a readiness row could ask for, it needs shader draw parameters (all 870 vertex modules), the geometry shader feature (1 module) and storage image writes without format (1 module) (`dm/tools/library_caps.py` on the v589824 Android library, 1,812 modules: 870 vertex, 874 pixel, 67 compute, 1 geometry); 8 modules use subgroup ballot, shuffle and vote, and none uses more than Vulkan's minimum shared memory.
+
+| Device | Driver | Readiness | Result |
+|---|---|---|---|
+| Retroid Pocket Flip 2 (Snapdragon 865, Adreno 650, 7.5 GiB, Android 13) | Turnip T30 (PurpleVK 26.3.0-devel, git-62ac221a33; package 26.3.0-T30-1.4.359; driver version 0x6802063; Vulkan 1.4.359) | passes | a new save played by hand: the opening cinematic, a few enemies and healing; about 4 minutes, 60 fps median (frame time p50 16.7 ms, p95 window 18.9 ms; slowest 596 ms and 444 ms at loads), 0.08 % of frames dropped, footprint 1.37 GB peak, no crash |
+| AYN Odin 2 (Snapdragon 8 Gen 2, Adreno 740, 11.0 GiB, Android 13) | Qualcomm (Driver Build 1a285a84ae, I2991b7e11e, dated 06/04/23; compiler E031.41.03.36; driver version 0x802a4000; Vulkan 1.3.128) | passes: no placed maps, so guest memory goes through the exported-memory alias | a new save played by hand: about 7 minutes, 60 fps median (frame time p50 16.7 ms, p95 window 20.9 ms; slowest 406 ms at a load), 0.02 % of frames dropped, footprint 1.15 GB peak, no crash and no `[RED]` line |
+| AYN Odin 2 | Turnip T30 (PurpleVK 26.3.0-devel, git-62ac221a33; package 26.3.0-T30-1.4.359; driver version 0x6802063; Vulkan 1.4.359) | passes | a new save played by hand for about 20 minutes, unplugged, with the built-in controls: fighting enemies, resting at benches, buying and using a map, talking to NPCs, a death, a long pause, and sleep and wake; 62 minutes logged, 60 fps median (frame time p50 16.67 ms, p95 window 18.0 ms; slowest 445 ms at a load), 0.02 % of frames dropped, footprint 1.6 GB typical and 1.72 GB peak, thermal status 0, no crash and no `[RED]` line; the 8.7 s frame of the sleep is left out |
+
+Sound played correctly on the Odin 2 (heard by the tester). Input was the Odin 2's built-in controls with the default mapping; the touchscreen was not used. Sleep and wake kept the picture, the sound and the game.
+
+**Frame rate.** The game asks for 60 fps and held it on both devices and all three runs; the profile offers no cap. The game has no on-screen timer and the host has no game-speed line for it, so game speed is not measured (see Open).
+
+On the release list from 0.1.10 (`peanuts/release-titles.txt`, so in the default APK), with no readiness row. <!-- PEANUTS: on the 0.1.10 release list -->
+
+**Frame rate on an AYN Thor** (Turnip 27.0.0-R2, 120 Hz panel, 2026-11-30): the profile offers caps 30 to 120 (`present_interval display`, `fps_limit 60`, `fps_limit_max 120`, `fps_limit_min 30`). Each cap a new game from the prologue to King's Pass: 30 ran 29.9 fps (p50 33.4 ms), 60 ran 59.3 (16.9 ms), 120 ran 118.5 (8.4 ms); through the app, Game owned keeps the game's own interval and held 60 fps (the launcher passes `DM_PRESENT_INTERVAL=game`; an earlier 118.5 fps reading came from a test override, not the app). Game speed: the slot-to-King's-Pass time was the same at 30, 60 and 120 (105 to 107 s) and a timed walk covered the same distance, so the game keeps its speed; at 20 the opening cinematic took 23 % longer, so caps start at 30. <!-- PEANUTS -->
+
+**Memory.** The peak footprint was 1.37 GB on the 7.5 GiB Flip 2 and 1.72 GB on the 11.0 GiB Odin 2, in line with the Mac's King's Pass figures (resident about 1.5 GB).
+
+**Fast Prepare.** [`shader_files.tsv`](shader_files.tsv) names the 12 of 1,641 RomFS files that hold shaders. On a Mac, a full split of 1.5.12620 (with `DM_SPLIT_FILES`) took 6.0 s and a targeted one (`DM_SPLIT_TARGETED=1`) 1.5 s; both found the same 1,812 shaders and wrote the same `shader_map.tsv`, `shader_facts.tsv`, `shader_pairs.tsv` and `pso_pairs.tsv`, byte for byte, and the targeted split's tables are the profile's.
+
+<!-- PEANUTS end -->
+
 ## Found on this game
 
 - [The prepare step inside the shader map's once](../../../docs/reference/shaders.md#the-prepare-step-inside-the-shader-maps-once): the crash at the first program with a window, already found and fixed on other games; this port added the kept prefetch items and the test.
@@ -46,6 +71,7 @@ Update 1.5.12620 (v589824) over the base game, SDK 20.5.21. Unity 6000.0.61f1 IL
 ## Open
 
 - iPhone and iPad runtime validation; no IPA has been built.
-- Sound is checked only in the log (one AudioOut, no underruns): nobody has listened to it. Input has gone only through `DM_CTL`, not a controller or the keyboard.
+- Sound is checked only in the log (one AudioOut, no underruns): nobody has listened to it. Input has gone only through `DM_CTL`, not a controller or the keyboard. <!-- PEANUTS --> On Android both were checked by hand on the Odin 2 (see Tested on Android).
 - Dirtmouth and everything past King's Pass. Precise platforming through `DM_CTL` was impractical, so no door between rooms has been crossed here, and memory in later areas is not measured.
+- <!-- PEANUTS --> **Android, not checked.** Game speed (the game shows no timer and the host has no speed line for it); a run killed by Android and resumed; the touchscreen and remapped controls; Qualcomm's own driver on the Flip 2; phones with less than 7.5 GiB `totalMem`; areas past the first hours of a new save.
 - The base game alone (v0) was not played or registered; packing it takes a derived profile.

@@ -750,6 +750,7 @@ public:
         // composite-mode staleness (see PublishComposite/PublishUiPartial) is moot: this copy
         // already resynced.
         ui_composite_pending.store(false, std::memory_order_relaxed);
+        std::array<s32, 4> changed = FullRect(w, h); // PNRT: kept for the sink below (the diff narrows it)
         if (identity_changed || !UiDiffEnabled()) {
             // Profiling: isolate this copy's own cost. Same EDEN_DSMOD_PROFILE gate + 5s
             // LOG_INFO cadence as the mod runtime's RuntimeStageTimer.
@@ -762,8 +763,7 @@ public:
         } else {
             // Tile diff: a full redraw usually repaints mostly identical pixels (a spinning disc,
             // one changed number). Copy and mark only what differs; publish nothing if nothing did.
-            std::array<s32, 4> changed{};
-            TimeAuxCopy(
+            TimeAuxCopy( // PNRT: `changed` is declared above
                 [&] { changed = DiffCopyRect(pixels, ui_pixels, w, FullRect(w, h), ui_tiles); });
             if (changed[2] <= 0 || changed[3] <= 0) {
                 ui_present.store(true, std::memory_order_release);
@@ -773,7 +773,10 @@ public:
         }
         ui_serial++;
         ui_present.store(true, std::memory_order_release);
-        if (ui_sink.publish_ui) { // PNRT
+        if (ui_sink.publish_ui_partial) { // PNRT: only the diff's changed box (full on a resize / no diff)
+            ui_sink.publish_ui_partial(ui_sink.user, ui_w, ui_h, ui_pixels.data(), // PNRT
+                                       changed.data()); // PNRT
+        } else if (ui_sink.publish_ui) { // PNRT
             ui_sink.publish_ui(ui_sink.user, ui_w, ui_h, ui_pixels.data());
         }
     }

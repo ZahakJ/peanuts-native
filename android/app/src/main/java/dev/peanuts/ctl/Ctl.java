@@ -242,6 +242,7 @@ public final class Ctl {
             Map<String, Object> s = new LinkedHashMap<>();
             s.put("title_id", sheet);
             m.put("sheet", sheet == null ? null : s);
+            m.put("builds", CtlPort.buildsTab());   // the Builds page in Home's place: its tab (now, history), null when it does not show
         }
         m.put("screens_off", CtlPort.screensOff());
         return m;
@@ -284,6 +285,14 @@ public final class Ctl {
                 }, "peanuts-ctl-build-log").start();
                 break;
             }
+            case "rooms": {   // Peanuts Local: Rooms nearby without the screen (dev.peanuts.local.RoomBrowser.snapshotForCtl); pending until the browse ends
+                String id = r.titleId(true), secs = r.str("secs");
+                dev.peanuts.local.RoomBrowser.snapshotForCtl(app, id, secs == null ? 5 : Integer.parseInt(secs), rooms -> {
+                    res.ok(rooms.size() + (rooms.size() == 1 ? " room." : " rooms.")).put("rooms", rooms);
+                    done(res);
+                });
+                break;
+            }
             default: throw new Request.Bad("unknown_command", r.cmd);
         }
     }
@@ -307,7 +316,7 @@ public final class Ctl {
         String missing = own ? Up.rowMissing(app, ch.key, id) : null;
         if (missing != null) throw new Request.Bad("not_for_this_game", "The game's settings have no such row: " + missing + ".");
         boolean fill = ch.key.equals("display") && Integer.valueOf(2).equals(ch.value);
-        if (fill && !Up.fillable(id)) throw new Request.Bad("not_for_this_game", "This game has no Fill. Display offers Fit and Stretch.");
+        if (fill && !Up.fillable(app, id)) throw new Request.Bad("not_for_this_game", "This game has no Fill. Display offers Fit and Stretch.");
         Up.apply(app, ch, id);
         res.ok(null).put("key", ch.key).put("stored", ch.value == null ? "default" : ch.key.equals("display") ? Settings.DISPLAYS.get((Integer) ch.value) : ch.value).put("effective", ch.effective);
         if (own) res.put("title_id", id);
@@ -453,19 +462,24 @@ public final class Ctl {
     }
 
     private static void home(Activity a) throws ReflectiveOperationException, Request.Bad {
+        CtlPort.closeBuilds(a);   // the Builds page shows in Home's place: Home itself
         if (!Up.pageOf(a).equals("home")) Up.page(a, false);
         if (!CtlPort.hasHome(a)) throw new Request.Bad("no_home", "Home could not be drawn.");
     }
 
     private static void nav(Activity a, Request r, Result res) throws Request.Bad, ReflectiveOperationException {
-        String to = r.word("to", java.util.Arrays.asList("home", "settings", "game"));
+        String to = r.word("to", java.util.Arrays.asList("home", "settings", "game", "builds"));
         if (to.equals("home")) {
             home(a);
-            String filter = r.word("filter", Request.FILTERS), find = r.str("find");
+            String filter = r.word("filter", Request.FILTERS), find = r.str("find"), homeView = r.word("view", Request.VIEWS);
             if (r.on("find_clear")) find = "";
-            String now = CtlPort.view(a, filter, find);
+            String now = CtlPort.view(a, filter, find, homeView);
             if (filter != null && !filter.equals(now)) throw new Request.Bad("filter_unavailable", "Home has no " + filter + " filter now (it shows only while something builds). It shows " + now + ".");
-            res.ok(null).put("page", "home").put("filter", now);
+            res.ok(null).put("page", "home").put("filter", now).put("view", CtlPort.homeView(a));
+        } else if (to.equals("builds")) {
+            String tab = r.word("tab", java.util.Arrays.asList("now", "history"));
+            CtlPort.openBuilds(a, tab);
+            res.ok(null).put("page", "builds").put("tab", CtlPort.buildsTab());
         } else if (to.equals("settings")) {
             Up.page(a, true);
             String section = r.str("section");
@@ -475,7 +489,12 @@ public final class Ctl {
         } else {
             String id = r.titleId(true), tab = r.word("tab", Request.TABS);
             Up.Game g = Up.game(a, id);
-            if (g == null) throw new Request.Bad("not_listed", id + " has no page: a game gets one when it is built (or added).");
+            if (g == null && dev.peanuts.ui.Library.scannedGame(id) != null) {   // a game without a build: its page at the Build area
+                dev.nxnative.android.GamePagePort.openBuild(a, id);
+                res.ok(null).put("page", "game").put("title_id", id).put("area", "build");
+                return;
+            }
+            if (g == null) throw new Request.Bad("not_listed", id + " has no page: the library does not list it and the scan did not find it.");
             if (tab != null && !Up.hasProfile(id) && (tab.equals("performance") || tab.equals("game")))
                 throw new Request.Bad("no_tab", "A game this app version does not include has only the Saves and Storage tabs.");
             Up.openGame(a, g.raw, tab);
@@ -589,6 +608,13 @@ public final class Ctl {
         if (CtlPort.building(a, id)) throw new Request.Bad("busy", g.name + " is being built now.");
         String fonts = CtlPort.fonts(a, id, g.name);
         if (fonts != null) throw new Request.Bad("fonts_needed", fonts);
+        String local = r.str("local");   // Peanuts Local: arm the start as Play together does (dev.peanuts.local.LocalStart); a plain play clears an armed one
+        if (local != null) {
+            String why = dev.peanuts.local.LocalStart.startForCtl(a, id, local, r.str("room"));
+            if (why != null) throw new Request.Bad("local_refused", why);
+        } else {
+            dev.peanuts.local.LocalStart.clear(a);
+        }
         launched = null;
         watch();
         String[] d;

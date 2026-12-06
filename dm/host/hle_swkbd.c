@@ -198,8 +198,8 @@ static void swkbd_layout_from_sdk(void) {
         l->tc_flag >= 0 ? "called" : "not found in the SDK", l->tc_flag, l->tc_cb, l->tc_cb_ud, l->tc_ud);
 }
 // PEANUTS end
-HLE_FORCE("_ZN2nn5swkbd12ShowKeyboardEPNS0_6StringERKNS0_15ShowKeyboardArgE", "software keyboard applet → host native input box (DM_KBD gives the text directly)",
-          Result, h_swkbd_Show, void *out, const void *arg) {
+HLE_FORCE_BIG("_ZN2nn5swkbd12ShowKeyboardEPNS0_6StringERKNS0_15ShowKeyboardArgE", "software keyboard applet → host native input box (DM_KBD gives the text directly)",
+          Result, h_swkbd_Show, void *out, const void *arg) {   // PEANUTS: big stack (DM_APPLET logs, #1336)
     DM_APPLET("software keyboard");
     static pthread_once_t once = PTHREAD_ONCE_INIT;   // PEANUTS: the SDK's layout
     pthread_once(&once, swkbd_layout_from_sdk);

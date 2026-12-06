@@ -16,7 +16,8 @@ import java.util.zip.ZipOutputStream;
 /**
  * The cheat loader of the game page (SPEC-mod-menu.md, Package B) on the JVM, driven by peanuts/tests/test_cheat_loader.py. args[0]: an empty folder; args[1]
  * (optional): a real cheat file to read as a smoke test (never part of the repository). Prints "ok" or throws. Covers the parse (groups, masters, credits,
- * restore entries, kinds and hold buttons), the import's layouts and its choice of build, the sources and the merged file.
+ * restore entries, kinds and hold buttons), the import's layouts and its choice of build, the sources and the merged file, and the check data beside each
+ * file: recorded from a made-up pack's main, a game update with the code moved, a place not found, a place the rewriter changed, a cheat kept to its version.
  */
 public final class CheatLoaderJvmTest {
     static final String TID = "0100AAAA0BBB0000", B = "0123456789ABCDEF", OTHER = "FEDCBA9876543210";
@@ -108,6 +109,8 @@ public final class CheatLoaderJvmTest {
         merge(new File(root, "merge-case"));
         status();
         values(new File(root, "values-case"));
+        packMain(new File(root, "main-case"));
+        checkData(new File(root, "check-case"));
         if (a.length > 1 && !a[1].isEmpty()) real(new File(a[1]));
         System.out.println("ok");
     }
@@ -401,6 +404,22 @@ public final class CheatLoaderJvmTest {
         List<String> paths = new ArrayList<>();
         CheatImport.Found back = CheatImport.read(CheatImport.fromZip(new ByteArrayInputStream(ex.toByteArray()), paths), paths, TID, BUILDS, "export.zip");
         check(back.forGame.size() == 3 && back.otherVersion.isEmpty(), "the export reads back by its build lines (two sources with one text are one file): " + back.forGame);
+        // Save as a ZIP: one source's files of every version in Atmosphère's layout, byte for byte but for a build line; an import of it makes the same source again
+        String raw = "[Coins]\r\n04000000 00001000 D503201F\r\n\r\n", other = "[Y]\n04000000 00002000 D503201F\n";
+        CheatSources.Source own = CheatSources.add(folder, "To save", CheatSources.FROM_FILE, Map.of(B, "x", OTHER, "build " + OTHER + "\n" + other), 5000);
+        Files.write(own.files().get(B).toPath(), raw.getBytes(StandardCharsets.UTF_8));
+        ByteArrayOutputStream one = new ByteArrayOutputStream();
+        check(CheatSources.exportSource(one, TID, own) == 2, "both versions' files");
+        got.clear();
+        try (java.util.zip.ZipInputStream z = new java.util.zip.ZipInputStream(new ByteArrayInputStream(one.toByteArray()))) {
+            for (ZipEntry e; (e = z.getNextEntry()) != null; ) got.put(e.getName(), new String(z.readAllBytes(), StandardCharsets.UTF_8));
+        }
+        String at = "atmosphere/contents/" + TID + "/cheats/";
+        check(got.equals(Map.of(at + B + ".txt", raw, at + OTHER + ".txt", other)), "Atmosphère's layout, as added, no build line: " + got);
+        paths.clear();
+        CheatImport.Found saved = CheatImport.read(CheatImport.fromZip(new ByteArrayInputStream(one.toByteArray()), paths), paths, TID, BUILDS, "To save.zip");
+        check(saved.sources().equals(Map.of("To save", Map.of(B, raw, OTHER, other))), "an import takes it back: " + saved.sources());
+        check(CheatSources.remove(folder, own.id), "removed again");
         check(CheatSources.withBuild("\n\nbuild 0123456789abcdef\n[A]\n", B).equals("build " + B + "\n[A]\n"), "an earlier build line is replaced");
         // the export imported again (upstream's Import cheats…: imported/, then sources): what the game has already is not added twice
         int before = CheatSources.list(folder).size();
@@ -447,6 +466,158 @@ public final class CheatLoaderJvmTest {
                 new CheatSources.Block("a", "a", true, CheatFile.parse("[" + longName + "]\n04000000 00000010 00000001\n", -1)),
                 new CheatSources.Block("b", "bee", true, CheatFile.parse("[" + longName + "]\n04000000 00000010 00000001\n", -1))));
         check(lm.keys().get(1).length() == 127 && lm.keys().get(1).endsWith(" (bee)"), "a long clashing name is cut to fit: " + lm.keys().get(1).length());
+    }
+
+    // ---- The check data beside each file (CheatSources.record, prepare; MncfMain, MncfConvert, MncfBuild, MncfWords) ----
+
+    /** A made-up pack: main.patched.bin (text up to 0x8000, read-only data to 0xC000, data to 0x10000, all moved by shift), its layout, and SITE's words */
+    static File pack(File dir, String bid, int shift) throws Exception {
+        check(dir.mkdirs() || dir.isDirectory(), "mkdirs " + dir);
+        byte[] img = new byte[0x10000 + shift];
+        new java.util.Random(7).nextBytes(img);
+        for (int i = 0; i < 0x80; i += 4) put(img, shift + 0x7000 + i, 0xD503201FL);   // nop padding a pattern does not match by chance
+        put(img, shift + 0x1000, 0xB9004008L);
+        put(img, shift + 0x1004, 0x94000123L);
+        put(img, shift + 0x2000, 0x52800000L); put(img, shift + 0x2004, 0x52800000L); put(img, shift + 0x2008, 0x2BCA1F01L);
+        put(img, shift + 0x3000, 0x1E2E1000L); put(img, shift + 0x3004, 0x1E201001L);
+        put(img, shift + 0x4000, 0x52800000L); put(img, shift + 0x4004, 0x2BCA1F01L);
+        Files.write(new File(dir, "main.patched.bin").toPath(), img);
+        Files.write(new File(dir, "main.fixups.tsv").toPath(), u(String.format("# PATCH_OFF\t0x%x\n# TEXT_END\t0x%x\n# RO_OFF\t0x%x\n# DATA_OFF\t0x%x\n# BUILD_ID\t%s0000000000000000\n",
+                0x10000 + shift, 0x8000 + shift, 0x8000 + shift, 0xC000 + shift, bid)));
+        Files.write(new File(dir, MncfMain.KEY).toPath(), u("key of " + bid + "\n"));
+        return dir;
+    }
+
+    static void put(byte[] b, int at, long w) { for (int i = 0; i < 4; i++) b[at + i] = (byte) (w >>> (8 * i)); }
+
+    /** MncfMain: the game's own image, the rewriter's words put back from main.orig.bin, or left out of every search without it */
+    static void packMain(File root) throws Exception {
+        File po = pack(new File(root, "pack-orig"), B, 0);
+        byte[] img = Files.readAllBytes(new File(po, "main.patched.bin").toPath());
+        byte[] orig = java.util.Arrays.copyOfRange(img, 0x1000, 0x1008);
+        put(img, 0x1000, 0x14000000L); put(img, 0x1004, 0x14000001L);   // the rewriter's branches
+        Files.write(new File(po, "main.patched.bin").toPath(), img);
+        Files.write(new File(po, "main.changed.tsv").toPath(), u("# BUILD_ID\t" + B.toLowerCase() + "\n0x1000\t0x8\n"));
+        Files.write(new File(po, "main.orig.bin").toPath(), orig);
+        io.github.davdxpx.mistel.mncf.CodeModule main = MncfMain.of(po);
+        check(main != null && main.image().length == 0x10000 && (main.image()[0x1000] & 0xFF) == 0x08 && main.exclude().isEmpty(), "the original words are back");
+        check(main.sectionStart("code") == 0 && main.sectionEnd("code") == 0x8000 && main.sectionStart("data") == 0xC000 && main.sectionEnd("data") == 0x10000, "the sections");
+        check(MncfConvert.sameBuild(main, B) && !MncfConvert.sameBuild(main, OTHER), "the pack names its build");
+        File noOrig = pack(new File(root, "pack-no-orig"), B, 0);
+        Files.write(new File(noOrig, "main.changed.tsv").toPath(), u("# BUILD_ID\t" + B.toLowerCase() + "\n0x1000\t0x8\n"));
+        check(MncfMain.of(noOrig).excluded(0x1000, 4) && !MncfMain.of(noOrig).excluded(0x2000, 4), "without orig.bin the changed runs stay out of every search");
+        check(MncfMain.of(new File(root, "nothing")) == null && !MncfMain.has(null), "no pack: no main");
+    }
+
+    static final String NEW = "1111222233334444", NEWER = "5555666677778888", REWRITTEN = "9999AAAABBBBCCCC";
+
+    static String text(File f) throws Exception { return new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8); }
+
+    static CheatSources.Merged mergedFor(File folder, String build, long textEnd) { return CheatSources.merge(CheatSources.blocks(folder, null, true, build, textEnd)); }
+
+    static void checkData(File root) throws Exception {
+        File pk = pack(new File(root, "pack-1"), B, 0), folder = new File(root, "folder");
+        CheatSources.Source s = CheatSources.add(folder, "site", CheatSources.FROM_ZIP, Map.of(B, SITE, OTHER, "[Other]\n04000000 00000010 00000001\n"), 1000);
+        String before = mergedFor(folder, B, 0x8000).text;
+
+        // recorded from the game's own main of the build that runs; the player's file is never changed
+        check(CheatSources.toRecord(s, B) && CheatSources.toRecord(s, OTHER) && !CheatSources.toRecord(s, NEW), "each file is to be recorded, once its build runs");
+        check(!CheatSources.prepare(folder, TID, B, new File(root, "not-built")) && !CheatSources.prepare(folder, TID, B, pack(new File(root, "pack-other"), OTHER, 0)),
+                "without the main of this build nothing is recorded");
+        File half = pack(new File(root, "pack-half"), B, 0);
+        check(new File(half, MncfMain.KEY).delete() && !CheatSources.prepare(folder, TID, B, half), "a main that is being rewritten (its key is gone) is not read");
+        check(CheatSources.prepare(folder, TID, B, pk) && !CheatSources.prepare(folder, TID, B, pk), "recorded once");
+        check(new File(s.dir, "check/" + B + ".mncf").isFile() && !new File(s.dir, "check/" + OTHER + ".mncf").exists() && !CheatSources.toRecord(s, B), "check data of the build that ran");
+        check(text(new File(s.dir, B + ".txt")).equals(SITE) && text(new File(s.dir, OTHER + ".txt")).startsWith("[Other]"), "the player's files are as they were added");
+        check(mergedFor(folder, B, 0x8000).text.equals(before), "on the build its file is for, the file runs word for word, as on 0.1.8");
+        String data = text(new File(s.dir, "check/" + B + ".mncf"));
+        check(data.contains("find = ") && data.contains("expect = "), "each patch finds its place by a pattern and names the code it was made for:\n" + data);
+
+        // a game update: the code moved by 0x100; the source has no file for it
+        File pk2 = pack(new File(root, "pack-2"), NEW, 0x100);
+        List<CheatSources.Block> bl = CheatSources.blocks(folder, null, true, NEW, 0x8100);
+        check(bl.size() == 1 && bl.get(0).pending && B.equals(bl.get(0).movedFrom) && bl.get(0).parsed.cheats.isEmpty() && CheatSources.merge(bl).text.isEmpty(),
+                "not made ready yet: pending, nothing for the host, and a start does not wait for it");
+        check(CheatSources.prepare(folder, TID, NEW, pk2), "made ready for the new build");
+        CheatSources.Merged m = mergedFor(folder, NEW, 0x8100);
+        CheatSources.Block moved = m.blocks.get(0);
+        check(!moved.pending && B.equals(moved.movedFrom), "its cheats from the check data of " + B);
+        CheatFile.Cheat coins = cheat(moved.parsed, "1. Lots of coins"), fast = cheat(moved.parsed, "4. Fast run (Hold ZL)"), inData = cheat(moved.parsed, "8. Data in main");
+        check(coins.reason == null && coins.lines.equals(List.of("04000000 00001100 B9004009")) && coins.kind == CheatFile.Kind.CODE, "found again by the code around it: " + coins.lines + " " + coins.reason);
+        check(m.text.contains("[1. Lots of coins]\n04000000 00001100 B9004009\n"), "the host gets it at its new place:\n" + m.text);
+        check(fast.reason == null && fast.holdLabel() != null && m.text.contains("04000000 00003100 1E241000"), "a hold cheat moves with its buttons: " + fast.lines);
+        check("1. Lots of coins".equals(m.key("site", "1. Lots of coins")), "the key its file gives it: the player's on or off stays");
+        check(inData.reason != null && !inData.switchable() && !m.text.contains("00500000"), "a write at a fixed offset of the old build does not move: " + inData.reason);
+        check(CheatFile.describe(inData).endsWith(" It stays off.") && CheatStatus.why("", inData).equals(MncfWords.reason(inData.reason)), CheatFile.describe(inData));
+        check(CheatSources.merge(CheatSources.blocks(folder, null, true, NEW, 0x8100)).text.equals(m.text), "a start reads what the page made, without the pack");
+        for (CheatFile.Cheat c : moved.parsed.cheats) check(!CheatFile.restore(c.name), "Restore Code is no switch after an update either: " + c.name);
+        check(!m.text.contains("Restore Code") && !m.text.contains("B9004008"), "nor in the host's file");
+        check(text(new File(s.dir, "check/build/" + NEW + ".tsv")).startsWith("# mncf-check/2\t"), "kept with its code, so a start runs no converter");
+
+        // a version where the code is not there any more
+        File pk3 = pack(new File(root, "pack-3"), NEWER, 0x100);
+        byte[] img = Files.readAllBytes(new File(pk3, "main.patched.bin").toPath());
+        put(img, 0x1100, 0x12345678L); put(img, 0x1104, 0x9ABCDEF0L);
+        Files.write(new File(pk3, "main.patched.bin").toPath(), img);
+        check(CheatSources.prepare(folder, TID, NEWER, pk3), "made ready for the newer build");
+        CheatFile.Cheat gone = cheat(mergedFor(folder, NEWER, 0x8100).blocks.get(0).parsed, "1. Lots of coins");
+        check("pattern-not-found".equals(gone.reason) && CheatFile.describe(gone).equals("Its place was not found in this version of the game. It stays off."), gone.reason + " " + CheatFile.describe(gone));
+
+        // a place Peanuts' rewriter changed in the new build: never written
+        File pk4 = pack(new File(root, "pack-4"), REWRITTEN, 0x100);
+        byte[] i4 = Files.readAllBytes(new File(pk4, "main.patched.bin").toPath());
+        Files.write(new File(pk4, "main.orig.bin").toPath(), java.util.Arrays.copyOfRange(i4, 0x1100, 0x1104));
+        put(i4, 0x1100, 0x14000000L);
+        Files.write(new File(pk4, "main.patched.bin").toPath(), i4);
+        Files.write(new File(pk4, "main.changed.tsv").toPath(), u("# BUILD_ID\t" + REWRITTEN.toLowerCase() + "\n0x1100\t0x4\n"));
+        check(CheatSources.prepare(folder, TID, REWRITTEN, pk4), "made ready for the rewritten build");
+        CheatFile.Cheat rw = cheat(mergedFor(folder, REWRITTEN, 0x8100).blocks.get(0).parsed, "1. Lots of coins");
+        check("runtime:rewritten".equals(rw.reason), "the rewriter's place: " + rw.reason);
+
+        // one cheat kept to its own version, and back
+        CheatSources.ownOnly(folder, s.id, "1. Lots of coins", true);
+        CheatSources.Merged mo = mergedFor(folder, NEW, 0x8100);
+        CheatFile.Cheat kept = cheat(mo.blocks.get(0).parsed, "1. Lots of coins");
+        check(MncfWords.OWN_ONLY.equals(kept.reason) && !kept.switchable() && !mo.text.contains("[1. Lots of coins]") && mo.text.contains("[4. Fast run (Hold ZL)]"), "kept to its version: off on the new one, the others go on");
+        check(mergedFor(folder, B, 0x8000).text.equals(before), "on its own version it runs as before");
+        check(CheatFile.describe(kept).equals("You keep it to the version it was made for. It stays off."), CheatFile.describe(kept));
+        CheatSources.ownOnly(folder, s.id, "1. Lots of coins", false);
+        check(mergedFor(folder, NEW, 0x8100).text.equals(m.text), "used on the new version again");
+
+        // a later source with a file of the new build: its keys are the ones it has on 0.1.8, whether the older source's check data is made ready or not
+        File keys = new File(root, "keys");
+        CheatSources.Source older = CheatSources.add(keys, "older", CheatSources.FROM_ZIP, Map.of(B, SITE), 1000);
+        CheatSources.prepare(keys, TID, B, pk);
+        CheatSources.add(keys, "newer", CheatSources.FROM_FILE, Map.of(NEW, "[1. Lots of coins]\n04000000 00001100 B9004009\n[4. Fast run (Hold ZL)]\n04000000 00003100 1E241000\n"), 2000);
+        CheatSources.Merged pend = mergedFor(keys, NEW, 0x8100);
+        check(pend.blocks.get(0).pending && "1. Lots of coins".equals(pend.key("newer", "1. Lots of coins")), "the file of this build takes its own name: " + pend.keys());
+        CheatSources.prepare(keys, TID, NEW, pk2);
+        CheatSources.Merged ready = mergedFor(keys, NEW, 0x8100);
+        check("1. Lots of coins".equals(ready.key("newer", "1. Lots of coins")) && "1. Lots of coins (older)".equals(ready.key(older.id, "1. Lots of coins")),
+                "made ready, the older source's moved cheat takes the name after it: " + ready.keys());
+        CheatSources.ownOnly(keys, older.id, "2. No item cost", true);
+        CheatSources.Merged kept2 = mergedFor(keys, NEW, 0x8100);
+        check(kept2.key(older.id, "2. No item cost") == null && kept2.keys().size() == ready.keys().size() - 1,
+                "one kept to its version: the other keys stay: " + kept2.keys());
+        for (String k : kept2.keys()) check(ready.keys().contains(k), "no key changed: " + k);
+        // a source removed while its check data is written is not a source again
+        File dropped = new File(CheatSources.root(keys), "gone/check");
+        check(dropped.mkdirs(), "mkdirs gone");
+        Files.write(new File(dropped, NEW + ".mncf").toPath(), u("x"));
+        check(CheatSources.find(keys, "gone") == null && CheatSources.list(keys).size() == 2, "a folder with check data alone is not a source");
+        Files.write(new File(CheatSources.root(keys), "gone/" + NEW + ".txt").toPath(), u("[Kept]\n04000000 00001100 B9004009\n"));
+        check(CheatSources.find(keys, "gone") != null, "a folder with the player's files is one, with or without its state, as on 0.1.8");
+        CheatSources.deleteTree(new File(CheatSources.root(keys), "gone"));
+
+        // the check data deleted: the source works as on 0.1.8
+        CheatSources.deleteTree(new File(s.dir, CheatSources.CHECK));
+        check(CheatSources.blocks(folder, null, true, NEW, 0x8100).isEmpty() && mergedFor(folder, B, 0x8000).text.equals(before), "no check data: as on 0.1.8");
+
+        // a file the converter cannot read is marked, not tried again, and works as before
+        CheatSources.Source odd = CheatSources.add(folder, "odd", CheatSources.FROM_FILE, Map.of(B, "[Odd]\n0F000000 00000000 00000000 00000000\n"), 2000);
+        CheatSources.prepare(folder, TID, B, pk);
+        check(!CheatSources.toRecord(odd, B) && (new File(odd.dir, "check/" + B + ".mncf").isFile() || new File(odd.dir, "check/" + B + ".none").isFile()), "recorded or marked");
+        check(CheatSources.find(folder, odd.id).text(B).startsWith("[Odd]"), "its file as it was");
     }
 
     // ---- A real file, when one is given (never in the repository) ----

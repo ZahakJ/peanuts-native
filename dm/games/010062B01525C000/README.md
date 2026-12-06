@@ -49,6 +49,15 @@ iPhone: no IPA was built, and the touch layout is untested.
 - Resident memory was 1370 MB with 1672 MB of Metal allocations at the end of a
   long run, after the game had loaded its opening scenes.
 
+<!-- PEANUTS begin: Android results -->
+## Android
+
+- 2026-12-01, OnePlus 13R (`CPH2691`, Snapdragon 8 Gen 3 / `QTI SM8650`, Adreno 750, 11.0 GiB RAM, Android 16 / API 36), `peanuts-native-0.1.9-dev` (`d48407c4fc6c`, shader chain `f36b2a1bcf19` / `67daf7a35f16`); 1.0.2 (`v131072`, `main=66b2b6d53549a6364a43f69e282e3882`) prepared on-device in 47 s (`26/26` shaders valid for `spirv-val --target-env vulkan1.3`, `PASS` readiness). Real gameplay past level load on both drivers with no crashes, no failed pipelines, clean VP9 movie playback (`libvpx v1.17.0`, 4 threads), and only the Android `mtl_*` statistics stubs as `[RED]` lines.
+- **Qualcomm system driver** (`512.762.41`, `0x802fa029`, Build `f6b5df5188`, `09/19/25`, Vulkan 1.3.128): 33.6 min / 121,040 frames at 60.10 fps median (frame time p50 16.67 ms, GPU p50 3.22 ms, 58 dropped frames); `DM_VK_PREWARM=0` and `DM_VK_VIN_DYN=0` auto-applied on Qualcomm `< 512.800` (48 async graphics pipelines, 2,321 skipped draws); process footprint 784 MiB median / 1,010 MiB max (1,216 MiB Vulkan total at end).
+- **Turnip** (`Turnip Adreno Driver T30 (@Mr_Purple_666)`, `PurpleVK 26.3.0-devel (git-62ac221a33)`, `0x6802063`, Vulkan 1.4.359): 20.1 min / 72,300 frames at 60.00 fps median (frame time p50 16.67 ms, GPU p50 1.59 ms, 57 dropped frames); `DM_VK_VIN_DYN=1` (95% vertex input reuse) and GPL enabled (60 graphics pipelines, 19 linked in 0.4 ms, 1,163 skipped draws); process footprint 1,747 MiB median / 1,842 MiB max (1,231 MiB Vulkan total at end).
+- Not checked: Turnip `27.0.0-R2`, Qualcomm drivers from `512.800` on, external SurfaceFlinger capture, a dual-screen handheld, and full playthrough to completion.
+<!-- PEANUTS end -->
+
 ## Open
 
 - The memory keys are the provisional ones; they hold through the tested route

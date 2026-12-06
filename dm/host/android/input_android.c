@@ -23,7 +23,7 @@ static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;   // pads, slots, touch
 static pad_slots g_slots;
 static int g_labelled[DM_PLAYERS];
 static nxin_pad g_pad[DM_PLAYERS];
-static float g_dz = -1;
+static float g_dz = -1, g_adz_l = -1, g_adz_r = -1;   // PEANUTS(upstream-candidate)
 static nxin_touch g_touch; static int g_touch_init;
 static uint64_t g_shake_btn;
 static pad_motion_cal g_pm_cal[DM_PLAYERS];   // each controller's rest offset of the gyro (pad_motion.h), under g_mu
@@ -51,11 +51,30 @@ static float deadzone(void) {
     if (g_dz < 0) { const char *e = getenv("DM_PAD_DEADZONE"); g_dz = e ? (float)atof(e) : 0.1f; }
     return g_dz;
 }
+// PEANUTS(upstream-candidate) begin
+static void anti_deadzone(float *l, float *r) {
+    if (g_adz_l < 0) {
+        const char *e = getenv("DM_PAD_ANTI_DEADZONE");
+        float a = 0, b = 0;
+        if (e && *e) {
+            int n = sscanf(e, "%f,%f", &a, &b);
+            if (n == 1) b = a;
+            else if (n < 1) a = b = 0;
+            if (!(a >= 0)) a = 0; if (a > 0.9f) a = 0.9f;
+            if (!(b >= 0)) b = 0; if (b > 0.9f) b = 0.9f;
+            if (a > 0 || b > 0) LOG("input: DM_PAD_ANTI_DEADZONE=%.3f,%.3f", a, b);
+        }
+        g_adz_l = a; g_adz_r = b;
+    }
+    *l = g_adz_l; *r = g_adz_r;
+}
 static void publish_pad(int p) {   // under g_mu
-    uint64_t b; int32_t lx, ly, rx, ry;
-    nxin_pad_out(&g_pad[p], deadzone(), &b, &lx, &ly, &rx, &ry);
+    uint64_t b; int32_t lx, ly, rx, ry; float al, ar;
+    anti_deadzone(&al, &ar);
+    nxin_pad_out_ex(&g_pad[p], deadzone(), al, ar, &b, &lx, &ly, &rx, &ry);
     dm_pad_set_player(p, b, lx, ly, rx, ry);
 }
+// PEANUTS(upstream-candidate) end
 static void publish_touch_pad(void) {   // under g_mu
     uint64_t b; int32_t lx, ly, rx, ry;
     nxin_touch_pad(&g_touch, &b, &lx, &ly, &rx, &ry);
@@ -642,7 +661,8 @@ void dm_fps_target_set(int t, const char *src); int dm_fps_target(void); int dm_
 int dm_thermal_capped(void);   // PEANUTS: hle_nvn.c
 void nxhost_fps_cap_set(int fps) { dm_fps_target_set(fps, "the launcher's in-game panel"); }
 int nxhost_fps_cap_status(char *buf, int n) {
-    int loaded = dm_main_build()[0] != 0, cap = dm_fps_target(), rates = loaded ? dm_fps_lock_rates() : 0;   // the limiters are looked for once, so only after main is loaded
+    int loaded = dm_main_build()[0] != 0, rates = loaded ? dm_fps_lock_rates() : 0;   // the limiters are looked for once, so only after main is loaded
+    int cap = loaded ? dm_fps_target() : 0;   // PEANUTS: the cap is read (and kept) only once main is loaded: a status asked before the host starts (the launcher's UI) took the target before DM_FPS_TARGET and the profile were there and kept 0
     // the fourth: the rate the frame limit holds (hle_fpslock.c nxhost_fps_limit_get; a frame-step game holds 60, 30 or 20 only, so 45 and 40 run at 30), 0 = none
     // PEANUTS: the fifth: 1 while the thermal cap holds rates above 30 at 30 (hle_nvn.c dm_thermal_capped; opt-in, a profile's thermal_cap), for the in-game panel and the stats page
     if (buf && n > 0) snprintf(buf, (size_t)n, "%d %d %d %d %d", cap, rates, loaded ? nvn_game_fps() : 0, loaded ? nxhost_fps_limit_get() : 0, loaded && dm_thermal_capped());   // PEANUTS: the fifth

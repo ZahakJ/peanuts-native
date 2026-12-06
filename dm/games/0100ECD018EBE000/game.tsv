@@ -53,6 +53,10 @@ fps_target	60
 # 32-58 fps at 0.994 of real time. DM_FPS_HOLD=on brings the holds back
 fps_hold	off
 
+# PEANUTS: Android offers the two rates supported by the frame-step rewriter.
+fps_limit	60
+fps_modes	30,60
+
 # ---- Shader split (shader_split.py: BNSH in the zstd .bfsha and .ptcl files) ----
 shader_groups	/shaders/=shaders /effect/=effect
 shader_note	Paper Mario: The Thousand-Year Door shaders

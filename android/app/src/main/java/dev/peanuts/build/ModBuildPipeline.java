@@ -23,6 +23,10 @@ public final class ModBuildPipeline {
     private static final Map<Integer, BuildListener> LISTENERS = new ConcurrentHashMap<>();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static volatile int running;
+    // the build with mods that runs, for the Builds page: its game, when it started, and how far it is
+    private static volatile String title = "", name = "", detail = "";
+    private static volatile int percent;
+    private static volatile long startedAt;
 
     private ModBuildPipeline() {}
 
@@ -33,6 +37,8 @@ public final class ModBuildPipeline {
         int id = NEXT.getAndIncrement();
         if (l != null) LISTENERS.put(id, l);
         running = id;
+        title = req.titleId == null ? "" : req.titleId; name = req.name == null ? "" : req.name; detail = "Starting"; percent = 0; startedAt = System.currentTimeMillis();
+        BuildPipeline.told();
         try {
             ctx.getApplicationContext().startForegroundService(ModBuildService.intent(ctx, id, req));
         } catch (RuntimeException e) {
@@ -47,6 +53,12 @@ public final class ModBuildPipeline {
 
     /** Whether a modded build is running now (its id), else 0 */
     public static int running() { return running; }
+
+    /** The build with mods that runs: its game's title ID and name, its percent and what it does (Builds › Now); meaningful while running() is not 0 */
+    public static String runningTitle() { return title; }
+    public static String runningName() { return name; }
+    public static int percent() { return percent; }
+    public static String detail() { return detail; }
 
     public static void cancel(Context ctx) {
         try { ctx.startService(new android.content.Intent(ctx, ModBuildService.class).setAction(ModBuildService.ACTION_CANCEL)); } catch (RuntimeException e) { Log.w(TAG, "cancel: " + e); }
@@ -65,12 +77,13 @@ public final class ModBuildPipeline {
     }
 
     static void progress(int id, String step, int percent, String detail) {
+        if (id == running) { ModBuildPipeline.percent = percent; ModBuildPipeline.detail = detail == null ? "" : detail; BuildPipeline.told(); }
         BuildListener l = LISTENERS.get(id);
         if (l != null) MAIN.post(() -> l.progress(step, percent, detail));
     }
 
     static void finish(int id, boolean ok, String message, String code) {
-        if (id == running) running = 0;
+        if (id == running) { running = 0; BuildPipeline.recordMods(id, title, name, startedAt, ok, message, code); }
         BuildListener l = LISTENERS.remove(id);
         if (l != null) MAIN.post(() -> l.done(ok, message, code));
     }

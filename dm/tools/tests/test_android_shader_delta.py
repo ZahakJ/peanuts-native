@@ -333,6 +333,26 @@ class KeyList(unittest.TestCase):
         with self.assertRaises(ValueError):
             delta.package_keys({'optional'}, locations, pairs, {'optional'}, build_keys)
 
+    def test_all_runtime_first_pass(self):
+        # PEANUTS: a profile whose every shader is a run-time capture (The Binding of Isaac: Afterbirth+): the phone's first pass, all of them validated absent,
+        # builds an empty library; any file-based key, or a selection left with a key, keeps the stop
+        build_keys, = borrowed('build_keys')
+        # a map of 43 run-time keys, as the game's (every row's source a /glslc_capture/ output)
+        src = {f'{i:016x}': f'/glslc_capture/{i:016x}.glslc#GLSLC@0x0' for i in range(1, 44)}
+        runtime = {k for k, s in src.items() if s.startswith('/glslc_capture/')}
+        self.assertEqual(runtime, set(src))
+        locations = dict.fromkeys(src)
+        self.assertEqual(delta.package_keys(set(), locations, {}, set(src), build_keys, runtime), [])
+        self.assertEqual(delta.package_keys(set(src), locations, {}, set(src), build_keys, runtime), [])
+        with self.assertRaises(ValueError):   # the runtime keys not passed: as before
+            delta.package_keys(set(), locations, {}, set(src), build_keys)
+        with self.assertRaises(ValueError):   # one file-based key in the map
+            delta.package_keys(set(), {**locations, 'file': None}, {}, set(src) | {'file'}, build_keys, runtime)
+        with self.assertRaises(ValueError):   # nothing in the map at all: not this case
+            delta.package_keys(set(), {}, {}, {'x'}, build_keys, runtime)
+        some = sorted(src)[:3]   # some absent only: the others are built, as before
+        self.assertEqual(set(delta.package_keys(set(), locations, {}, set(some), build_keys, runtime)), set(src) - set(some))
+
     def test_selected_profiles(self):
         """Every profile with a selected set: its phone keys are the selection with the pixel shaders its pairs name (Pokopia: 8,161)"""
         for seen in sorted((REPO / 'dm/games').glob('*/' + delta.SELECTED)):

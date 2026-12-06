@@ -50,3 +50,46 @@ General changes first needed here; each applies to every game:
 
 - **The engine region's size set again after its store** (`dm/tools/ue_region.py`, `patch_nso.py`): [Unreal's engine address region and its options](../../../docs/reference/memory.md#unreals-engine-address-region-and-its-options).
 - **Movies into BGRA8 client textures** (`hle_movie.c`, `md_out_tex`): [A BGRA8 client texture gets its movie with red and blue swapped](../../../docs/reference/movies.md#a-bgra8-client-texture-gets-its-movie-with-red-and-blue-swapped). The title's great hall had blue torches and a blue floor circle before it, warm ones after.
+
+On the release list from 0.1.10 (`peanuts/release-titles.txt`, so in the default APK), with no readiness row. <!-- PEANUTS: on the 0.1.10 release list -->
+
+## Android
+
+PEANUTS: this profile is Banana Native's. Android adds three `game.tsv` keys (`fps_modes 20,30,60`, `push_desc_qcom_old off`, and `recommend any pso_async=off`, all below) and `shader_files.tsv`; no shader table or code changed. Packed on macOS from update 1.1.1 (v262144) over the base game. The PC builder refuses the game (its map has `/ue_shaders/` rows and it is not in `PC_DECODE`), but its two shader code archives are LZ4 only (1,540 + 24,964 entries, no Oodle): `uepak.py job` and `finish` decode them in under a second, and with `DM_UE_SHADERS` set to that folder the full split (32 s, every RomFS file including the 6.3 GB pak) and the targeted split (4 s) both give the profile's `shader_map.tsv`, `shader_facts.tsv`, `shader_pairs.tsv` and `pso_pairs.tsv` byte for byte (25,887 shaders). `shader_files.tsv` holds no RomFS file: every shader comes from the decoded archives. The pack has no `[RED]` line and every SPIR-V module passes `spirv-val`.
+
+### Tested on
+
+| Phone | Driver | What ran | Result |
+|---|---|---|---|
+| AYN Thor (Snapdragon 8 Gen 2, Adreno 740, 12 GB, Android 13) | Turnip 27.0.0-R2 | 2026-11-29, `dev` at 9d4bd345, empty pipeline cache, no seed: the update notice, the title, a new game, the narrated opening, the prologue's scenes and world map, the first battle (Wolffort Harbor) to its end, 19 minutes | 59.7 to 60.0 fps throughout (last window: frame time p50 16.8 ms, p95 18.9 ms, slowest 22.8 ms); 987 graphics and 33 compute pipelines, none failed, 43 made on the frame path; no crash |
+| the same | Turnip 27.0.0-R2 | 2026-11-29, warm: the opening again, then every offered cap for 35 s each (below) | the opening map drawn in full; peak 2.98 GB resident (`VmHWM`), about 1.4 GB of it graphics |
+| the same | Qualcomm 512.676.53 (build 69e13475cb) | 2026-11-29, `dev`, empty cache, as the profile was before this change (push descriptors on) | crashed when the first scene loaded (see Open); the same crash in 4 of 4 earlier runs on `main` (2026-11-28), within 40 s to 3 min |
+| the same | Qualcomm 512.676.53 | 2026-11-29, `dev`, empty cache, `DM_VK_PUSH_DESC=0` (what `push_desc_qcom_old off` sets): the opening, the Wolffort scenes, the first battle, 11.5 minutes | no crash; median 53 fps (frame time p50 17.6 ms), 46 fps in parts of the battle; the character sprites and the trees are not drawn (see Open) |
+
+### Frame rate
+
+- Method C (`FPS-METHODS.md`): the host writes Unreal's `rhi.SyncInterval` by name; the game steps by elapsed time. The profile's `fps_target 60` holds at the start of a game (`main: Unreal rhi.SyncInterval (game thread) 2 → 1 vsyncs (game profile fps_target)`) since 0e2a39d66.
+- Measured on Turnip 27.0.0-R2 (2026-11-29), each cap set from the in-game panel while a scene played, about 35 s each; game speed is the host's own reading (`game … of real time`):
+
+  | Cap | Rate | Median frame time | Slowest | Game speed |
+  |---|---|---|---|---|
+  | 60 (the default) | 59.7 to 59.9 fps | 16.8 ms | 24.6 ms | 0.99 |
+  | 30 | 29.9 fps | 33.5 ms | 44.6 ms | 1.01 |
+  | 20 | 19.9 fps | 49.8 ms | 386.9 ms | 0.96 |
+  | 15 | 15.0 fps | | | 1.00 |
+  | Game owned (the game's 30) | 29.9 fps | 33.5 ms | 80.3 ms | about 1.0 |
+  | 45 | 59.8 fps: not held | 16.8 ms | 22.9 ms | 0.99 |
+  | 40 | 29.9 to 59.8 fps: not held | 16.8 ms | 105.8 ms | 1.00 |
+
+- 45 and 40 cannot be held: Unreal's interval counts whole vsyncs, and the host says so (`rhi.SyncInterval cannot hold 45 fps (whole vsyncs only): left as the game sets it`). `fps_modes 20,30,60` takes them off the lists; 15 held too but is not a rate `fps_modes` can list. At 20 the game set its own interval back four times in 35 s and the host wrote it again, hence the slowest frames there.
+
+### Open
+
+- **A first launch with no pipeline cache draws the opening map white with `pso_async=on`.** On the narrated map ("The Kingdom of Glenbrook …") only the castle on the right and the frame are drawn over white; with a warm cache the whole map is (0 draws skipped). The cold run skipped 29,157 draws waiting for pipelines (5,763 by that scene, the longest wait 3,046 ms): the case in [A draw skipped for its pipeline left a result the game kept](../../../docs/reference/rendering.md). `recommend any pso_async=off` (`DM_VK_PSO_ASYNC=0`) fixes cold-start rendering on both Turnip and Qualcomm 512.676.53 (verified on AYN Thor with empty cache and no seed, 2026-11-30: Background pipelines defaults to off as Recommended, opening map draws cleanly from frame 1, at the cost of one-time cold-start compile stutters — 192 PSOs / 8.15 s total on Turnip, spikes up to 1.8 s on Qualcomm — before settling at 56–60 fps). The keys files of both drivers' cold runs are attached to the pull request for the seed: a Turnip seed (533 keys, `vk_prewarm.py seed`, tried locally and not committed) removes the cold-start compile stalls on Turnip (0 pipelines made on the frame path through the opening map), while Qualcomm's driver before 512.800 forces `DM_VK_PREWARM=0` so `pso_async=off` is still needed there and for unseeded scenes.
+- **Qualcomm 512.676.53, push descriptors on: SIGSEGV in the driver.** `vulkan.adreno.so+0x1ed124` (once `+0x1ed17c`), a read at `0xa8`, from `vkCmdPushDescriptorSetKHR` on `vk-enc` (once) and from `vkUpdateDescriptorSets` on `vk-replay` (four times); no GPU fault in the kernel log. A local diagnostic that printed each thread's last descriptor call in the crash report found no null descriptor in the crashing call, and a check of every write against destroyed images, views, buffers, samplers and reset descriptor pools found no stale handle. With `DM_VK_ENC=0` there was no driver crash in 10 and 16 minutes (two runs on `main`); with `DM_VK_PUSH_DESC=0`, none in 11.5 minutes on `dev`. `push_desc_qcom_old off` therefore; it costs replay time on this driver (the frame rates above).
+- **Qualcomm 512.676.53: character sprites and trees are not drawn.** Their ground shadows are. Reproduced in a frame capture and `nxreplay` (with `DM_VK_PLACE_LAZY=0 DM_VK_PSO_ASYNC=0` on this Thor): on Turnip the replay matches the live frame to 3 pixels, on Qualcomm the 9 characters and every tree are missing with all 918 draws made. Skipping on Turnip only the characters' two pixel shaders (`0f6dcbe7bd609fe5`, `ed397c69d2faf01a`) gives Qualcomm's picture; the trees are the 74 draws whose vertex shader reads one 512x512 texture (pixel shaders such as `60c363b929b67207`). `DM_VK_RT_LOG` shows the same state, textures and vertex data on both drivers. Each character is drawn twice: a depth pre-pass (vertex `5222e6af7e425d00`, pixel `0f6dcbe7bd609fe5`: depth write on, compare 6, two textures read for its cut-out) in a render pass **with no colour attachment**, then the colour pass (vertex `6be7c85250d05183`, pixel `ed397c69d2faf01a`) with depth compare EQUAL and no depth write. This looks like the driver bug of 46b681a9 (a draw that writes no colour gets wrong varyings) in a pass that has no colour target, which `DM_VK_DEPTH_ONLY_BLEND` (on in these runs) cannot reach. Not changed by `DM_VK_PUSH_DELTA=0`, `DM_VK_TBUF=0`, `DM_VK_TBUF_GW=0`, `DM_VK_VIN_DYN=1`, `DM_VK_SUBGROUP_GS=0`, `DM_VK_INSTANCE=0` or `DM_VK_GS_FILL=0`; `DM_VK_OCCLUSION=0` drew the scene blown out with a `CP opcode error` in the kernel log, and `DM_VK_DYN_FILTER=1` hung the GPU in the replay.
+- **Once, on `main` with `DM_VK_ENC=0`, a SIGSEGV in the game's own code** after about 10 minutes on Qualcomm's driver (`main+0x1e6a734`, a read at `0x8`, on the game's render thread). Not seen again, not seen on Turnip; not looked into.
+- **Stalls:** one frame of about 3.9 s right after the start of a cold run, as in OCTOPATH TRAVELER II, and a few frames of 0.4 to 0.6 s in 19 minutes.
+- On Turnip 27.0.0-R2 the kernel log has `kgsl: CP: AHB bus error` about twice a second, as with OCTOPATH TRAVELER II on the same driver; nothing visible comes of it.
+- **Checked with this profile in the test app:** the in-game panel offers Game owned, 60, 30 and 20.
+- **Not checked:** anything after the first battle's results; loading a save; a cold first launch with a seed beyond the opening map; Qualcomm's driver with `push_desc_qcom_old off` from the profile itself (the runs used `DM_VK_PUSH_DESC=0`); a companion (there is none).

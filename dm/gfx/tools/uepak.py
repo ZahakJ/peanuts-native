@@ -46,6 +46,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../../tools'))
 from romfs import os, open
 
 PAK_MAGIC, ARCHIVE_VERSION = 0x5A6F12E1, 2
+# PEANUTS(upstream-candidate): a version 11 patch pak (name ending in _P.pak) lists the files the update removes in its directory index with the location INT32_MIN (FPakEntryLocation::Invalid),
+#   not an offset into the encoded entries; the engine then hides the older paks' copy of that path. Pak keeps them in Pak.deleted, and shader_split.py ue_legacy_jobs drops them from its view.
+#   SD GUNDAM BATTLE ALLIANCE 1.0.1: 3 in pakchunk0-Switch_0_P.pak, 11 in pakchunk6-Switch_0_P.pak; read as entries they stopped both paks ("0x4 bytes at -0x80000000").
+DELETED = -0x80000000
 JOB_MAGIC, OUT_MAGIC = 0x4a4f4d44, 0x524f4d44   # "DMOJ", "DMOR" (hle_oodle.c)
 FREQ = {0: 'vs', 1: 'hs', 2: 'ds', 3: 'ps', 4: 'gs', 5: 'cs'}   # EShaderFrequency (the archive's frequency census: 0 vertex, 3 pixel, 5 compute)
 
@@ -160,15 +164,18 @@ class R:
         if n < 0: return self.raw(-2 * n).decode('utf-16-le')[:-1]
         return self.raw(n)[:-1].decode('utf-8', 'replace') if n else ''
 
-LEGACY = (4, 8)   # legacy pak versions read (the per-file index); 11 has the encoded one. Version 8 (DRAGON BALL Z: KAKAROT, UE 4.2x) keeps version 4's index with the FPakEntry
+# PEANUTS(upstream-candidate): PAK v6 (Borderlands 3, UE 4.20) and v7 use the legacy index.
+LEGACY = (4, 6, 7, 8, 9)   # PEANUTS: 9 added (below). Legacy pak versions read (the per-file index); 11 has the encoded one. Version 8 (DRAGON BALL Z: KAKAROT, UE 4.2x) keeps version 4's index with the FPakEntry
 #   compression method as an index (from 1) into the footer's method names, and version 11's footer: key GUID, encrypted flag, magic 0xcc from the end, five 32-byte names after the SHA-1
+# PEANUTS: version 9 (PakFile_Version_FrozenIndex, UE 4.25: One Piece Odyssey, Kizok/Content/Paks/pakchunk*-Switch.pak) is version 8 plus one byte, bIndexIsFrozen, between the SHA-1 and
+#   the names (FPakInfo::Serialize), so its magic is 0xcd from the end. With the byte clear the index is version 8's; set, it is a memory image (frozen_index below)
 LEGACY_METHODS = {1: 'Zlib', 2: 'Gzip', 3: 'LZ5', 4: 'Custom'}   # compression flags of a legacy pak (3: DRAGON QUEST XI S's engine, see the header)
 
 def magic_back(f):
     """(how far from the end the footer's magic is, the pak version): a legacy footer is the last 0x2d bytes (magic 0x2c from the end); version 11's magic is 0xc8 from the end in
     Octopath Traveler 0 (UE5) and 0xcc in Unreal Engine 4.27 (DRAGON QUEST VII Reimagined: five whole 32-byte compression method names after the SHA-1)"""
     size = f.seek(0, 2)
-    for back, foot in ((0x2c, 0x2d), (0xc8, 0xc8 + 21), (0xcc, 0xcc + 21)):
+    for back, foot in ((0x2c, 0x2d), (0xc8, 0xc8 + 21), (0xcc, 0xcc + 21), (0xcd, 0xcd + 21)):   # PEANUTS: 0xcd, version 9
         if size < foot: continue   # shorter than this footer
         f.seek(-back, 2); m, ver = struct.unpack('<II', f.read(8))
         if m == PAK_MAGIC: return back, ver
@@ -180,17 +187,81 @@ def pak_version(f):
 def footer(f):
     """(encrypted index, index offset, index size, compression method names by number from 1, version); ValueError when the index does not lie inside the file"""
     back, ver = magic_back(f)
-    if ver in (4, 11) and (ver == 4) != (back == 0x2c) or ver == 8 and back == 0x2c: raise ValueError(f'a version {ver} pak footer with its magic {back:#x} bytes from the end, where that version has none')
-    if ver == 4:
+    # PEANUTS(upstream-candidate): v6 and v7 use the legacy footer.
+    if ver in (4, 6, 7, 11) and (ver in (4, 6, 7)) != (back == 0x2c) or ver == 8 and back == 0x2c or (ver == 9) != (back == 0xcd): raise ValueError(f'a version {ver} pak footer with its magic {back:#x} bytes from the end, where that version has none')   # PEANUTS: version 9 only at 0xcd
+    if ver in (4, 6, 7):
         f.seek(-0x2d, 2); ft = f.read(0x2d); ioff, isz = struct.unpack_from('<QQ', ft, 9)
         enc, methods = ft[0], [LEGACY_METHODS.get(i, f'flags {i}') for i in range(1, 8)]
-    elif ver not in (8, 11): raise ValueError(f'pak version {ver}, only {", ".join(map(str, LEGACY))} and 11 are read')
+    elif ver not in (8, 9, 11): raise ValueError(f'pak version {ver}, only {", ".join(map(str, LEGACY))} and 11 are read')   # PEANUTS: 9
     else:
         f.seek(-(back + 21), 2); ft = f.read(back + 21); k = 21
         ioff, isz = struct.unpack_from('<QQ', ft, k + 8)
-        enc, methods = ft[k - 1], [ft[k + 44 + 32 * i:k + 76 + 32 * i].rstrip(b'\0').decode('latin1') for i in range(5)]
+        n0 = k + 44 + (ver == 9)   # PEANUTS: version 9's frozen flag (ft[k + 44]) comes before the names
+        enc, methods = ft[k - 1], [ft[n0 + 32 * i:n0 + 32 + 32 * i].rstrip(b'\0').decode('latin1') for i in range(5)]
     if ioff + isz > f.seek(0, 2): raise ValueError(f'the index ({isz:#x} bytes at {ioff:#x}) runs past the end of the pak')
     return enc, ioff, isz, methods, ver
+
+# PEANUTS begin: version 9's frozen index (UE 4.25, FPakFile::FFrozenIndex, written when UnrealPak freezes the index). Layout as CUE4Parse reads it
+#   (PakFileReader.ReadFrozenIndex, FMemoryImageArchive, the frozen FPakEntry constructor; FabianFG/CUE4Parse): the index bytes are the memory image, its root at 0:
+#   MountPoint FMemoryImageString (16) | Entries TMemoryImageArray<FPakEntry> (16) | DirectoryIndex TMap<FMemoryImageString, TMap<FMemoryImageString, int32>> (56).
+#   An array or string field is {u64 pointer, i32 num, i32 max}: the pointer packed with bit 0 = frozen and the data's offset from the field itself in the bits above (UE4: >> 1).
+#   A string is TCHAR, UTF-16 on the Switch, num counting its NUL. A frozen FPakEntry is 80 bytes: offset, stored size, raw size (i64), SHA-1 (20) and 4 of padding, its blocks as an
+#   array of {i64 start, i64 end} (relative to the entry since version 5), u32 block size, i32 method (0 none, else the footer's names from 1), u8 flags (1 encrypted, 2 deleted), padding.
+#   A TMap is a TSet: a TSparseArray (data array 16, allocation TBitArray 16, i32 first free, i32 free count) then the hash (pointer 8, i32 size) = 52, 56 with padding; each element of the
+#   data array is the pair padded to 8 plus i32 HashNextId and i32 HashIndex (outer pair 16 + 56 = 72 -> 80 bytes; inner 16 + 4 -> 24 -> 32), live where its allocation bit is set.
+def frozen(f):
+    """Whether a version 9 pak's index is frozen (its bIndexIsFrozen byte, right after the SHA-1); False for every other version"""
+    back, ver = magic_back(f)
+    if ver != 9: return False
+    f.seek(-(back - 44), 2); return f.read(1)[0] != 0   # magic 4 + version 4 + offset 8 + size 8 + SHA-1 20 after the magic
+
+FROZEN_ENTRY = 80
+def frozen_index(b, methods, what='frozen index'):
+    """(mount point, {path relative to the mount point: entry dict as Pak.entry gives it}) from a frozen index's bytes (see above); ValueError where they do not hold"""
+    def ptr(o):
+        v = struct.unpack_from('<Q', b, o)[0]
+        if not v & 1: raise ValueError(f'{what}: the pointer at {o:#x} is not a frozen one ({v:#x})')
+        return o + (v >> 1)
+    def arr(o, elem):   # (num, data offset); elem = element size, or 'bits' for a TBitArray (num = bits)
+        if not 0 <= o <= len(b) - 16: raise ValueError(f'{what}: an array header at {o:#x} runs past its end')
+        n, m = struct.unpack_from('<ii', b, o + 8)
+        if n < 0 or m < n or (n != m and elem != 'bits'): raise ValueError(f'{what}: an array at {o:#x} has num {n}, max {m}')
+        if not n: return 0, o
+        at = ptr(o); size = (n + 31) // 32 * 4 if elem == 'bits' else n * elem
+        if not 0 <= at <= len(b) - size: raise ValueError(f'{what}: the data of an array at {o:#x} ({size:#x} bytes at {at:#x}) is not inside it')
+        return n, at
+    def fstr(o):
+        n, at = arr(o, 2)
+        if n <= 1: return ''
+        s = b[at:at + 2 * n]
+        if s[-2:] != b'\0\0': raise ValueError(f'{what}: the string at {o:#x} has no NUL')
+        return s[:-2].decode('utf-16-le')
+    def tmap(o, elem, value):   # [(key, value)] of the live elements
+        n, at = arr(o, elem); nb, bits = arr(o + 16, 'bits')
+        return [(fstr(at + i * elem), value(at + i * elem + 16)) for i in range(n) if i < nb and b[bits + i // 8] >> (i % 8) & 1]
+    mount = fstr(0)
+    n, at = arr(16, FROZEN_ENTRY)
+    entries = []
+    for i in range(n):
+        e = at + i * FROZEN_ENTRY
+        off, size, raw = struct.unpack_from('<qqq', b, e)
+        nblk, bat = arr(e + 48, 16)
+        bsz, meth, flags = struct.unpack_from('<IiB', b, e + 64)
+        if meth < 0 or meth > len(methods) or meth and not methods[meth - 1]: raise ValueError(f'{what}: entry {i} names compression method {meth}, which the footer does not')
+        head = 53 + (4 + 16 * nblk if meth else 0)   # the FPakEntry in front of the data is the serialized one (version 8's), as with an unfrozen index
+        blocks = [(s, t - s) for s, t in (struct.unpack_from('<qq', b, bat + 16 * k) for k in range(nblk))]
+        entries.append(dict(off=off, raw=raw, size=size, method=methods[meth - 1] if meth else '', encrypted=flags & 1, block_size=bsz,
+                            blocks=blocks if meth else [(head, size)], deleted=flags >> 1 & 1))
+    files = {}
+    for dn, d in tmap(32, 80, lambda o: tmap(o, 32, lambda v: struct.unpack_from('<i', b, v)[0])):
+        for fn, idx in d:
+            if not 0 <= idx < len(entries): raise ValueError(f'{what}: {dn}{fn} names entry {idx} of {len(entries)}')
+            if entries[idx]['deleted'] and not entries[idx]['size']: continue
+            files[(dn + fn).lstrip('/')] = entries[idx]
+    return mount, files
+
+USB_A, USB_W = b'.ushaderbytecode\0', '.ushaderbytecode\0'.encode('utf-16-le')
+# PEANUTS end
 
 def read_range(f, off, n, what):
     """n bytes of the file at off, after checking that they lie inside it: a size from a damaged pak would otherwise be allocated by f.read first (up to 2^64)"""
@@ -262,7 +333,20 @@ class Pak:
         enc, ioff, isz, self.methods, self.version = footer(self.f)
         if enc and not key: raise ValueError(f'{path}: the index is encrypted and no key was given')
         r = R(self.read_at(ioff, isz, enc), what=f'{path}: the index')
+        self.deleted = set()   # PEANUTS(upstream-candidate): deletion records of a version 11 patch pak, kept apart from the entries (DELETED)
+        if self.version == 9 and frozen(self.f):   # PEANUTS: the frozen index (frozen_index); its entries are kept as parsed, as a legacy index's
+            self.mount, self.files = frozen_index(r.b, self.methods, f'{path}: the frozen index'); self.count = len(self.files); return
         self.mount = r.fstr(); self.count = r.take('<i')
+        # PEANUTS(upstream-candidate): PAK v6 (Borderlands 3, UE 4.20) uses a compact entry without SHA-1 or per-entry block size (64 KiB constant, 18-byte header).
+        if self.version == 6:
+            self.files = {}
+            for _ in range(self.count):
+                name = r.fstr(); off = r.take('<Q'); size, raw = r.take('<II'); meth = r.take('<B')
+                blocks = [r.take('<QQ') for _ in range(r.take('<I'))] if meth else []
+                flags = r.take('<B'); blocks = [(s, t - s) for s, t in blocks]
+                head = 18 + (4 + 16 * len(blocks) if meth else 0)
+                self.files[name] = dict(off=off, raw=raw, size=size, method=LEGACY_METHODS.get(meth, f'flags {meth}') if meth else '', encrypted=flags & 1, block_size=0x10000, blocks=blocks or [(head, size)])
+            return
         if self.version in LEGACY:   # one FPakEntry per file, kept as parsed
             self.files = {}
             for _ in range(self.count):
@@ -282,7 +366,10 @@ class Pak:
         d = R(self.read_at(doff, dsz, enc), what=f'{path}: the directory index'); self.files = {}
         for _ in range(d.take('<i')):
             dn = d.fstr()
-            for _ in range(d.take('<i')): fn = d.fstr(); self.files[(dn + fn).lstrip('/')] = d.take('<i')
+            for _ in range(d.take('<i')):
+                fn = d.fstr(); at = d.take('<i')
+                if at == DELETED: self.deleted.add((dn + fn).lstrip('/'))   # PEANUTS(upstream-candidate): DELETED
+                else: self.files[(dn + fn).lstrip('/')] = at
     def read_at(self, off, n, enc):
         if enc and not self.key: raise ValueError(f'{self.path}: {n:#x} encrypted bytes at {off:#x} and no key was given')
         b = read_range(self.f, off, (n + 15) & ~15 if enc else n, self.path)
@@ -306,7 +393,8 @@ class Pak:
         """A file's bytes, block by block (each block holds block_size raw bytes, the last one the rest). Zlib and LZ4 blocks are decoded here (OCTOPATH TRAVELER II: Zlib); any other
         method needs decode(block bytes, raw length) → bytes: the game's own decoder in the Mac host (shader_split.py oodle); Octopath Traveler 0's archives go through the Oodle job instead"""
         e = self.entry(path)
-        if not e['method']: return self.read_at(e['off'] + 53, e['size'], e['encrypted'])
+        head = e['blocks'][0][0] if e['blocks'] else 53   # PEANUTS(upstream-candidate): serialized entry size (PAK v6: 18 bytes, not 53)
+        if not e['method']: return self.read_at(e['off'] + head, e['size'], e['encrypted'])
         import zlib
         bad = (zlib.error,)   # a block its decoder refuses
         if e['method'] == 'Zlib': decode = zlib_block
@@ -361,6 +449,60 @@ def decoded_archive(b, raws):
     out = io.BytesIO()
     write_decoded_archive(out, b, archive(b), raws)
     return out.getvalue()
+# PEANUTS end
+
+# PEANUTS begin: version 1 shader code archives (Unreal Engine 4.20, Spyro Reignited Trilogy: ShaderArchive-Falcon-GLSL_SWITCH.ushaderbytecode, 287 MB / 56,353 shaders, and
+# ShaderArchive-Global-GLSL_SWITCH.ushaderbytecode, 5.6 MB / 1,303, in pakchunk0-Switch.pak, a version 7 pak). Layout: u32 version 1, then a map of shader hash to entry: i32 count,
+# per shader {20-byte hash, u64 offset, u32 size, u32 raw size, u8 frequency} (37 bytes, packed); the code follows, offsets from its start. A shader whose size differs from its raw size
+# is one zlib stream; every one of them inflates to an LSLG record (shader_split.py ue_shaders), so no game decoder is needed. There are no shader maps or preload entries
+ARCHIVE_V1 = 1
+
+def archive_v1_decoded(b, what='shader code archive'):
+    """A version 1 archive as a version 2 one (archive) with every shader decoded: the shader hashes, no shader maps, no preloads, no indices; the entries in the file's order"""
+    import zlib
+    r = R(b, what=what)
+    if r.take('<I') != ARCHIVE_V1: raise ValueError(f'{what}: not a version 1 shader code archive')
+    n = r.take('<i')
+    if not 0 <= n <= len(b) // 37: raise ValueError(f'{what}: {n} entries do not fit in its {len(b):#x} bytes')
+    ents = []
+    for _ in range(n): h = r.raw(20); ents.append((h, *r.take('<QIIB')))
+    code, hashes, entries, out, off = r.o, bytearray(), bytearray(), [], 0
+    for i, (h, o, size, raw, fr) in enumerate(ents):
+        s = read_range_bytes(b, code + o, size, f'{what}: shader {i}')
+        if size != raw:
+            z = zlib.decompressobj()
+            try: s = z.decompress(s, raw)
+            except zlib.error as x: raise ValueError(f'{what}: shader {i} does not inflate ({x})') from None
+            if len(s) != raw or not z.eof: raise ValueError(f'{what}: shader {i} inflates to {len(s):#x} bytes, not {raw:#x}')
+        hashes += h; entries += struct.pack('<QIIB', off, raw, raw, fr); out.append(s); off += raw
+    head = struct.pack('<II', ARCHIVE_VERSION, 0) + struct.pack('<I', n) + bytes(hashes) + struct.pack('<I', 0) + struct.pack('<I', n) + bytes(entries) + struct.pack('<II', 0, 0)
+    return head + b''.join(out)
+
+def read_range_bytes(b, off, n, what):
+    if off < 0 or n < 0 or off + n > len(b): raise ValueError(f'{what}: {n:#x} bytes at {off:#x} do not lie inside its {len(b):#x}')
+    return b[off:off + n]
+
+def v1_archives(romfs, mains=()):
+    """The version 1 shader code archives in the RomFS's legacy paks (uepak.LEGACY): [(file name, the archive as version 2 with every shader decoded)], one per name, a patch pak's
+    (_P.pak) copy over the others'. A pak that cannot be read is left out here: ue_legacy_jobs says so in red"""
+    import zlib
+    keys, got = Keys(mains), {}
+    for p in sorted(paks(romfs), key=lambda p: (p.endswith('_P.pak'), p)):
+        try:
+            with open(p, 'rb') as f: ver = pak_version(f)
+            if ver not in LEGACY: continue
+            pk = Pak(p, keys(p))
+        except (OSError, ValueError, struct.error): continue
+        for name in pk.files:
+            if not name.endswith('.ushaderbytecode'): continue
+            try: b = pk.read(name)   # PEANUTS: one unreadable member skips that member, not the split of every Unreal game on legacy paks
+            except (OSError, ValueError, struct.error, zlib.error): continue
+            if len(b) >= 4 and struct.unpack_from('<I', b)[0] == ARCHIVE_V1: got[posixpath.basename(name)] = (p, name, b)
+    out = []
+    for nm, (p, name, b) in sorted(got.items()):   # PEANUTS: an archive that does not decode is left out with a red line, the others still count
+        try: out.append((nm, archive_v1_decoded(b, f'{p}: {name}')))
+        except (ValueError, struct.error, zlib.error) as e: print(f'[RED] {p}: {name}: version 1 archive not decoded ({e}); its shaders are left out', flush=True)
+    return out
 # PEANUTS end
 
 LZ4_RATIO = 255   # the most an LZ4 block expands: a match-length byte of 255 adds 255 output bytes for one input byte, every other part of a sequence less
@@ -567,6 +709,16 @@ def inline_shaders(path, key=None):
     # PEANUTS: Movie-only and empty paks can have no shader payload.
     with open(path, 'rb') as f:
         enc, ioff, isz, _, ver = footer(f)
+        # PEANUTS: a version 9 pak (UE 4.25: One Piece Odyssey) may keep its shaders in shader code archives, which its index names (UTF-8 names, or UTF-16 in a frozen index)
+        if ver == 9 and not enc:
+            d = read_range(f, ioff, isz, path)
+            if USB_A in d or USB_W in d: return False
+            if b'.uexp\0' not in d and '.uexp\0'.encode('utf-16-le') not in d: return None   # movie and sound paks (pakchunk1, pakchunk10): nothing to scan
+        if ver == 6:
+            # PEANUTS(upstream-candidate): a v6 pak (BORDERLANDS 3 base) can still carry .ushaderbytecode archives; check its index. Other legacy versions keep True (dev)
+            if enc and not key: return True
+            b = read_range(f, ioff, (isz + 15) & ~15 if enc else isz, path)
+            return False if b'.ushaderbytecode\0' in (aes_decrypt(key, b)[:isz] if enc else b) else True
         if ver in LEGACY: return True
         if enc and not key: return False
         def at(off, n):   # the index and the full directory index are encrypted alike (Pak.read_at)
@@ -582,6 +734,12 @@ def inline_shaders(path, key=None):
     if b'GlobalShaderCache-' in d: return inline_in_containers(path)
     return None   # PEANUTS(upstream-candidate): movie and other asset-only paks do not require a shader archive decode
 
+def magic_near_end(path):   # PEANUTS: whether the pak magic is anywhere in a file's last 0x100 bytes (an Unreal pak, though its footer may be one this reader does not know)
+    try:
+        with open(path, 'rb') as f:
+            f.seek(max(0, f.seek(0, 2) - 0x100)); return struct.pack('<I', PAK_MAGIC) in f.read()
+    except OSError: return False
+
 def unreal_paks(romfs, inline=None, mains=()):
     """The paks under the RomFS that Unreal wrote (its magic in the footer; inline None = any, True = those whose shaders are inline in the cooked packages, False = those with shader code
     archives, inline_shaders; a pak that names no file is neither): the NSP script decodes the shader code archives (decode_ue_shaders); shader_split.py reads the inline ones file by file
@@ -591,11 +749,13 @@ def unreal_paks(romfs, inline=None, mains=()):
         try: k = keys(p) if mains else None
         except (OSError, ValueError, struct.error): k = None
         try: inl = inline_shaders(p, k)
-        except (OSError, ValueError, struct.error): continue   # shorter than a footer, or no Unreal pak
+        except (OSError, ValueError, struct.error) as e:   # shorter than a footer, or no Unreal pak
+            if magic_near_end(p): print(f'[RED] {p}: an Unreal pak whose footer is not read ({e}); its shaders are left out', flush=True)   # PEANUTS: was silent (One Piece Odyssey's version 9 paks: shaders 0, no [RED])
+            continue
         if inline is None or inl == inline: out.append(p)
     return out
 
-def job(romfs, main_nso, work, decode=None):
+def job(romfs, main_nso, work, decode=None, pak_decode=None):   # PEANUTS: pak_decode (version 9 archives the pak compressed with LZ5)
     """The shader code archives of every pak under the RomFS into <work>/archives, and one Oodle job (<work>/oodle.job) of every compressed shader in them; <work>/job.json lists them.
     The shader libraries of IoStore containers (Unreal Engine 5.6, FINAL FANTASY RESONANCE: no archive in the pak) go there already decoded: their container blocks and shader groups are
     Oodle-compressed, two layers, so they need decode (OodleHost: the game's decoder over a pipe) rather than the job"""
@@ -620,7 +780,7 @@ def job(romfs, main_nso, work, decode=None):
     for pak in unreal_paks(romfs, inline=False, mains=[main_nso]):
         p = Pak(pak, keys(pak))
         for path in sorted(x for x in p.files if x.endswith('.ushaderbytecode')):
-            b = p.read(path); a = archive(b, f'{pak}: {path}'); name = os.path.basename(path)
+            b = p.read(path, decode=pak_decode); a = archive(b, f'{pak}: {path}'); name = os.path.basename(path)   # PEANUTS: pak_decode, an archive the pak compressed with the game's codec (LZ5)
             comp = [i for i, (_, size, raw, _) in enumerate(a['shaders']) if size != raw]
             # PEANUTS begin: the work file is private until finish succeeds. On an Oodle block, replace the partial LZ4 attempt with the original archive.
             target = os.path.join(work, 'archives', name)

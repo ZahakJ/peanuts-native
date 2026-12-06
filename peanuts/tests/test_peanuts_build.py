@@ -170,6 +170,14 @@ class Build(unittest.TestCase):
         finally:
             os.statvfs = real
 
+    def test_shader_cache(self):
+        """The cache folder the cluster warning looks at: both spellings of --shader-cache, else the default beside the game"""
+        game = Path('/g/Game.nsp')
+        self.assertEqual(pb.shader_cache(game, 'app', ['--shader-cache', '/c/one', '--x']), Path('/c/one'))
+        self.assertEqual(pb.shader_cache(game, 'app', ['--x', '--shader-cache=/c/two']), Path('/c/two'))
+        self.assertEqual(pb.shader_cache(game, 'app', ['--shader-cache']), Path('/g/app-work/android-shaders/lib'))
+        self.assertEqual(pb.shader_cache(game, None, []), Path('/g/Game-work/android-shaders/lib'))
+
     def test_real_worker_build(self):
         """build_unoodle on this machine: the worker, or a reason; never an exception. (peanuts/tests/test_unoodle.py tests the worker itself)"""
         with contextlib.redirect_stdout(io.StringIO()): exe, why = pb.build_unoodle()

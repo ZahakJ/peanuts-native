@@ -47,7 +47,7 @@ final class PadFocus {
     static void watch(Window w) {
         final View[] lit = new View[1];
         final Drawable[] old = new Drawable[1];
-        w.getDecorView().getViewTreeObserver().addOnGlobalFocusChangeListener((was, now) -> {
+        dev.peanuts.ui.FocusFrame.watch(w.getDecorView(), (was, now) -> {   // PEANUTS: one watcher per window: a relaunch that keeps the window (a chosen theme) left two, which put each other's frames back (dev.peanuts.ui.FocusFrame)
             if (lit[0] != null) { lit[0].setForeground(old[0]); lit[0] = null; old[0] = null; }
             if (now == null || now.isInTouchMode() || now instanceof EditText || now instanceof ListView) return;
             lit[0] = now;
