@@ -745,6 +745,33 @@ double nxhost_drs_rung_gpu_scale(void) {
     if (!f30 || !f || f >= f30) return 1.0;
     double r = (double)f / (double)f30; return 0.5 + 0.5 * r * r;
 }
+// PEANUTS(plus): DM_VK_DRS_FPS=<lowest floor %>,<fps low>,<fps high> (live; the profile's vk_tune): the floor follows the frame rate. Measured between the controller's
+// calls for its first entry (once a frame), smoothed over about 12 frames: under <fps low> the floor steps down 0.006 a frame (0.15 in half a second at 50 fps) to the
+// lowest; at <fps high> or more for 1.5 s it climbs back 0.002 a frame to DM_VK_DRS_GPU's floor; between the two it holds. A heavy view then draws a smaller 3D at an even
+// rate instead of the larger one at 44-48 fps (Splatoon Raiders at the raft's spawn: 0.70 held 44 fps, 57 % of frame pairs changing their refresh count). Not at a
+// frame limit of 30 or less (the 30 fps floor holds there)
+static float g_dg_fps_last = -1;   // the floor it set (for the log)
+static double g_dg_fps_ema;
+static float dg_fps_floor(float fl_hi, double now, int k) {
+    static uint32_t gen = ~0u; static int lo, flo, fhi;
+    if (&vka_env_gen) { uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
+        if (g != gen) { gen = g; char v[64]; lo = flo = fhi = 0; if (vka_env_str("DM_VK_DRS_FPS", v, sizeof v)) sscanf(v, "%d,%d,%d", &lo, &flo, &fhi);
+                        if (lo <= 0 || lo > 100 || flo <= 0 || fhi < flo) lo = 0; } }
+    int lim = &nxhost_fps_limit_now ? nxhost_fps_limit_now() : 0;
+    if (!lo || (lim > 0 && lim <= 30)) { g_dg_fps_last = -1; return fl_hi; }
+    static double lastt, above; static float cur = -1;
+    if (k == 0) {
+        if (lastt > 0) { double dt = now - lastt; if (dt > 0 && dt < 0.25) { double fps = 1.0 / dt; g_dg_fps_ema = g_dg_fps_ema > 0 ? g_dg_fps_ema + (fps - g_dg_fps_ema) * 0.08 : fps; } }
+        lastt = now;
+        float lof = (float)lo / 100.0f; if (cur < 0) cur = fl_hi;
+        if (g_dg_fps_ema > 0 && g_dg_fps_ema < flo) { cur -= 0.006f; above = 0; }
+        else if (g_dg_fps_ema >= fhi) { if (!above) above = now; if (now - above >= 1.5) cur += 0.002f; }
+        else above = 0;
+        if (cur > fl_hi) cur = fl_hi; if (cur < lof) cur = lof;
+    }
+    g_dg_fps_last = cur < 0 ? fl_hi : cur;
+    return g_dg_fps_last;
+}
 static void drs_gpu_cb(ucontext_t *uc) {
     if (&vka_env_gen) { static uint32_t gen = ~0u; uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
         if (g != gen) { gen = g; char v[64]; atomic_store(&g_dg_want, vka_env_str("DM_VK_DRS_GPU", v, sizeof v) ? dg_parse(v) : 0); } }
@@ -755,16 +782,17 @@ static void drs_gpu_cb(ucontext_t *uc) {
     if (!g_dg_have_t) { g_dg_otarget = *target; g_dg_have_t = 1; }
     uint32_t w = atomic_load(&g_dg_want), f = dg_floor_now(w >> 16), t = w & 0xffff;
     *target = t ? (float)t : g_dg_otarget;
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); double now = (double)ts.tv_sec + ts.tv_nsec / 1e9;
     if (k < 8) { float fl = f ? (f >= 100 ? 0.99999f : (float)f / 100.0f) : g_dg_orig[k].floor;
+        if (f) fl = dg_fps_floor(fl, now, k);   // PEANUTS(plus): DM_VK_DRS_FPS
         // PEANUTS(plus): a floor lowered (the 30 fps rung's larger picture left for 60) starts the scale there: the controller would take a few heavy frames to come down
         static float last_fl[8]; if (last_fl[k] > fl + 0.001f && *scale > fl) *scale = fl; last_fl[k] = fl;
         *floor_ = fl; if (*scale < fl) *scale = fl; }
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); double now = (double)ts.tv_sec + ts.tv_nsec / 1e9;
     static double last; static _Atomic int nlog;
     if (now - last >= 2.0 && atomic_fetch_add(&nlog, 1) < 400) { last = now; const float *e = (const float *)(void *)ent;
         LOG("dynamic resolution (GPU %%): entry %d of %d: GPU %.1f %% (average %.1f), scale %.3f, floor %.3f (game's %.3f), target %.1f (game's %.1f), deadband %.1f, "
-            "flags %#x/%#x, state %d, gains down %.3f*%.3f up %.3f*%.3f", k, *(int32_t *)(void *)(cfg + 8), e[0], e[2], *scale, *floor_, k < 8 ? g_dg_orig[k].floor : -1.0f,
-            *target, g_dg_otarget, *(float *)(void *)(cfg + 0x28), cfg[0x1d], *(uint32_t *)(void *)(cfg + 0x20), *(int32_t *)(void *)(ent + 0x74), e[12], e[13], e[14], e[15]); }
+            "flags %#x/%#x, state %d, gains down %.3f*%.3f up %.3f*%.3f; fps %.1f (DM_VK_DRS_FPS floor %.3f)", k, *(int32_t *)(void *)(cfg + 8), e[0], e[2], *scale, *floor_, k < 8 ? g_dg_orig[k].floor : -1.0f,
+            *target, g_dg_otarget, *(float *)(void *)(cfg + 0x28), cfg[0x1d], *(uint32_t *)(void *)(cfg + 0x20), *(int32_t *)(void *)(ent + 0x74), e[12], e[13], e[14], e[15], g_dg_fps_ema, g_dg_fps_last); }
 }
 static void drs_gpu_install(void) {
     module_t *m = main_mod(); char v[64]; if (!m || !&vka_env_str || !vka_env_str("DM_VK_DRS_GPU", v, sizeof v)) return;
