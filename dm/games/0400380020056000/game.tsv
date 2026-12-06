@@ -90,7 +90,10 @@ gpu_timestamps	segment
 # DM_VK_DRS_FPS=50,57,59: the floor follows the frame rate, 0.70 while the game holds 59+, down to 0.50 when a view falls under 57: the spawn view 54.5 fps with 91 % of frames
 # on one refresh (fixed 0.70: 49 fps, 79 %), pans 97 % on one refresh, on-screen pan speed cv 0.16 (0.24 fixed; rreg steer2, plus168). DM_VK_UPS_AA=1: FXAA before SGSR
 # blends the 3D's stair steps (no anti-aliasing of its own), 0.24 ms of GPU (rreg aa168)
-vk_tune	DM_VK_PRUNE_MS=2 DM_VK_EVENT_GATE=0 DM_VK_RT_SERIAL=1 DM_VK_DRS_GPU=337e554:70,0,100 DM_VK_SEAD_STEP=3df02c0 DM_VK_UPS=29e3c9dd92b8a571 DM_VK_UPS_AA=1 DM_VK_DRS_FPS=50,57,59
+# PEANUTS(plus): round 3 (the Fable review of plus169: the floor parked at 0.50, 768x432, railings blob; a real mission still 41.6 fps at its start, GPU 20.2 ms at 0.50 with
+# 1,338 draws: the cost follows the draws, not the pixels). The floor goes no lower than 0.60 and climbs back at 57 fps (not 59, which the raft's 56-58 never held).
+# DM_VK_DRS_GAIN=10,50: the controller's down step a tenth of the game's (it moved the 3D up to 31 % in one frame), its up step half
+vk_tune	DM_VK_PRUNE_MS=2 DM_VK_EVENT_GATE=0 DM_VK_RT_SERIAL=1 DM_VK_DRS_GPU=337e554:70,0,100 DM_VK_SEAD_STEP=3df02c0 DM_VK_UPS=29e3c9dd92b8a571 DM_VK_UPS_AA=1 DM_VK_DRS_FPS=60,54,57 DM_VK_DRS_GAIN=10,50
 # The 3D scenes' size follows the operation mode and the Switch 2 graphics scale (the game imports oe::GetCurrentGraphicsScale, no window getter): the Android launcher's Game
 # resolution sets these. On an AYN Thor (Adreno 740, Turnip) the ink-map scene's main pass is 2560x1440 at the console's scale, 1920x1080 at handheld scale 0 and 1280x720 at
 # handheld scale 2 (GPU busy 63-104, 38-58 and 21-24 ms); Original has no row: the game's own. Phone 1440p is the console's scale 1 (2560x1440). A choice with no row
