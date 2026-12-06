@@ -3751,7 +3751,7 @@ static signed char g_upsp_bad[4][2][2];
 static void ups_pre(vka_shader *const sh[VKA_NSTAGE], const p_set_rt *rt, int has_rt) {
     uint64_t key = ups_key(); if (!key || (key != ~0ull && sh[1]->key != key) || !has_rt || rt->n < 1 || !rt->color[0]) return;
     int autok = key == ~0ull; key = sh[1]->key;
-    vka_img *out = vka_tex_get(rt->color[0], g_cb); if (!out || (autok && (out->w < 1280 || out->w > 2560))) return;   // (auto: a window, not a 4K swapchain copy of it: Raiders draws its 1536x864 window into a 3840x2160 texture with the same shader)
+    vka_img *out = vka_tex_get(rt->color[0], g_cb); if (!out || out->w > 2560 || (autok && out->w < 1280)) return;   // (a window, not a 4K swapchain copy of it: Raiders draws its 1536x864 window into a 3840x2160 texture with the same shader)
     // The scene: the widest sampled 2D texture of a colour format SGSR can store, smaller than the target, at least 40 % of its width and of its aspect (a bloom or blur
     // level is not the scene); auto takes display formats only (RGBA8, A2B10G10R10: a half-size HDR buffer drawn into a full-size one is not a window's scale-up)
     const vka_res *r = g_wk.r[1]; int tin = 0; vka_img *a = NULL; VkFormat fa = VK_FORMAT_UNDEFINED;
