@@ -772,6 +772,15 @@ static float dg_fps_floor(float fl_hi, double now, int k) {
     g_dg_fps_last = cur < 0 ? fl_hi : cur;
     return g_dg_fps_last;
 }
+// PEANUTS(plus): DM_VK_DRS_GAIN=<down %>,<up %> (live; the profile's vk_tune): the controller's step is (target - GPU %) * 0.01 * gain * multiplier, the multipliers at
+// entry +0x34 (down) and +0x3c (up), 1.0 the game's own; these replace them (100 = the game's). Raiders' down gain 0.5 stepped the 3D 30 % in one frame when a heavy frame
+// came (the Fable review of plus169: the 3D width jumping up to 31 %); 10 limits a step to about 1.5 % a frame at 120 % GPU
+static uint32_t dg_gain(void) {
+    static uint32_t gen = ~0u, v;
+    if (&vka_env_gen) { uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
+        if (g != gen) { gen = g; char b[32]; int d = 0, u = 0; v = 0; if (vka_env_str("DM_VK_DRS_GAIN", b, sizeof b) && sscanf(b, "%d,%d", &d, &u) == 2 && d > 0 && u > 0 && d <= 1000 && u <= 1000) v = (uint32_t)d << 16 | (uint32_t)u; } }
+    return v;
+}
 static void drs_gpu_cb(ucontext_t *uc) {
     if (&vka_env_gen) { static uint32_t gen = ~0u; uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
         if (g != gen) { gen = g; char v[64]; atomic_store(&g_dg_want, vka_env_str("DM_VK_DRS_GPU", v, sizeof v) ? dg_parse(v) : 0); } }
@@ -780,6 +789,7 @@ static void drs_gpu_cb(ucontext_t *uc) {
     int k = 0; for (; k < 8 && g_dg_orig[k].ent && g_dg_orig[k].ent != (uint64_t)(uintptr_t)ent; k++) {}
     if (k < 8 && !g_dg_orig[k].ent) { g_dg_orig[k].ent = (uint64_t)(uintptr_t)ent; g_dg_orig[k].floor = *floor_; }
     if (!g_dg_have_t) { g_dg_otarget = *target; g_dg_have_t = 1; }
+    { uint32_t gv = dg_gain(); if (gv) { float *gd = (float *)(void *)(ent + 0x34), *gu = (float *)(void *)(ent + 0x3c); *gd = (float)(gv >> 16) / 100.0f; *gu = (float)(gv & 0xffff) / 100.0f; } }   // PEANUTS(plus): DM_VK_DRS_GAIN
     uint32_t w = atomic_load(&g_dg_want), f = dg_floor_now(w >> 16), t = w & 0xffff;
     *target = t ? (float)t : g_dg_otarget;
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); double now = (double)ts.tv_sec + ts.tv_nsec / 1e9;
