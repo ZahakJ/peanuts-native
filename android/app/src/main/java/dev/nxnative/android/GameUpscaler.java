@@ -93,7 +93,7 @@ final class GameUpscaler {
         int m = mode(c, titleId); float s = sharp(c, titleId);
         if (Prefs.dlssGame(titleId)) return DlssTune.lines(dlssMode(c, titleId), clarity(c, titleId), dlssSharp(c, titleId), m, s);   // the stand-in's row; the stored choice: the present alone
         return java.util.Arrays.asList("DM_VK_NDSR=" + NDSR[m], "DM_VK_NDSR_SHARP=" + s, "DM_VK_FSR=" + (m == MODE_FSR ? 1 : 0), "DM_VK_FSR_SHARP=" + s,
-                                       "DM_VK_PRESENT_NEAREST=" + (NDSR[m] == 3 ? 1 : 0), "DM_VK_PRESENT_SGSR=" + (NDSR[m] == 4 ? 1 : 0));   // PEANUTS: SGSR 1 at the present too
+                                       "DM_VK_PRESENT_NEAREST=" + (NDSR[m] == 3 ? 1 : 0), "DM_VK_PRESENT_SGSR=0");   // plus: SGSR 1 at the present drew black in Star Fox on the Thor (plus173): off, as before the 0.1.11 merge
     }
     static void env(Context c, String titleId, List<String> env) { env.addAll(lines(c, titleId)); }
 

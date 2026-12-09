@@ -62,7 +62,7 @@ final class DlssTune {
             case 0: return PRESENT_NEAREST;
             case 1: case 3: return PRESENT_BILINEAR;
             case 2: return PRESENT_FSR;
-            default: return PRESENT_SGSR;   // 4 SGSR 1 (PEANUTS: sgsr_copy)
+            default: return PRESENT_FSR;   // 4 SGSR 1: FSR 1 as before the 0.1.11 merge (plus: the present's SGSR 1 drew black in Star Fox on the Thor)
         }
     }
 
