@@ -94,7 +94,15 @@ vk_opt	mesh_rc mesh_rt mesh_rtx mesh_pack pass_split_busy mesh_sg_lds
 # PEANUTS(plus) plus116: DM_VK_MEM_WATCH=1, "[mem] watch" lines while MemFree is under 1 GiB (PSI, reclaim, compaction, swap, refaults: vka_memtrim.c). Not set (tried
 # plus113-plus115 against the first area load's deaths, none survived more often, 0 of 3): DM_VK_MEM_RESERVE_MB (freed KGSL blocks go to its page pool, not MemFree),
 # DM_VK_MEM_ROOM_FILE_COLD, DM_VK_MEM_ROOM_ANY=0, DM_VK_MEM_PSI_BACKOFF. The deaths: the vendor lmkd's kill chain reached Tandem, whose restart took the top app from the game (GameActivity.tandemKeepBind)
-vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_GDELTA=1 DM_VK_PSB_TUNE=1 DM_VK_FSTEP_MEMO=1 DM_VK_FSTEP_PQ=1 DM_VK_FSTEP_GPU_SLOW_MAX=2 DM_VK_PRESENT_LOCK_MOVE=2 DM_VK_KREAD_CACHE=1 DM_VK_FSTEP_MAX=4 DM_VK_MEM_TRIM_SIZE_AVAIL_PCT=0 DM_VK_RC_GPU=1 DM_VK_MESH_SG_LDS=2 DM_VK_MEM_WATCH=1 DM_VK_OCCLUSION=0
+# PEANUTS(plus) plus177: frames shown as soon as they are done under the 30 fps cap (recommend row below), as Asterwake 1.0.13 does: DM_VK_PRESENT_LOCK=0 DM_VK_PRESENT_GRID=0.
+# With the lock and the grid a frame that missed its 2-refresh slot waited for the next one and the one after it went out a refresh later (frames on 1 and 4-5 refreshes,
+# 8-18 % each); without them 2 and 3 refreshes only (playbook OoT page "plus176-177: Asterwake's pacing"). The game runs a frame or two ahead, so the rate is the GPU time
+# (44 ms: 22-25 fps) instead of the even step's span (GPU + ~8 ms in whole holds: 15-20 fps).
+# Memory: the image cache pruned at its measured 2 GiB every few frames while walking (re-made textures re-read from guest memory the pager had sent to swap, 1.3 GB of
+# first uploads at 375 MB/s in the long frames of a 60 s walk) and the pager kept 1.9 GB of the game in swap (major faults in every long frame, dm-memtrim the busiest thread):
+# a 4 GiB image limit with no pager ceiling, and the pager only while MemAvailable is under 15 % (urgent under 10 %), its size target 7 GiB. Walking: frames over 70 ms 25-37 -> 1-4
+# a minute, 1 % low 9.5 -> 12.5-15.2 fps. Before: DM_VK_MEM_TRIM_SIZE_AVAIL_PCT=0 (plus65, paging by size for the first area load's deaths, plus58-61)
+vk_tune	DM_VK_SH_RELAX=1 DM_VK_SH_FMINMAX=1 DM_VK_GDELTA=1 DM_VK_PSB_TUNE=1 DM_VK_FSTEP_MEMO=1 DM_VK_FSTEP_PQ=1 DM_VK_FSTEP_GPU_SLOW_MAX=2 DM_VK_PRESENT_LOCK_MOVE=2 DM_VK_KREAD_CACHE=1 DM_VK_FSTEP_MAX=4 DM_VK_RC_GPU=1 DM_VK_MESH_SG_LDS=2 DM_VK_MEM_WATCH=1 DM_VK_OCCLUSION=0 DM_VK_PRESENT_LOCK=0 DM_VK_PRESENT_GRID=0 DM_VK_IMG_LIMIT_MB=4096 DM_MEM_TRIM_IMG_MB=0 DM_MEM_TRIM_RSS_MB=7168 DM_MEM_TRIM_AVAIL_PCT=15 DM_MEM_TRIM_URGENT_PCT=10
 
 # ---- Shader split (shader_split.py) ----
 shader_groups	/Shader/=shader /Effect/=effect /Lib/=lib /UI/=layout
@@ -161,7 +169,9 @@ recommend	driver.id=8,driver.version>=0x80320000	driver=system
 # PEANUTS(plus): no frame generation from plus143. In motion its generated frames ghosted characters and foliage (Saria's face, Navi's wings, doubled leaf edges;
 # playbook fidelity/oot-fg), and its own GPU work (+11 % a draw walking) cost real frames: the same walk ran 19.8 fps at an even hold 3 without it against 15 with it,
 # and standing at the save both run 14.9 (hold 4, 2,430 draws, GPU 53 ms). Still switchable in Game settings (Frame generation)
-recommend	any	res_preset=medium	vegetation=on
+# PEANUTS(plus) plus177: a 30 fps cap with Unlocked frame rate (game time on real time) and the frame workers' short yields, Asterwake's pacing: 22-25 fps standing and 22.7-23.4
+# walking at this picture against the even step's 19.8 / 16.5 (plus175); Asterwake 1.0.13 21.5 / 23.7 at the same picture (playbook OoT page)
+recommend	any	res_preset=medium	vegetation=on	fps_cap=30	option.DM_OOT_FPS_UNLOCK=on	option.DM_OOT_SHORT_YIELD=on
 # Advanced › 3D scene (testers): fixed scales, labelled by scale (the launcher adds the size at the Advanced window where it has an output row). Names kept from before the
 # presets: a stored choice keeps working (ResPresets.current maps it to a preset where one matches)
 scene_scale	720p	0.6133	fixed	Fixed 0.6133
@@ -265,4 +275,5 @@ mesh_vegetation_cut	839241636fce850a	4c7d6be5a7717c8d
 option	DM_OOT_MAX_RESOLUTION	Max resolution	Keeps the 3D scene at full size: sharper, more GPU work. Best with Resolution › Quality	restart	implies=DM_OOT_TEXTURE_POOL_X2	needs=OOT_PATCHES
 option	DM_OOT_TEXTURE_POOL_X2	Texture pool ×2	Twice the game's starting graphics memory. Max resolution needs it	restart	needs=OOT_PATCHES
 option	DM_OOT_FPS_UNLOCK	Unlocked frame rate	Game logic follows real time, so speed holds when fps changes. Does not raise fps	restart	needs=OOT_PATCHES
+option	DM_OOT_SHORT_YIELD	Short game thread yields	The game's frame workers wait 10 µs at a yield instead of handing the core to Android's scheduler, which could leave them waiting tens of ms (from Asterwake)	restart
 option	DM_VK_OQ_SPLIT_PASS	Keep cave walls (Qualcomm)	Fixes walls and rocks that vanish on Death Mountain Trail with Qualcomm's driver. Costs GPU time on some phones, try it if you see holes. No effect on Turnip	restart
