@@ -78,9 +78,22 @@ General host changes first needed here; each applies to every game:
 - **Unity 6 memory with no StandardAllocator and no heap**, and the NSP script's 5 GB block for every game with an NPDM system resource (`profile_guess.py`): [Unity 6 takes its memory with no StandardAllocator and no heap](../../../peanuts-docs/reference/memory.md#unity-6-takes-its-memory-with-no-standardallocator-and-no-heap), [dm/games/README.md, Adding a game](../README.md#adding-a-game).
 - **Unity 6 `Shader` objects** read from the bundles' own type trees: [Unity 6 Shader objects](../../../peanuts-docs/reference/shaders.md#unity-6-shader-objects).
 
+## Builds
+
+| Version | `main` | `subsdk0` | `sdk` |
+|---|---|---|---|
+| 1.0.30000b (`v720896`), the package | `fc9ea4ccc955d5799f37752b2d730b31` | `c89c804fc3b26757661a70fc125aa923` | `e01950c58e17b080c90494784ea1dd29` |
+| 1.0.30000 (`v655360`) | the same | the same | the same |
+
 ## Open
 
 - The pad layout disagrees: the profile has no `pad_layout` (the default `simple`, 2D) and the notes say 2D, but README.md's touch-controls paragraph does not list this game among those that start in 2D.
 - Whether it reads touch in handheld mode has not been tried.
 - The one geometry shader does not build. <!-- PEANUTS --> On Android it translates and passes `spirv-val` (see Tested on Android).
 - <!-- PEANUTS --> **Android, not checked.** Game speed (the game shows no timer and the host has no speed line for it); a run killed by Android and resumed; the touchscreen and remapped controls; Qualcomm's own driver on the Flip 2; phones with less than 7.5 GiB `totalMem`; areas past the first bench bought.
+
+## Update 1.0.30000b
+
+Update 1.0.30000b (`v720896`) carries the same three modules as 1.0.30000 (`main` `fc9ea4ccc955d5799f37752b2d730b31`, `subsdk0` `c89c804fc3b26757661a70fc125aa923`, `sdk` `e01950c58e17b080c90494784ea1dd29`), and its targeted split gives the profile's tables byte for byte. The profile registers it as a second build row and as the package version; both versions share one shader set, so `shader_versions` lists both.
+
+Tested on the AYN Thor (Snapdragon 8 Gen 2, Adreno 740, 16 GB, Android 13) with Turnip T30 (26.3.0): built on the phone from a 1.0.30000b dump, a new game started, the title (1.0.30000 shown), the opening and Moss Grotto at 59.5 fps, no frame over 17 ms. Not run: a save from an earlier version, areas past the first room, the system driver.
