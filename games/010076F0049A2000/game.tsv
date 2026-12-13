@@ -18,6 +18,8 @@ app_category	public.app-category.action-games
 pad_layout	full
 
 # ---- Versions ----
+# the base game 1.0: its own main, subsdk0 and sdk; outside shader_versions (its shader set is not compared with 1.1's), so its build takes the full scan
+build	v0	1.0	main=7ae22ddabce854f51e76ed76a773cdd3	subsdk0=30fe832b279d4b7c7b63023c995db787	sdk=62f4861a97688ee05cea47bf75411279
 build	v65536	1.1	main=1f4a4708615f76f7cad4f12b5c417806	subsdk0=a82aa14c5d5a359ad04dc4eab9f5d590	sdk=8ceabb1750539c3874cc9fab45cab335
 package	v65536
 shader_versions	v65536

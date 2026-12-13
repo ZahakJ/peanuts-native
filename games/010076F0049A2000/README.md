@@ -34,9 +34,22 @@ The work folder's `run/see.sh <run> [secs]` boots on a fresh save (or `SV=<save>
 
 Nothing new: the CPK reader and the two rendering fixes made for [Bayonetta 2](../01007960049A0000/README.md#found-on-this-game) cover it.
 
+## Tested on
+
+- 1.1: the Mac and the iPhone, in the sections above; the POCO Pad X1 in [Android](#android).
+- 1.0: AYN Thor (Snapdragon 8 Gen 2, Adreno 740, 16 GB, Android 13, Turnip T30), [Base game 1.0](#base-game-10).
+
+## Builds
+
+| Version | `main` | `subsdk0` | `sdk` |
+|---|---|---|---|
+| 1.1 (`v65536`), the package | `1f4a4708615f76f7cad4f12b5c417806` | `a82aa14c5d5a359ad04dc4eab9f5d590` | `8ceabb1750539c3874cc9fab45cab335` |
+| 1.0 (`v0`) | `7ae22ddabce854f51e76ed76a773cdd3` | `30fe832b279d4b7c7b63023c995db787` | `62f4861a97688ee05cea47bf75411279` |
+
 ## Open
 
-- Nothing known.
+- 1.0 on the Thor: the chapters past the prologue, a save carried between 1.0 and 1.1 and the Qualcomm system driver were not run; game speed was not measured.
+- 1.0's `sdk` is its own build; its SDK version was not read.
 
 <!-- Bayonetta Android support -->
 ## Android
@@ -110,3 +123,9 @@ DM_VK_CUBE_VIEW_FIX=1 through Extra Environment.
   remains outstanding.
 - Source-only contribution; release-list inclusion is
   left to the maintainers.
+
+## Base game 1.0
+
+The base game 1.0 (`v0`) has its own three modules: `main` `7ae22ddabce854f51e76ed76a773cdd3`, `subsdk0` `30fe832b279d4b7c7b63023c995db787`, `sdk` `62f4861a97688ee05cea47bf75411279`. The profile registers it with 1.1's settings; no other table is keyed by 1.1's build IDs, so nothing else changes. Its shader set has not been compared with 1.1's, so 1.0 stays outside `shader_versions` and its build takes the full scan.
+
+**On the AYN Thor.** Snapdragon 8 Gen 2 (Adreno 740), 16 GB, Android 13, Turnip T30 (26.3.0): built on the phone from a 1.0 dump with Build anyway, which uses the same 1.1 settings as this row. A new game on Normal: the prologue's cutscenes and the first graveyard fight at 59.5 fps, no frame over 17 ms.
