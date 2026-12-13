@@ -46,15 +46,33 @@ No code of the game is cut, and the profile needs no run-time key: the game sets
 - 2026-10-30, `--platform mac` from this profile in `games`: the split matched these tables and all 1,049 shaders built (under a minute from the cache).
 - 2026-10-30, Mac (headless), the worktree's host with this profile: the save load route, walking, the menu; the prewarm list read (318 lines; 172 shaders, 143 render and 3 compute pipelines in 0.34 s). Another session's shader builds loaded the Mac meanwhile (load average about 20), and frame time p95 rose to 60–85 ms with short submits and GPU times: the game's own threads were starved, not the host's NVN path.
 
+## Tested on
+
+- 1.2.0: the Mac, in the sections above.
+- 1.0.0: AYN Thor (Snapdragon 8 Gen 2, Adreno 740, 16 GB, Android 13, Turnip T30), [Base game 1.0.0](#base-game-100).
+
+## Builds
+
+| Version | `main` | `subsdk0` | `sdk` |
+|---|---|---|---|
+| 1.2.0 (`v65536`), the package | `b1c897c145e684a16c0be1a9b96c4dcd` | `14765b1d77b12d8654ea87a61c65e2b1` | `f118ae1c2e7728471aaf1a0d58484968` |
+| 1.0.0 (`v0`) | `a6be42f22d2788f89b2d68a2e3c53141` | the same | the same |
+
 ## Open
 
 - iOS: no IPA built yet; untested on a device. The Mac's 4.0 GB resident in the field is close to what an iPhone allows a game.
 - Not reached: a battle, synthesis, the mainland; sound on a Mac with audio out was not listened to.
 - The texture type mismatches above: what the Switch reads from a cube texture through a 2D sample (taken to be the first face) was not measured, nor what it reads from the buffer and 3D textures left in those slots.
-- Only update 1.2.0 is registered. Other versions come from a derived profile.
+- 1.0.0 on the Thor: the areas past the first field, a battle, a save carried between 1.0.0 and 1.2.0 and the Qualcomm system driver were not run. Its opening movie has frames up to 50 ms; not looked into.
 
 ## Found on this game
 
 - [Gust's chunked zlib `.gz` files](../../peanuts-docs/reference/shaders.md#gusts-chunked-zlib-gz-files): `gust_gz` in `shader_split.py`, 921 → 1,049 shaders.
 - [Compatible views for a mismatched declared texture type](../../peanuts-docs/reference/rendering.md#compatible-views-for-a-mismatched-declared-texture-type): the cube → 2D view (`tex_fit`).
 - An SDK 18.3.2 instance of [the SDK's address-region node area](../../peanuts-docs/reference/memory.md#the-sdks-address-region-node-area), cut by the SDK-wide rule.
+
+## Base game 1.0.0
+
+The base game 1.0.0 (`v0`, "Ver. 1.00" on the title screen) has its own `main` (`a6be42f22d2788f89b2d68a2e3c53141`) and 1.2.0's `subsdk0` and `sdk`. The profile registers it with 1.2.0's settings; no other table is keyed by 1.2.0's `main`, so nothing else changes. 1.0.0 stays outside `shader_versions` and its build takes the full scan.
+
+**On the AYN Thor.** Snapdragon 8 Gen 2 (Adreno 740), 16 GB, Android 13, Turnip T30 (26.3.0): built on the phone from a 1.0.0 dump with Build anyway, which uses the same 1.2.0 settings as this row: the opening movie, the title, a new game through the opening story (skipped with Minus) into the field on Kurken Island, standing and running. The title and the field hold the game's own 30 fps: 29.7, every frame 33 to 34 ms; game speed 0.99 to 1.01 of real time. The opening movie has frames up to 50 ms.
