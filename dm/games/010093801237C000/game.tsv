@@ -13,8 +13,10 @@ ipa	MetroidDread.ipa
 app_category	public.app-category.action-games
 
 # ---- Versions ----
-# only the merged 2.1.0 copy is extracted; the base game's own build IDs are added when needed
+# 2.1.0 is the merged copy; the base game 1.0.0 has its own row below
 build	v327680	2.1.0	main=646761f643afebb379edd5e6a5151af2	subsdk0=507f19d1240d09d00992248e8a0fd77e	sdk=2d369d9999e3e10e665106f840ffff9b
+# the base game 1.0.0 (v0): its own main, 2.1.0's subsdk0 and sdk; the frame-step patch, the fps_plan and aspect_plan rows are keyed by 2.1.0's main and stay off, so 1.0.0 runs at 60 with 16:9
+build	v0	1.0.0	main=49161d9ccbc15df944d0b6278a3c446c	subsdk0=507f19d1240d09d00992248e8a0fd77e	sdk=2d369d9999e3e10e665106f840ffff9b
 package	v327680
 shader_versions	v327680
 
