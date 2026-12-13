@@ -57,6 +57,7 @@ static inline int vka_auto_rules(const vka_auto_in *in, vka_auto_rule *o, int ma
     VKA_AUTO_ADD(t, "DM_VK_SHUFFLE_LDS", 1, NULL);                                                           // vka_shader.c shuffle_plan
     VKA_AUTO_ADD(t, "DM_VK_QUAD_SHFL", 1, NULL);                                                             // vka_shader.c quad shuffles
     VKA_AUTO_ADD(t, "DM_VK_CS_WARM", 1, NULL);                                                               // vka_pso.c cw_start
+    VKA_AUTO_ADD(t, "DM_VK_DEV_ALLOC", 1, NULL);                                                             // vka_dev.c g_dev_alloc, vka_devalloc.h
     VKA_AUTO_ADD(t || q, "DM_VK_PUSH_DELTA", 1, NULL);                                                    // vka_draw.c partial pushes (#503)
     VKA_AUTO_ADD(q && in->prof_one_lane, "DM_VK_ONE_LANE", 1, "the profile's subgroup_one_lane");            // vka_shader.c one_lane_env
     VKA_AUTO_ADD(q, "DM_VK_GS_FILL", 1, NULL);                                                               // vka_shader.c gs_fill
