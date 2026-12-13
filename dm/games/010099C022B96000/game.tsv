@@ -18,6 +18,8 @@ pad_layout	full
 op_mode	handheld
 
 # ---- Versions ----
+# PEANUTS(plus): the base game; outside shader_versions, so its build takes the full shader scan
+build	v0	1.0.0	main=74f82f46d61563d43d41d889cbb7e361	subsdk0=8a72a4dcbfd375d2952288284259da94	sdk=6075151627016eef437c1312f2e3ed56
 build	v327680	1.3.1	main=9d08cadcbcc1cea428381745291f8bc2	subsdk0=8a72a4dcbfd375d2952288284259da94	sdk=6075151627016eef437c1312f2e3ed56
 package	v327680
 shader_versions	v327680

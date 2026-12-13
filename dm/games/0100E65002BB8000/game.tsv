@@ -16,6 +16,8 @@ app_category	public.app-category.simulation-games
 
 # ---- Versions ----
 # only the merged 1.6.15.13 copy is extracted
+# PEANUTS(plus): the update 1.6.15.3; outside shader_versions, so its build takes the full shader scan
+build	v1114112	1.6.15.3	main=a5c617c14a7f3f6620b3bc8136965a48	sdk=d9add76fc264863d85fbbd1d70076c76
 build	v1310720	1.6.15.13	main=e7f845093e8cbc68dacf011ccb620d66	sdk=c3c9bfaa757a1a23dc892ea38ab032b5
 package	v1310720
 shader_versions	v1310720
