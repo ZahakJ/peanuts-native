@@ -4,4 +4,5 @@
     X("DM_VK_IMG_DECL_REMAKE", 1u, 0) \
     X("DM_VK_IMG_DEAD", 2u, 0) \
     X("DM_VK_TEX_LINGER_FRESH", 2u, 0) \
-    X("DM_VK_IMG_GPU_ONCE", 3u, 0)
+    X("DM_VK_IMG_GPU_ONCE", 3u, 0) \
+    X("DM_VK_GPU_TIME_JOB", 4u, 0)

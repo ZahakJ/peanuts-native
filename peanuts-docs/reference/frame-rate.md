@@ -110,6 +110,13 @@ Frame pacing: the host's frame step, engine frame limiters, present intervals an
 - **Fix:** a slot keeps the results of its last four uses (`sh_save`, at its reuse, once its work is done) and a report carries its slot's use number (`pop.q0`); `post_run` takes the time from there (`sh_get`). Two reports of one frame now read their GPU distance whatever the cuts.
 - **Found on:** [Ocarina of Time](../../dm/games/0400486024DEC000/README.md#scene-resolution) (the game's GPU-load profiler at `main+0x5a8f0` subtracts the reports at its buffer offsets 0x28 and 0x40; its dynamic resolution controller at `main+0x805aa0` takes that load, `LoadThreshold` 95).
 
+### One frame reads two frames' GPU time on the Vulkan replay (Android)
+
+- **Symptom:** the frame step's GPU cost and the `[longframe]` lines read about twice a frame's GPU time on some frames and none on the frame before, so a frame step that probes back to a shorter hold fails on a cost the GPU never had.
+- **Cause:** the replay worker records a frame's submission while the game is already on the next frame. `vka_rp_sub_begin` (`vka_exec.c`) booked the submission's GPU time to `g_frame`, the frame the game was at when recording began, so two submissions recorded while the game was at one frame were both counted there.
+- **Fix:** the GPU time goes to the frame the game submitted it in (`g_job_frame`, which the worker sets for each job). A default gate (epoch 4): a game takes it when its `baseline` reaches 4; `DM_VK_GPU_TIME_JOB` (live) sets it for one run.
+- **Found on:** [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md) 1.9.0 and [Tears of the Kingdom](../../dm/games/0100F2C0115B6000/README.md) 1.4.3 on an AYN Thor (Adreno 740, Turnip T30): of 112 frames captured with `capture 120`, 12 to 24 read no GPU time and as many read about twice the median (Breath of the Wild: median 12.9 ms, up to 26.0). With the job's frame, Breath of the Wild had no frame without GPU time and none above 1.6 times the median (median 12.6 ms, at most 13.6), and the run's `[longframe]` lines fell from 1,226 to 31 at the same 43 fps.
+
 ### Scene resolution from the game's own palette (Android)
 
 - **Symptom:** a gsys / agl game is GPU-bound on a phone at its smallest window crop (Ocarina of Time: 1280x720, its handheld scale 2), and Game resolution has no lower choice that changes anything: the scene the game draws below the crop follows its own dynamic resolution palette, whose levels it picks by its GPU load against the palette's `LoadThreshold`.
