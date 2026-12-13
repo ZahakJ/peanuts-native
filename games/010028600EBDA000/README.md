@@ -59,11 +59,30 @@ General host changes first needed here; each applies to every game:
 - **Yaz0 SARC in `shader_split.py`**: [01, Compressed RomFS content](../../peanuts-docs/agents/01-extract.md#compressed-romfs-content).
 - **`L+R` joins in `DM_KEYS`**: [Player join screens (`hid::StartLrAssignmentMode`)](../../peanuts-docs/reference/game-state.md#player-join-screens-hidstartlrassignmentmode).
 
+## Tested on
+
+- 1.2.2: the Mac and the iPhone, in the sections above.
+- 1.1.0: AYN Thor (Snapdragon 8 Gen 2, Adreno 740, 16 GB, Android 13) with Turnip T30 (26.3.0), [Update 1.1.0](#update-110).
+
+## Builds
+
+| Version | `main` | `sdk` |
+|---|---|---|
+| 1.2.2 (`v262144`), the package | `635fe25c7cb69847f41b49f19cd9aa89` | `204eaef83fe5e5617d0787c8ef01a080` |
+| 1.1.0 (`v65536`) | `891687f016a18f1773d4a88ebf8a973c` | the same |
+
 ## Open
 
 - The magenta-block fix: 04 says it waits for a device run; the README lists the game as tested and playable on the iPhone.
 - The scaled copy when leaving the title: 04's 3D World section says it is skipped, its Link's Awakening section says `copy_t2t_draw` covers it.
 - The fur fin geometry shader (`RenderFinFur`) does not build.
 - `game.tsv` still says "In bring-up" and its memory values "until measured".
+- 1.1.0 on the Thor: the levels past World 1, Bowser's Fury and the Qualcomm system driver were not run.
 
 - The [targeted shader split](../../peanuts-docs/development/android/SHADERS.md#targeted-split) uses [56 observed RomFS files](shader_files.tsv) out of 3,728 on 1.2.2. A full split took 4.5 s and the targeted one 2.1 s on a PC; the targeted tables match the full scan's and the profile's byte for byte.
+
+## Update 1.1.0
+
+Update 1.1.0 (`v65536`) has its own `main` (`891687f016a18f1773d4a88ebf8a973c`) and 1.2.2's `sdk` (`204eaef83fe5e5617d0787c8ef01a080`). The profile registers it with 1.2.2's settings; no row is keyed by `main`'s build, so nothing else changes. Its shader set is not 1.2.2's, so 1.1.0 stays outside `shader_versions` and its build takes the full scan.
+
+**On the AYN Thor.** Snapdragon 8 Gen 2 (Adreno 740), 16 GB, Android 13, Turnip T30 (26.3.0): built on the phone, played from a 1.1.0 save on the World 1 map at 59.5 fps with no frame over 17 ms.

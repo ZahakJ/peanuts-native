@@ -17,6 +17,8 @@ pad_layout	full
 
 # ---- Versions ----
 # only the merged 1.2.2 copy is extracted; the base game's own build IDs are added when needed
+# update 1.1.0: its own main, 1.2.2's sdk; outside shader_versions (its shader set differs), so its build takes the full scan
+build	v65536	1.1.0	main=891687f016a18f1773d4a88ebf8a973c	sdk=204eaef83fe5e5617d0787c8ef01a080
 build	v262144	1.2.2	main=635fe25c7cb69847f41b49f19cd9aa89	sdk=204eaef83fe5e5617d0787c8ef01a080
 package	v262144
 shader_versions	v262144
