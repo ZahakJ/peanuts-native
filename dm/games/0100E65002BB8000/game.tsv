@@ -37,7 +37,8 @@ app_pool	0xCD500000
 # the NPDM declares no system resource: IsVirtualAddressMemoryEnabled is false, as on Horizon
 sys_resource	0x0
 # the rewritten modules are larger than the default 64 MB of used memory (214 MB without main's 29.6 MB of bss, + 4 MB: dm/games/profile_guess.py mem_used), so the heap request plus the modules would exceed the pool
-mem_used	0xda5c000
+# 1.6.15.3 has the larger main (241 MB of modules without 26 MB of bss, + 4 MB = 0xf548000); the value covers both builds, 1.6.15.13 keeps a 2.9 GB heap
+mem_used	0xf548000
 
 # ---- Input ----
 # the 3D layout: the D-pad for menus and the right stick for the cursor
