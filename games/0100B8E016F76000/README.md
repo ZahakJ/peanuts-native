@@ -1,7 +1,7 @@
 # NieR:Automata The End of YoRHa Edition, Asian release (`0100B8E016F76000`)
 <!-- games table row: name=NieR:Automata The End of YoRHa Edition, Asian release | sdk=12.3.9 | engine=PlatinumGames' engine -->
 
-Update 1.0.3 (v131072, update title `0100B8E016F76800`) over the Asian base game, SDK 12.3.9: the Japanese / Korean / Chinese release under its own title ID. PlatinumGames' engine on NVN, as in the global release ([010056B015FE8000](../010056B015FE8000/README.md)), whose note covers the game, its keys, its shaders and its 60 fps. Modules `main`, `subsdk0` and `sdk`; `subsdk0` (`be1ee79a…`) and `sdk` (`e8cdceb1…`) are the global release's builds, `main` (`98397a10…`) is not.
+Update 1.0.3 (v131072, update title `0100B8E016F76800`) over the Asian base game, SDK 12.3.9; update 1.0.2 (v65536) is registered too ([Update 1.0.2](#update-102)): the Japanese / Korean / Chinese release under its own title ID. PlatinumGames' engine on NVN, as in the global release ([010056B015FE8000](../010056B015FE8000/README.md)), whose note covers the game, its keys, its shaders and its 60 fps. Modules `main`, `subsdk0` and `sdk`; `subsdk0` (`be1ee79a…`) and `sdk` (`e8cdceb1…`) are the global release's builds, `main` (`98397a10…`) is not.
 
 ## What it needs
 
@@ -45,12 +45,56 @@ packed on Linux from 1.0.3 with its DLC (`0100B8E016F77001`): all 1,225 shaders 
 - [Passthrough geometry shaders drawn by the vertex shader](../../peanuts-docs/reference/shaders.md#passthrough-geometry-shaders-drawn-by-the-vertex-shader): the lean kernels, their hoisting, and the mesh draws (Resistance Camp on an M1: 21.2 → about 17 ms a frame).
 - [Controller haptic engines without advanced players](../../peanuts-docs/reference/services.md#controller-haptic-engines-without-advanced-players): a GameSir Super Nova on the iPhone.
 
+## Tested on
+
+- 1.0.3: the Mac, the iPhone and the AYN Thor, in the sections above.
+- 1.0.2: AYN Thor (Snapdragon 8 Gen 2, Adreno 740, 16 GB, Android 13) with Turnip (PurpleVK 26.3.0-devel, driver version `0x6802063`), [On the AYN Thor](#update-102).
+
+## Builds
+
+| Version | `main` | `subsdk0` | `sdk` |
+|---|---|---|---|
+| 1.0.3 (`v131072`), the package | `98397a10419894652f372d4dc1b6fc2c` | `be1ee79a9968a35a6b63fc8f1036a6d4` | `e8cdceb1e77a8465fe20f21928e8d296` |
+| 1.0.2 (`v65536`) | `992787e2b54259948b844059a8ab21ad` | the same | the same |
+
 ## Open
 
 - The dynamic-resolution control and the 30 fps choice on the iPhone are untested.
+- 1.0.2 on the Thor: the Qualcomm system driver, the 30 fps cap and the game speed were not run; play was a loaded save at the Resistance Camp, not a route through the game.
 
 - The [targeted shader split](../../peanuts-docs/development/android/SHADERS.md#targeted-split) uses [1 observed RomFS files](shader_files.tsv) out of 660 on 1.0.3. A full split took 194.8 s and the targeted one 1.3 s on a PC; the targeted tables match the full scan's and the profile's byte for byte.
 
 ## Frame interval and dynamic resolution
 
 The host's frame interval and dynamic-resolution floor for this build were a table in shared code (`hle_fpslock.c` `k_nier_dr`); they are this profile's rows now (`game.tsv`): two `fps_lock` rows (the frame-interval mode at `main+0x192db04`, the display object's `+0x504`, kind `interval_mode_u32`; the present interval behind the display object `main+0x192d600` at the NVN device's `+0x9c160`, kind `interval_i32`) and one `drs_floor` row (the scale bounds at `main+0x128f130`, floor 0.7, after the four checked words above). Same writes and checks as the table (packer/tests/test_nier_profile_rows.py; a differential of the old and new host code over 6,912 scripted sessions, writes and memory identical). Android only, as the other profile rows the launcher passes: a Mac or iPhone build no longer applies them.
+
+## Update 1.0.2
+
+Update 1.0.2 (`v65536`) over the same base. Its `subsdk0` and `sdk` are 1.0.3's (the same build IDs); only `main` differs (`992787e2b54259948b844059a8ab21ad`). The profile registers it with 1.0.3's settings, and the rows keyed by `main`'s build are 1.0.3's at 1.0.2's places. The global release's 1.0.2 has its dynamic-resolution controller 0x50 before its 1.0.3's ([its note](../010056B015FE8000/README.md#update-102)); this release's 1.0.2 is the same against this release's 1.0.3. Each place was found in 1.0.2's decompressed `main` and checked by its instructions (capstone) and, for the two objects, by the RELATIVE relocation of the GOT slot the code loads them through.
+
+| Rows | 1.0.3 | 1.0.2 | How it was found |
+|---|---|---|---|
+| cut: present interval mode 1 → 0 | `0x591198` | `0x591198` | `mov w0, #1` before the call of `main+0x9c0540`, which stores its argument at the display object + 0x504 (the frame-interval mode) |
+| cut: NVN present interval 2 → 1 | `0x9bc128` | `0x9bc0d8` | `mov w1, #2` on the mode-1 branch that stores the interval at the NVN device + 0x9c160 |
+| cuts: the four thresholds | `0x9c07f4`, `0x9c0844`, `0x9c0894`, `0x9c08b8` | `0x9c07a4`, `0x9c07f4`, `0x9c0844`, `0x9c0868` | 1.0.3's original bytes at 1.0.3's places less 0x50, in a controller that matches 1.0.3's instruction for instruction |
+| cuts: the two lower bounds | `0x9c08e8`, `0x9c08f4` | `0x9c0898`, `0x9c08a4` | the only places of 1.0.3's original bytes within 128 KiB |
+| `drs_floor` checks | `0x9c0928`, `0x9c0938` | `0x9c08d8`, `0x9c08e8` | the scale clamp (`fcsel`) and the publish branch (`b.ls`), the same words: the controller is 1.0.3's instruction for instruction, 0x50 earlier |
+| `fps_lock`: the display object | `main+0x192d600` | `main+0x192c800` | the GOT slot (`main+0x12c4d20`) the interval-mode setter loads it from |
+| `drs_floor`: the scale bounds | `main+0x128f130` | `main+0x1291130` | the GOT slot (`main+0x12ca508`) the controller loads the preset minimum through |
+
+The display object moves by −0xe00 and the scale bounds by +0x2000, the same steps as between the global release's 1.0.3 and 1.0.2. The rewrite asserts every cut's original bytes on 1.0.2's `main`, and all eight apply (`main.cuts.tsv`).
+
+**Shaders.** A full split of 1.0.2 on a PC (its RomFS and `main` read in place from the `.nup`, `DM_SPLIT_FILES` on) took 1,323 s and finds the same 1,225 shaders (31 compute, 4 geometry, 739 pixel, 451 vertex) and 902 pairs; a targeted split of the same build took 4 s (1 of 660 RomFS files, `data000.cpk`, 5 of its 245 entries). Both give `shader_map.tsv`, `shader_facts.tsv` and `shader_pairs.tsv` the profile's row for row, the same `shader_files.tsv`, and an empty `pso_pairs.tsv`; only the first two tables' header comments are worded otherwise by today's tool. The tables therefore serve both versions (`shader_versions v65536 v131072`), so a 1.0.2 dump takes the targeted split; on the phone it logged "targeted split: its tables match the profile for v65536" in 5 s.
+
+**On the AYN Thor.** Snapdragon 8 Gen 2 (Adreno 740), 16 GB, Android 13, Turnip (PurpleVK 26.3.0-devel, driver version `0x6802063`); a pack made on the phone from a `.nup` of the cartridge, update 1.0.2 and the DLC (`0100B8E016F77001`), by an app whose rows for this build are the ones above. The log names `PN_BUILD_ID=992787E2…`, "game versions: update 65536 (1.0.2)", the DLC given to the game and "NieR frame interval 2 → 1". A save from the player's own console run (1:26:44, at the Resistance Camp) loads; 2B standing and walking through the camp, with and without dynamic resolution. No `[RED]` line besides the Metal-only statistics, no crash.
+
+Frame times at the 60 fps cap, from SurfaceFlinger's present times (the panel refreshes at 118.9 Hz, so a 60 fps frame is two refreshes, 16.82 ms):
+
+| Where | Dynamic resolution | Window | fps | Median / p99 / slowest |
+|---|---|---:|---:|---|
+| Resistance Camp, standing | off | 29 s | 42.48 | 16.82 / 33.64 / 50.45 ms |
+| Resistance Camp, walking | off | 35 s | 41.48 | 16.82 / 50.44 / 67.27 ms |
+| Resistance Camp, standing | on | 29 s | 59.25 | 16.81 / 16.82 / 33.63 ms |
+| Resistance Camp, walking | on | 35 s | 56.09 | 16.81 / 33.62 / 50.43 ms |
+
+With dynamic resolution off the GPU is the limit at full resolution in the camp (about 22 ms of GPU work a frame); on, the game's own controller (70 to 100 %, the `drs_floor` row) holds it near 60.

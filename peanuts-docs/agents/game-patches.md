@@ -106,7 +106,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [NBA 2K26](#nba-2k26) | 0 | 0 | 0 | 0 | 22 | `build` → `engine` ×2 |
 | [Need For Speed™ Hot Pursuit Remastered](#need-for-speed-hot-pursuit-remastered) | 1 | 0 | 0 | 0 | 5 | `build` → `game`, `build` → `engine` |
 | [NieR:Automata The End of YoRHa Edition (010056B015FE8000)](#nierautomata-the-end-of-yorha-edition-010056b015fe8000) | 16 | 0 | 0 | 0 | 6 | `build` → `game` ×2 |
-| [NieR:Automata The End of YoRHa Edition (0100B8E016F76000)](#nierautomata-the-end-of-yorha-edition-0100b8e016f76000) | 8 | 0 | 0 | 0 | 3 | `build` → `game` ×2 |
+| [NieR:Automata The End of YoRHa Edition (0100B8E016F76000)](#nierautomata-the-end-of-yorha-edition-0100b8e016f76000) | 16 | 0 | 0 | 0 | 6 | `build` → `game` ×2 |
 | [OCTOPATH TRAVELER](#octopath-traveler) | 2 | 0 | 4 | 0 | 0 | `build` → `game` |
 | [Ori and the Will of the Wisps](#ori-and-the-will-of-the-wisps) | 0 | 4 | 0 | 0 | 0 | `build` → unreviewed |
 | [Outer Wilds](#outer-wilds) | 0 | 0 | 0 | 0 | 8 | `build` → `engine` |
@@ -1122,9 +1122,22 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - cut `+0x9c08e8`: dynamic resolution lower bound follows the selected preset
   - cut `+0x9c08f4`: dynamic resolution lower bound follows the selected preset
   - launcher capabilities: DYNAMIC_RESOLUTION
-  - profile [game.tsv:53](../../games/0100B8E016F76000/game.tsv#L53): engine frame limit set to fps_target (profile fps_lock row): NieR frame-interval mode
-  - profile [game.tsv:54](../../games/0100B8E016F76000/game.tsv#L54): engine frame limit set to fps_target (profile fps_lock row): NieR frame interval
-  - profile [game.tsv:56](../../games/0100B8E016F76000/game.tsv#L56): dynamic-resolution floor kept by the host (profile drs_floor row): NieR dynamic resolution
+  - profile [game.tsv:56](../../games/0100B8E016F76000/game.tsv#L56): engine frame limit set to fps_target (profile fps_lock row): NieR frame-interval mode
+  - profile [game.tsv:57](../../games/0100B8E016F76000/game.tsv#L57): engine frame limit set to fps_target (profile fps_lock row): NieR frame interval
+  - profile [game.tsv:59](../../games/0100B8E016F76000/game.tsv#L59): dynamic-resolution floor kept by the host (profile drs_floor row): NieR dynamic resolution
+- **1.0.2 `main`** `992787e2…` ([patches.tsv:20](../../games/0100B8E016F76000/patches.tsv#L20))
+  - cut `+0x9c07a4`: dynamic resolution: bad frame cost 45 -> 22.5 ms at 60 fps
+  - cut `+0x9c07f4`: dynamic resolution: optimal frame cost 32.01 -> 16.005 ms at 60 fps (first load)
+  - cut `+0x9c0844`: dynamic resolution: optimal frame cost 32.01 -> 16.005 ms at 60 fps (second load)
+  - cut `+0x9c0868`: dynamic resolution: good frame cost 30 -> 15 ms at 60 fps
+  - cut `+0x591198`: NieR 1.0.2 frame interval default: 30 -> 60 fps (the mode the setter main+0x9c0540 stores at display +0x504)
+  - cut `+0x9bc0d8`: NieR 1.0.2 NVN present interval default: 30 -> 60 fps (stored at the device's +0x9c160)
+  - cut `+0x9c0898`: dynamic resolution lower bound follows the selected preset
+  - cut `+0x9c08a4`: dynamic resolution lower bound follows the selected preset
+  - launcher capabilities: DYNAMIC_RESOLUTION
+  - profile [game.tsv:61](../../games/0100B8E016F76000/game.tsv#L61): engine frame limit set to fps_target (profile fps_lock row): NieR frame-interval mode
+  - profile [game.tsv:62](../../games/0100B8E016F76000/game.tsv#L62): engine frame limit set to fps_target (profile fps_lock row): NieR frame interval
+  - profile [game.tsv:63](../../games/0100B8E016F76000/game.tsv#L63): dynamic-resolution floor kept by the host (profile drs_floor row): NieR dynamic resolution
 
 ### OCTOPATH TRAVELER
 

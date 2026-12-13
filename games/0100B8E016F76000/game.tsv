@@ -1,4 +1,4 @@
-# NieR:Automata 1.0.3 (v131072), Asian release (title 0100B8E016F76000): the global profile 010056B015FE8000 with this release's main build.
+# NieR:Automata 1.0.3 (v131072) and 1.0.2 (v65536), Asian release (title 0100B8E016F76000): the global profile 010056B015FE8000 with this release's main build.
 # Format: see dm/games/README.md; bring-up evidence and status: README.md.
 
 # ---- Identity ----
@@ -14,8 +14,11 @@ pad_layout	full
 
 # ---- Versions ----
 build	v131072	1.0.3	main=98397a10419894652f372d4dc1b6fc2c	subsdk0=be1ee79a9968a35a6b63fc8f1036a6d4	sdk=e8cdceb1e77a8465fe20f21928e8d296
+# 1.0.2: the same subsdk0 and sdk; its main's rows below and in patches.tsv are 1.0.3's at the places README.md ("Update 1.0.2") lists
+build	v65536	1.0.2	main=992787e2b54259948b844059a8ab21ad	subsdk0=be1ee79a9968a35a6b63fc8f1036a6d4	sdk=e8cdceb1e77a8465fe20f21928e8d296
 package	v131072
-shader_versions	v131072
+# the tables are 1.0.3's; the targeted split of 1.0.2 makes them row for row (README.md, "Update 1.0.2")
+shader_versions	v65536 v131072
 
 # ---- Files ----
 # every module main imports from
@@ -54,3 +57,7 @@ fps_lock	98397a10419894652f372d4dc1b6fc2c	interval_mode_u32	@0x192db04	1	0	NieR 
 fps_lock	98397a10419894652f372d4dc1b6fc2c	interval_i32	0x192d600/0x9c160	1	0	NieR frame interval
 # the preset minimum and maximum scale at main+0x128f130; the checks: the scale clamp and the publish branch the rewrite (patches.py) checks, and the two fallback floors it replaces
 drs_floor	98397a10419894652f372d4dc1b6fc2c	@0x128f130	0x3f333333	@0x9c0928=0x1e254c80/@0x9c0938=0x54000489/@0x9c08e8=0x72a7f00c5280000c/@0x9c08f4=0x72a7f00c5280000c	NieR dynamic resolution
+# 1.0.2: the display object at main+0x192c800, the scale bounds at main+0x1291130, the controller's code 0x50 before 1.0.3's
+fps_lock	992787e2b54259948b844059a8ab21ad	interval_mode_u32	@0x192cd04	1	0	NieR frame-interval mode
+fps_lock	992787e2b54259948b844059a8ab21ad	interval_i32	0x192c800/0x9c160	1	0	NieR frame interval
+drs_floor	992787e2b54259948b844059a8ab21ad	@0x1291130	0x3f333333	@0x9c08d8=0x1e254c80/@0x9c08e8=0x54000489/@0x9c0898=0x72a7f00c5280000c/@0x9c08a4=0x72a7f00c5280000c	NieR dynamic resolution
