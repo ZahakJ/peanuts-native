@@ -37,6 +37,8 @@ final class RuntimeShaders {
     /** How long the game may run for its boot-time compiles (they come within seconds of the first frame) */
     private static final long CAPTURE_MS = 150_000;
     private static final long START_MS = 30_000;
+    /** How long the capture waits for the app to be on screen before it starts the game (see {@link #inFront}) */
+    private static final long FRONT_MS = 600_000;
 
     private final Context c;
 
@@ -109,6 +111,16 @@ final class RuntimeShaders {
         Files.deleteIfExists(ShaderCapture.error(dir).toPath());
         try {
             p.on(0, "Finishing graphics setup");
+            // PEANUTS(plus): Android 10+ drops an activity start from an app that is not on screen without a word (no exception, no window): a build that reaches
+            // this step while another app is in front (the player went back to a launcher, Tandem) then waited 30 s for a game that never came, and failed with
+            // "could not start the game" (Fire Emblem: Three Houses, AYN Thor, 2026-12-09). Wait for the app to be in front first, as the player's Retry would
+            long w0 = SystemClock.elapsedRealtime();
+            while (!inFront() && !cancelled.getAsBoolean()) {
+                if (SystemClock.elapsedRealtime() - w0 > FRONT_MS) throw new IOException("Finishing graphics setup needs the app on screen to start the game once. Open the app, then tap Retry.");
+                p.on(0, "Finishing graphics setup: open the app to go on");
+                SystemClock.sleep(1000);
+            }
+            if (cancelled.getAsBoolean()) return false;
             Intent i = ShaderCapture.intent(c, titleId, game, pack, dir, save, captureKeys(c, titleId));
             try {
                 c.startActivity(i);
@@ -160,6 +172,15 @@ final class RuntimeShaders {
         } catch (JSONException e) {
             throw new IOException("Finishing graphics setup could not go on with the build. " + Prepare.RETRY_SHARE + "\njob.json cannot be reset: " + e.getMessage());
         }
+    }
+
+    /** Whether the app's main process has a window on screen: only then may it start the game's activity (Android's background activity start rules) */
+    private boolean inFront() {
+        ActivityManager am = c.getSystemService(ActivityManager.class);
+        List<ActivityManager.RunningAppProcessInfo> l = am == null ? null : am.getRunningAppProcesses();
+        if (l != null) for (ActivityManager.RunningAppProcessInfo p : l)
+            if (c.getPackageName().equals(p.processName)) return p.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
+        return true;   // nothing to tell from: start as before
     }
 
     private boolean gameAlive() {
