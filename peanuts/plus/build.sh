@@ -9,7 +9,7 @@
 set -eu
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 W=${PLUS_WORK:-$REPO/.plus-work}; K=${PLUS_SIGN:-$HOME/.config/peanutsplus-signing}
-VERSION=${PLUS_VERSION:-0.1.11-plus179} CODE=${PLUS_CODE:-182}
+VERSION=${PLUS_VERSION:-0.1.11-plus180} CODE=${PLUS_CODE:-183}
 # The release's games, in its order (its BuildConfig.NX_PROFILES)
 REL=$(sed -n 's/^nxGames=//p' "$REPO/android/app/gradle.properties")
 # Profiles in dm/games that the release leaves out: Smash Ultimate, Mario Galaxy 1 and 2, Hades II, Celeste, Stardew Valley, Octopath Traveler II, NieR:Automata,
