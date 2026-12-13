@@ -1341,7 +1341,7 @@ Cuts of Nintendo SDK `sdk` builds ([sdk_patches.tsv](../../packer/sdk_patches.ts
   - cut `+0x93dfc`: VammManager node area limit: 1 GB to 64 MB
   - cut `+0x93e8c`: VammManager occupied node area: 1 GB to 64 MB
   - cut `+0x93fe0`: AllocateAddressRegion: align regions of 1 GB and more to 32 MB
-- **sdk** `2d369d99…` ([sdk_patches.tsv:22](../../packer/sdk_patches.tsv#L22)): 13 Sentinels: Aegis Rim (Asia) 1.00, 13 Sentinels: Aegis Rim 1.10, Big Brain Academy: Brain vs. Brain 1.2.0, Mario Party Superstars 1.1.1, Metroid Dread 2.1.0, Monster Hunter Rise 16.0.2, Pokémon Brilliant Diamond 1.3.0, Pokémon Shining Pearl 1.3.0
+- **sdk** `2d369d99…` ([sdk_patches.tsv:22](../../packer/sdk_patches.tsv#L22)): 13 Sentinels: Aegis Rim (Asia) 1.00, 13 Sentinels: Aegis Rim 1.10, Big Brain Academy: Brain vs. Brain 1.2.0, Mario Party Superstars 1.1.1, Metroid Dread 1.0.0, Metroid Dread 2.1.0, Monster Hunter Rise 16.0.2, Pokémon Brilliant Diamond 1.3.0, Pokémon Shining Pearl 1.3.0
   - cut `+0x34e0c8`: AddressRegionManager constructor: node area limit mov w8,#0x3fe00000 → mov w8,#0x3e00000
   - cut `+0x34e164`: AddressRegionManager constructor: length of the node area registered as an occupied region mov w9,#0x3fe00000 → mov w9,#0x3e00000
 - **sdk** `311deab1…` ([sdk_patches.tsv:29](../../packer/sdk_patches.tsv#L29)): Ace Attorney Investigations Collection 1.0.0.2, Europa 1.4.0, ROMANCE OF THE THREE KINGDOMS 8 REMAKE 1.1.3, SONIC X SHADOW GENERATIONS - Sonic Generations 1.1.0, SONIC X SHADOW GENERATIONS 1.1.0

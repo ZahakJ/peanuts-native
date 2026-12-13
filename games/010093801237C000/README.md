@@ -122,11 +122,30 @@ General host changes first needed here; each applies to every game:
 - **The submit-thread autorelease leak** (`g_sub_pool`): [05, Memory growth](../../peanuts-docs/agents/05-debugging.md#memory-growth).
 - **Inline uniform updates inside a pass** (`DM_NVN_UB_DEFER`): [development.md, Power](../../peanuts-docs/development/development.md#power).
 
+## Tested on
+
+- 2.1.0: the Mac and the iPhone, in the sections above; the AYN Thor in [Picture shapes (Android)](#picture-shapes-android).
+- 1.0.0: AYN Thor (Snapdragon 8 Gen 2, Adreno 740, 16 GB, Android 13, Turnip T30), [Base game 1.0.0](#base-game-100).
+
+## Builds
+
+| Version | `main` | `subsdk0` | `sdk` |
+|---|---|---|---|
+| 2.1.0 (`v327680`), the package | `646761f643afebb379edd5e6a5151af2` | `507f19d1240d09d00992248e8a0fd77e` | `2d369d9999e3e10e665106f840ffff9b` |
+| 1.0.0 (`v0`) | `49161d9ccbc15df944d0b6278a3c446c` | the same | the same |
+
 ## Open
 
 - 04's Metroid Dread section, now [Inline uniform updates inside a render pass](../../peanuts-docs/reference/rendering.md#inline-uniform-updates-inside-a-render-pass), said every copy or update ends the host's render pass (about 180 one-draw passes in cutscenes); [development.md, Power](../../peanuts-docs/development/development.md#power) says an inline uniform update no longer does (about 246 passes a frame before). The cutscene pass count with the deferred update is not given.
 - `game.tsv` opens with "Bring-up has just started: the memory values are Mario's until measured", while its memory section gives measured values.
 - [games/README.md, Adding a game](../README.md#adding-a-game) gives `0x90000000` as this game's heap region in the guesser's 4 GB layout; in `game.tsv` `0x90000000` is the whole block (`mem_reserve`) and the heap region is 1.5 GB.
-- Only the merged 2.1.0 copy is extracted; the base game's own build IDs are not in the profile.
+- 1.0.0: the frame-step patch and the `fpslocker_plan` and `aspect_plan` rows are not ported to its `main`, so it has no 120 fps mode, no 60 fps cutscenes and no wide picture. Game settings still list the caps up to 120 for it; none applies, since it starts Game owned.
+- 1.0.0 on the Thor: the areas past the first room, a save carried between 1.0.0 and 2.1.0 and the Qualcomm system driver were not run.
 
 - The [targeted shader split](../../peanuts-docs/development/android/SHADERS.md#targeted-split) uses [478 observed RomFS files](shader_files.tsv) out of 9,774 on 2.1.0. A full split took 4.7 s and the targeted one 0.9 s on a PC; the targeted tables match the full scan's and the profile's byte for byte.
+
+## Base game 1.0.0
+
+The base game 1.0.0 (`v0`) has its own `main` (`49161d9ccbc15df944d0b6278a3c446c`) and 2.1.0's `subsdk0` and `sdk`. The profile registers it with 2.1.0's settings. The frame-step patch (`patches.tsv`) and the `fpslocker_plan` and `aspect_plan` rows are keyed by 2.1.0's `main`, so on 1.0.0 they stay off: the 120 fps mode, the 60 fps cutscenes and the wide picture are 2.1.0's only. With no `fpslocker_plan` row for its `main`, 1.0.0 always starts Game owned: its own 60 fps (cutscenes at 30) in 16:9. 1.0.0 stays outside `shader_versions` and its build takes the full scan.
+
+**On the AYN Thor.** Snapdragon 8 Gen 2 (Adreno 740), 16 GB, Android 13, Turnip T30 (26.3.0): built on the phone from a 1.0.0 dump with Build anyway, which uses the same 2.1.0 settings as this row. A new game through the intro to player control in Artaria. The title and play (standing and walking) at 59.5 fps with no frame over 17 ms; the 3D cutscene at the game's own 30 fps; game speed 0.99 to 1.00 of real time.
