@@ -230,6 +230,8 @@ static int fpslocker_tick(void) {
 static const struct { const char *build; uint32_t clamp, publish, floor0, floor1, minimum, display; } k_nier_dr[] = {
     {"3c10ec35c5ef4c3686b4053afb0e58e7", 0x9bf568, 0x9bf578, 0x9bf528, 0x9bf534, 0x128e068, 0x192be00},
     {"98397a10419894652f372d4dc1b6fc2c", 0x9c0928, 0x9c0938, 0x9c08e8, 0x9c08f4, 0x128f130, 0x192d600},
+    // PEANUTS(plus): Asian 1.0.2: the function 0x50 before 1.0.3's; the minimum and display are the targets of the slots main+0x12ca508 and main+0x12c4d20
+    {"992787e2b54259948b844059a8ab21ad", 0x9c08d8, 0x9c08e8, 0x9c0898, 0x9c08a4, 0x1291130, 0x192c800},
 };
 static void dynamic_resolution_tick(void) {
     static int state = -1, dynamic, row;

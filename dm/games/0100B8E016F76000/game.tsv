@@ -14,8 +14,11 @@ pad_layout	full
 
 # ---- Versions ----
 build	v131072	1.0.3	main=98397a10419894652f372d4dc1b6fc2c	subsdk0=be1ee79a9968a35a6b63fc8f1036a6d4	sdk=e8cdceb1e77a8465fe20f21928e8d296
+# PEANUTS(plus): 1.0.2, the same subsdk0 and sdk; its main's cuts are in patches.py, its places in hle_fpslock.c k_nier_dr
+build	v65536	1.0.2	main=992787e2b54259948b844059a8ab21ad	subsdk0=be1ee79a9968a35a6b63fc8f1036a6d4	sdk=e8cdceb1e77a8465fe20f21928e8d296
 package	v131072
-shader_versions	v131072
+# the tables are 1.0.3's; upstream found a full split of the global 1.0.2 makes them row for row
+shader_versions	v65536 v131072
 
 # ---- Files ----
 # every module main imports from
