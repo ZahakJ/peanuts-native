@@ -103,7 +103,7 @@ One row per profile; the notes are each profile's `README.md`.
 | [Castlevania: Belmont's Curse](0100BA4026E94000/README.md) | `0100BA4026E94000` | 1.1.0 | 19.3.16 | Unity 2022.3.62f2 IL2CPP, FMOD | NVN |
 | [Burnout Paradise Remastered](0100DBF01000A000/README.md) | `0100DBF01000A000` | 1.0.0 (base) | 9.3.0 | Criterion's engine (Stellar Entertainment port) | NVN |
 | [Catherine: Full Body](0100BF00112C0000/README.md) | `0100BF00112C0000` | 1.0.1a | 8.2.1 | Atlus GFD (CRI middleware) | NVN |
-| [Celeste](01002B30028F6000/README.md) | `01002B30028F6000` | 1.4.1.1 | 15.3.2 | MonoGame (C# → C++ by BRUTE) | NVN |
+| [Celeste](01002B30028F6000/README.md) | `01002B30028F6000` | 1.3.0.0, 1.4.1.1 | 15.3.2 (1.3.0.0: 7.3.2) | MonoGame (C# → C++ by BRUTE) | NVN |
 | [Chained Echoes](0100C510166F0000/README.md) | `0100C510166F0000` | v1310720 | 14.3.0 | Unity 2020.3.36f1 IL2CPP | NVN |
 | [Crash Bandicoot N. Sane Trilogy](0100D1B006744000/README.md) | `0100D1B006744000` | 1.0.0 | 3.5.3 | Vicarious Visions' Alchemy engine (GLSLC), Havok, FMOD, Bink 2 | NVN <!-- PEANUTS: Peanuts-only profile --> |
 | [Crash Bandicoot 4: It's About Time](010073401175E000/README.md) | `010073401175E000` | 1.2 (provisional) | 10.4.0 | Unreal Engine 4, Wwise | NVN <!-- PEANUTS: Peanuts-only profile, provisional --> |
