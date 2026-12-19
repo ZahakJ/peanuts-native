@@ -5,7 +5,7 @@
 # window of every run shows whether a variant changes the picture without stalling a measured frame.
 # Usage: python3 scripts/bench.py <id>_build folder [options]   (the folder the NSP script made with --platform mac: tools/dmhost, the rewritten modules, the extracted RomFS,
 #   shader/cache and font; the game's title ID is the folder name's start). -h lists the options. Exit code 0 when every run gave frames, 1 otherwise.
-#   --route <name>: a route of the game's profile (dm/games/<id>/bench.tsv); the first one by default. --save <folder>: the save the route starts from (default <id>_build/run/save);
+#   --route <name>: a route of the game's profile (games/<id>/bench.tsv); the first one by default. --save <folder>: the save the route starts from (default <id>_build/run/save);
 #   each run gets a copy, the folder itself is not changed. --variant 'label:KEY=VALUE,KEY=VALUE': a variant (repeatable; KEY host=<path> runs another host binary, msl=<folder>
 #   other Mac shader libraries, shmap=<file> another shader map (with the c1_full.tsv / cb_extent.tsv of those libraries beside it), patched=<folder> other rewritten modules,
 #   pso=<folder> another pipeline archive); without one, a single variant 'base'. --runs N: each variant N times, in turn (default 2).
@@ -17,8 +17,10 @@ import argparse, datetime, json, math, os, re, shutil, signal, statistics, subpr
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO / 'dm/tools'))
+sys.path.insert(0, str(REPO / 'packer'))
 import romfs as rfs
+sys.path.insert(0, str(REPO / 'games'))
+import game   # table_path: a large table of a profile of this tree may be kept outside its folder (scripts/tables.py)
 
 
 def fail(msg):
@@ -31,7 +33,7 @@ def newest(paths):   # the newest version folder (v<number>) of a glob
 
 
 def routes(gid):
-    f = REPO / 'dm/games' / gid / 'bench.tsv'
+    f = REPO / 'games' / gid / 'bench.tsv'
     if not f.is_file(): return {}
     out = {}
     for ln in f.read_text().splitlines():
@@ -82,12 +84,12 @@ def run_one(a, gid, build, var, route, out, lock):
     ver = patched.name.removeprefix('patched_')
     romfs = rfs.source(build / 'extract' / ver)
     if not romfs.is_dir(): romfs = rfs.source(newest(build.glob('extract/v*')))
-    prof = build / 'profile' / gid if (build / 'profile' / gid / 'game.tsv').is_file() else REPO / 'dm/games' / gid
+    prof = build / 'profile' / gid if (build / 'profile' / gid / 'game.tsv').is_file() else REPO / 'games' / gid
     out.mkdir(parents=True, exist_ok=True); save, temp = out / 'save', out / 'temp'
     shutil.rmtree(save, ignore_errors=True); shutil.copytree(a.save, save); temp.mkdir(exist_ok=True)
     env.update(DM_ROOT=str(build), DM_ROMFS=str(romfs), DM_SAVE=str(save), DM_TEMP=str(temp), DM_MSL_DIR=str(var.get('msl') or build / 'shader/cache'),
-               DM_FONT_DIR=str(build / 'font'), DM_NVN_SHMAP=str(var.get('shmap') or prof / 'shader_map.tsv'), DM_WINDOW='1', DM_AUDIO='0', DM_KEYS=route['keys'],
-               DM_NVN_TSV=str(out / 'frames.tsv'), DM_NVN_TSV_CALLS='0', DM_CTL=str(out / 'ctl'), DM_METAL_HUD='0' if a.no_hud else '1')
+               DM_FONT_DIR=str(build / 'font'), DM_NVN_SHMAP=str(var.get('shmap') or game.table_path(prof, 'shader_map.tsv')), DM_WINDOW='1', DM_AUDIO='0', DM_KEYS=route['keys'],
+               DM_NVN_TSV=str(out / 'frames.tsv'), DM_NVN_TSV_CALLS='0', DM_CTL=str(out / 'ctl'))
     if (build / 'pso/mac').is_dir(): env.setdefault('DM_PSO_BUNDLE', str(build / 'pso/mac'))   # the offline pipeline archive the Mac app bundles (launcher.c sets it there); without it an NVN game rebuilds every base before its first frame
     if (build / 'aoc').is_dir(): env['DM_AOC_DIR'] = str(build / 'aoc')
     archive = var.get('pso') or a.pso_archive
@@ -170,7 +172,7 @@ def table(results, keys):
 def main():
     ap = argparse.ArgumentParser(description='Benchmark a game in the Mac host along a fixed route (see the comment at the top of this file).')
     ap.add_argument('build', help='the <id>_build folder of a --platform mac build')
-    ap.add_argument('--route', help='a route name from dm/games/<id>/bench.tsv (default: its first)')
+    ap.add_argument('--route', help='a route name from games/<id>/bench.tsv (default: its first)')
     ap.add_argument('--save', help='the save folder the route starts from (default <id>_build/run/save)')
     ap.add_argument('--variant', action='append', default=[], help="'label:KEY=VALUE,…' (repeatable); keys host, msl, shmap, patched, pso take paths")
     ap.add_argument('--runs', type=int, default=2)
@@ -180,7 +182,6 @@ def main():
     ap.add_argument('--pso-archive', help='DM_PSO_ARCHIVE for every variant (the pipeline archive; default the host\'s own)')
     ap.add_argument('--lock', default='', help='a lock file to hold while a game runs, shared with other measuring runs on this Mac')
     ap.add_argument('--shots', type=lambda v: [float(x) for x in v.split(',')], help='screenshot times in seconds from host start, comma-separated (default: after the measurement window; in-window captures perturb timing)')
-    ap.add_argument('--no-hud', action='store_true', help='no Metal performance HUD')
     ap.add_argument('--out', help='the output folder (default <id>_build/bench/<date-time>)')
     a = ap.parse_args()
     build = Path(a.build).expanduser().resolve()
@@ -188,9 +189,9 @@ def main():
     if not m or not build.is_dir(): fail(f'{build} is not an <id>_build folder of the NSP script')
     gid = m.group(1).upper()
     rs = routes(gid)
-    if a.route: route = rs.get(a.route) or fail(f'no route {a.route!r} in dm/games/{gid}/bench.tsv (routes: {", ".join(rs) or "none"})')
+    if a.route: route = rs.get(a.route) or fail(f'no route {a.route!r} in games/{gid}/bench.tsv (routes: {", ".join(rs) or "none"})')
     elif rs: a.route, route = next(iter(rs.items()))
-    else: fail(f'dm/games/{gid}/bench.tsv has no route')
+    else: fail(f'games/{gid}/bench.tsv has no route')
     a.save = Path(a.save).expanduser() if a.save else build / 'run/save'
     if not a.save.is_dir(): fail(f'no save folder {a.save}')
     variants = {}

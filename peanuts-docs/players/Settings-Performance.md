@@ -31,7 +31,7 @@ Not every game shows every row. A row appears only when the game's profile has t
 - **A game on the DLSS stand-in** has its own Upscaler list instead: **GSR 2 (smooth images)**, **FSR 1 (sharp, fast)**, **Bilinear (fastest, softest)**, **FSR 3.1 (sharp, steady)**, with **Motion clarity** and a sharpness row where the mode has them.
 
 ### CRT filter
-<!-- PEANUTS: the CRT filter (CrtFilter) -->
+<!-- the CRT filter (CrtFilter) -->
 - **What it does:** draws the picture as a CRT shows it. The choices:
   - Off
   - Scanlines
@@ -123,4 +123,4 @@ Games with Resolution presets can show **Advanced (for testers)** when Tester se
 
 ## Sources
 
-`GameSettings.java`, `GameUpscaler.java`, `DlssTune.java`, `Prefs.java`, `Lsfg.java`, `Overlay.java`, `ResPresets.java`, `Profile.java`, `res/values/strings.xml`, `dm/games/*/game.tsv`, `android/README.md`.
+`GameSettings.java`, `GameUpscaler.java`, `DlssTune.java`, `Prefs.java`, `Lsfg.java`, `Overlay.java`, `ResPresets.java`, `Profile.java`, `res/values/strings.xml`, `games/*/game.tsv`, `app/README.md`.

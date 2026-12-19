@@ -1,6 +1,6 @@
 # Settings: Controls
 
-How you play: the on-screen controls, a controller, rumble, button mapping and motion aim. Global defaults are on **Settings > Controls**; per-game values are on the game page's **Game** tab (Controls section) or in the quick menu's **Controls** tab ([The in-game menus](Side-Panel-In-Game.md)). <!-- PEANUTS: in-game menus -->
+How you play: the on-screen controls, a controller, rumble, button mapping and motion aim. Global defaults are on **Settings > Controls**; per-game values are on the game page's **Game** tab (Controls section) or in the quick menu's **Controls** tab ([The in-game menus](Side-Panel-In-Game.md)). <!-- in-game menus -->
 
 <!-- TODO screenshot: Settings page, Controls card (On-screen controller, Rumble, Button mapping) -->
 
@@ -39,7 +39,7 @@ How you play: the on-screen controls, a controller, rumble, button mapping and m
   - **Swipe sensitivity**: 25 to 300 %, default 100 %. How far a swipe in Swipe mode turns the stick: at 100 % a thumb that moves one stick width in about a fifth of a second tilts it fully.
 - **When to change:** Show Off if the controls get in the way and you play with a controller.
 
-In a game, the quick menu (Controls tab) keeps **Show** (Auto, On, Off), **Opacity**, **Size**, **Edit layout** and **Show the log over the game**. The picture's **Position (this screen)** (Top, Centre, Bottom) is in its Picture rows. <!-- PEANUTS: in-game menus -->
+In a game, the quick menu (Controls tab) keeps **Show** (Auto, On, Off), **Opacity**, **Size**, **Edit layout** and **Show the log over the game**. The picture's **Position (this screen)** (Top, Centre, Bottom) is in its Picture rows. <!-- in-game menus -->
 
 ### The layout editor
 
@@ -129,19 +129,19 @@ A picture fills its control's square (a shoulder: 2 wide by 1.24 high) and keeps
 
 ## Controller: in-game panel
 - **What it does:** how a controller opens the in-game menus: **Home, or hold - and + (half a second)** (default), **Home button only**, **Hold - and + only (half a second)**, or **Off**. Home pressed (or - and + held) opens the game menu, Home held the quick menu ([The in-game menus](Side-Panel-In-Game.md)). On the AYN Thor, whose Home goes to Android, the controller's Back does the same. In the menus the D-pad or left stick moves the focus, A presses, B goes back.
-- **What to expect:** while a menu is open no controller input reaches the game, and every button the game holds is released when it opens. <!-- PEANUTS: in-game menus -->
+- **What to expect:** while a menu is open no controller input reaches the game, and every button the game holds is released when it opens. <!-- in-game menus -->
 
 ## Quick menu button
 - **What it does:** a button of your own that opens the quick menu at once, and closes either menu. A button games use asks first, since the game no longer gets it.
-- **Default:** not set. <!-- PEANUTS: in-game menus -->
+- **Default:** not set. <!-- in-game menus -->
 
 ## Players and controllers
-Each connected gamepad is a player of its own. The quick menu's **Controllers > Player 1** (shown while a gamepad is connected) picks which one is player 1, or **Automatic**; the choice is kept for every game. <!-- PEANUTS: in-game menus -->
+Each connected gamepad is a player of its own. The quick menu's **Controllers > Player 1** (shown while a gamepad is connected) picks which one is player 1, or **Automatic**; the choice is kept for every game. <!-- in-game menus -->
 
 ## Rumble
 - **What it does:** the game's vibration, on the controller or on the phone when there is no controller. Per game; Settings has the default.
 - **When to toggle:** off if it is too much or drains the battery faster for you (battery effect not measured yet).
-- **What to expect:** in the quick menu it applies at once, including turning it on in a game that started with it off. <!-- PEANUTS: in-game menus -->
+- **What to expect:** in the quick menu it applies at once, including turning it on in a game that started with it off. <!-- in-game menus -->
 - **Default:** on.
 
 ## Button mapping
@@ -149,12 +149,12 @@ Each connected gamepad is a player of its own. The quick menu's **Controllers > 
 - **When to toggle:** when your controller's layout differs from the game's expectation.
 - **What to expect:** applies at the next start (the host reads it once). Settings has the default for every game; a game's own mapping wins.
 
-<!-- PEANUTS: the Xbox button label swap section is gone, the setting was removed (owner 2026-11-26) -->
+<!-- the Xbox button label swap section is gone, the setting was removed (owner 2026-11-26) -->
 
 ## Motion sensitivity
-- **What it does:** how far the phone's gyro turns the aim. Steps: 10, 20, 30, 40, 50, 60, 75, 100, 125, 150 %. 100 % is the real turn, as on a console. From the next start in Game settings; the quick menu's slider applies at each step. <!-- PEANUTS: in-game menus -->
+- **What it does:** how far the phone's gyro turns the aim. Steps: 10, 20, 30, 40, 50, 60, 75, 100, 125, 150 %. 100 % is the real turn, as on a console. From the next start in Game settings; the quick menu's slider applies at each step. <!-- in-game menus -->
 - **Default:** 50 %, because a held phone is heavier and less steady than a console.
 
 ## Sources
 
-`MainActivity.java` (`buildSettings`), `GameSettings.java`, `TouchControls.java`, `StickFloat.java`, `TouchPage.java` and `TouchEditor.java` (the On-screen controller page and its editor), `dev/peanuts/touch/` (the layout, its defaults, the move-over, the editor and the page's settings), `PadPanel.java`, `PadMapUi.java`, `PadOrder.java`, `Prefs.java`, `android/README.md` (Controllers and players, In-game panel).
+`MainActivity.java` (`buildSettings`), `GameSettings.java`, `TouchControls.java`, `StickFloat.java`, `TouchPage.java` and `TouchEditor.java` (the On-screen controller page and its editor), `dev/peanuts/touch/` (the layout, its defaults, the move-over, the editor and the page's settings), `PadPanel.java`, `PadMapUi.java`, `PadOrder.java`, `Prefs.java`, `app/README.md` (Controllers and players, In-game panel).

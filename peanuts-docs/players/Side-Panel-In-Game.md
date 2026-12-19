@@ -1,5 +1,5 @@
 # The in-game menus
-<!-- PEANUTS begin: the in-game menus (#678-#680), in place of upstream's one in-game panel -->
+<!-- the in-game menus (#678-#680), in place of upstream's one in-game panel -->
 
 Two menus open over a running game, as on a console, and the game goes on behind both:
 
@@ -75,7 +75,7 @@ Only for a game with mods: the game's mods, as on its Mods & Cheats page.
 
 Settings > App > **Mods tab** (and a game's own Mods & Cheats page) can hide the Cheats and Mods tabs.
 
-### Players <!-- PEANUTS -->
+### Players
 Only while the game runs in a [Peanuts Local](../multiplayer/local/README.md) room: everyone in the room, the host first and marked **Host**, your own row marked **This device**. The host also sees the room code and **Remove** on every other row (it asks first; the player sees **Removed by the host.** and can join again).
 
 ### Controls
@@ -109,4 +109,3 @@ The app asks once which layout you want (twice if you pick **Later** the first t
 ## Sources
 
 `InGamePanel.java`, `InGamePeanuts.java`, `SaveGuard.java`, `dev/peanuts/ingame/` (`GameMenu`, `Rail`, `GameRows`, `BottomScreen`, `BottomMenu`, `PeanutsTab`, `Session`, `Power`), `SidePanel.java`, `PadPanel.java`, `TouchControls.java`, `PanelLook.java`, `Overlay.java`, `Lsfg.java`, `GameUpscaler.java`.
-<!-- PEANUTS end -->
